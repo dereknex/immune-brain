@@ -313,11 +313,29 @@ describe("skill dist consistency", () => {
 		expect(diagnosis).toContain("incomplete diagnosis");
 		expect(diagnosis).toContain("effective `CHANGES_REQUESTED`");
 		expect(diagnosis).toContain("complete discussion");
+		expect(diagnosis).toContain("candidate feedback items until independently verified against the codebase");
+		const feedbackVerification = linkedSections(loaderPath, routeLine(loader, "review feedback before editing:"));
+		expect(feedbackVerification).toContain("Never treat review feedback (from human or automated reviewers) as an automatic edit instruction");
+		expect(feedbackVerification).toContain("independently verify each `feedback_repair` item against the actual repository code, current PR diff, callers, contracts or repository standards, and focused tests");
+		for (const classification of ["`confirmed fix`", "`already satisfied`", "`not applicable`", "`declined`", "`blocked`"]) {
+			expect(feedbackVerification).toContain(classification);
+		}
+		const repair = linkedSections(loaderPath, routeLine(loader, "confirmed blocker before editing:"));
+		expect(repair).toContain("Edit code only for verified blockers");
 		const closeout = linkedSections(loaderPath, routeLine(loader, "verification or remote closeout"));
 		expect(closeout).toContain("compare its head SHA with the diagnostic baseline");
 		expect(closeout).toContain("re-read the target discussion");
 		expect(closeout).toContain("keep disputed or blocked items unresolved");
 		expect(closeout).toContain("Local repair and remote feedback closeout are separate results");
+		for (const promptPath of [
+			join(ROOT, "plugins/immune-brain/runtime/prompts/pr-fix.md"),
+			join(DIST_DIR, "role-prompts/pr-fix.md"),
+		]) {
+			const prompt = read(promptPath).replace(/\s+/g, " ");
+			expect(prompt).toContain("Never treat review feedback (human or automated) as an automatic edit instruction");
+			expect(prompt).toContain("independently verify every `feedback_repair` item against the actual repository code, current PR diff, callers, contracts/standards, and focused tests");
+			expect(prompt).toContain("Edit or dispatch repair shards only for confirmed blockers");
+		}
 	});
 
 	test("every packaged contract document is declared with a source-of-truth", () => {

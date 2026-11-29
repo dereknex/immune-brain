@@ -40,7 +40,9 @@ Classify only observed blockers:
 
 - `check_repair`: failing CI checks.
 - `feedback_repair`: unresolved review threads or effective `CHANGES_REQUESTED`
-  reviews, including requests made only in the review summary.
+  reviews, including requests made only in the review summary. Treat these as
+  candidate feedback items until independently verified against the codebase in
+  `3. Verify review feedback`, never as automatic edit instructions.
 - `conflict_repair`: merge conflicts.
 
 Read each thread's complete discussion, including later clarifications and
@@ -55,7 +57,44 @@ Outdated threads still require assessment; outdated does not mean resolved.
 to infer conflict files from the PR changed-file list. Inspect the actual merge
 state before editing conflict files.
 
-### 3. Repair minimally
+### 3. Verify review feedback
+
+Never treat review feedback (from human or automated reviewers) as an automatic
+edit instruction. Before editing any file, independently verify each
+`feedback_repair` item against the actual repository code, current PR diff,
+callers, contracts or repository standards, and focused tests or reproduction
+when runtime behavior is claimed.
+
+Classify every feedback item before touching code:
+
+- `confirmed fix`: factually accurate, still present on the current PR head,
+  within PR scope, and grounded in a concrete defect, regression,
+  contract/standard violation, or explicit user request. Proceed to
+  `4. Repair minimally`.
+- `already satisfied`: current PR head already addresses the concern. Make no
+  code edit and record exact code or test evidence for closeout.
+- `not applicable`: claim misreads the code or callers, is factually
+  inaccurate, or cannot occur under actual invariants. Make no code edit and
+  record exact code or test evidence for closeout.
+- `declined`: style-only preference not requested by the user or required by
+  repository standards, or a proposed change that would regress behavior or
+  violate contracts. Make no code edit and record the rationale and evidence for
+  closeout.
+- `blocked`: requires a product or design decision, or work outside the PR's
+  intended scope. Make no speculative edit; stop and report the exact decision
+  or scope expansion needed.
+
+If feedback verification leaves zero confirmed code-change blockers (and no
+confirmed `check_repair` or `conflict_repair` blockers), skip `4. Repair
+minimally` and proceed directly to `5. Verify and close out` with
+evidence-backed dispositions.
+
+### 4. Repair minimally
+
+Edit code only for verified blockers: confirmed CI failures, confirmed merge
+conflicts, and `feedback_repair` items verified as `confirmed fix` in
+`3. Verify review feedback`. Do not apply unverified, stale, inaccurate, or
+harmful reviewer suggestions merely to clear a comment.
 
 Read the affected code and its callers before changing it. Fix the blocker at
 its narrowest shared root cause, preserve the PR's existing intent, and leave
@@ -81,7 +120,7 @@ unrelated behavior, or widening the blocker scope. Style-only preferences are
 not repair blockers unless explicitly requested by the user or required by the
 repository standards.
 
-### 4. Verify and close out
+### 5. Verify and close out
 
 Before any push or feedback mutation, apply the BASELINE Host Confirmation
 Boundary to the exact remote effect; the repair request alone does not grant
@@ -94,7 +133,9 @@ inspect the final diff, and push only the intended head repository and branch.
 Before replying or resolving, re-read the target discussion and its current
 state to avoid duplicate or stale closeout. Give every included feedback item a
 disposition: fixed (with verification evidence), already satisfied, not
-applicable, declined (with rationale), or blocked on a decision/scope expansion.
+applicable, declined (with rationale), or blocked on a decision/scope expansion;
+non-edit dispositions (`already satisfied`, `not applicable`, `declined`,
+`blocked`) cite the code or test evidence gathered during verification.
 Resolve only addressed threads when authorized and permitted; keep disputed or
 blocked items unresolved. A summary review or ordinary comment has no thread to
 resolve: reply with the disposition when authorized. Local repair and remote

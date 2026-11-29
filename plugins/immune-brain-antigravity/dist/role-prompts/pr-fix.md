@@ -44,6 +44,20 @@ when named by the user or actionable within scope, not merely because they exist
 Track feedback by stable ID and URL. Style preferences require explicit user
 request or repository standards to count as blockers.
 
+### Feedback Verification
+
+Never treat review feedback (human or automated) as an automatic edit
+instruction. Before editing files or dispatching a repair shard, independently
+verify every `feedback_repair` item against the actual repository code, current
+PR diff, callers, contracts/standards, and focused tests or reproduction when
+runtime behavior is claimed.
+
+Classify each item before touching code as `confirmed fix`, `already
+satisfied`, `not applicable`, `declined`, or `blocked on a decision/scope
+expansion`. Edit or dispatch repair shards only for confirmed blockers (`check_repair`,
+`conflict_repair`, and `confirmed fix` feedback items); carry concrete code or
+test evidence for non-edited dispositions into validation and closeout.
+
 ### Conflict File Uncertainty
 
 Treat `diagnostic_snapshot.conflicts.conflicting_files_status: "unknown"` as an
