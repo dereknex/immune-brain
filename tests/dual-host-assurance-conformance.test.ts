@@ -25,6 +25,7 @@ import {
 	type SnapshotDescriptor,
 } from "../plugins/immune-brain/runtime/assurance/coordinator";
 import { readSettledTaskEvidence, revisionForContent } from "../plugins/immune-brain/runtime/kernel/storage";
+import { auditRunRecordPath, auditRunTerminalProofPath } from "../plugins/immune-brain/runtime/kernel/storage_paths";
 import { readBackendClaim } from "../plugins/immune-brain/runtime/kernel/backend_claim";
 import { PassThrough } from "node:stream";
 import { ClaudeReviewHost, claudeHookEventLog } from "../plugins/immune-brain/runtime/claude/review_host";
@@ -784,21 +785,28 @@ describe("project-owned-verification", () => {
 			const outsideWorktree = git("diff", "--", "AGENTS.md");
 			const result = await driver.advance(taskId);
 			expect(result).toMatchObject({ state: "completed" });
-			expect(readSettledTaskEvidence(root, taskId)).toMatchObject({
+			const settled = readSettledTaskEvidence(root, taskId);
+			expect(settled).toMatchObject({
 				record: { lifecycle: "done" }, proof: { terminal_lifecycle: "done" },
 			});
+			expect(settled?.runId).toEqual(expect.any(String));
+			const auditPaths = [
+				auditRunRecordPath(taskId, settled!.runId!),
+				auditRunTerminalProofPath(taskId, settled!.runId!),
+			].sort();
 			expect(readFileSync(join(root, "generated/ready"), "utf8")).toBe("ready");
 			if (gitIntegration === "auto") {
 				const commit = git("rev-parse", "HEAD");
 				expect(commit).not.toBe(baseHead);
-				expect(result).toMatchObject({ settle_commit: { mode: "auto", committed: true, commit, paths: ["tools/future-pm"] } });
+				const expectedPaths = [...auditPaths, "tools/future-pm"].sort();
+				expect(result).toMatchObject({ settle_commit: { mode: "auto", committed: true, commit, paths: expectedPaths } });
 				expect(git("rev-parse", "HEAD^")).toBe(baseHead);
-				expect(git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD")).toBe("tools/future-pm");
+				expect(git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").split("\n").filter(Boolean)).toEqual(expectedPaths);
 				expect(git("diff", "--cached", "--name-only")).toBe("AGENTS.md");
 			} else {
 				expect(git("rev-parse", "HEAD")).toBe(baseHead);
 				expect(result).not.toHaveProperty("settle_commit");
-				expect(git("diff", "--cached", "--name-only").split("\n")).toEqual(["AGENTS.md", "tools/future-pm"]);
+				expect(git("diff", "--cached", "--name-only").split("\n").filter(Boolean)).toEqual([...auditPaths, "AGENTS.md", "tools/future-pm"].sort());
 			}
 			expect(git("diff", "--cached", "--", "AGENTS.md")).toBe(outsideIndex);
 			expect(git("diff", "--", "AGENTS.md")).toBe(outsideWorktree);
