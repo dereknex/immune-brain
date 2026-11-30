@@ -1,5 +1,47 @@
 # Changelog
 
+## 11.0.0
+
+### Major Changes
+
+- [`c9e3625`](https://github.com/dereknex/immune-brain/commit/c9e3625dcba0d6c57968c3ee526324b55103b7ac) - Retire the unattended batch, Lane supervision, and in-repo Loop daemon subsystems under ADR 0043 (Slices 1 and 3), restoring single-task in-place `/drive` as the sole Managed execution loop:
+
+  - Restore single-task in-place `enroll` across `HostRuntime`, Claude Code MCP, Antigravity MCP, and the Pi `.pi-extension` under literal-user `drive` phase entry and native confirmation, enforcing strict `singleTaskEnrollmentDirt` clean-workspace checks (`workspace_not_clean` outside the task's `TaskIntent` and bound `Spec`) before any Kernel write while preserving `imm-session` + `runtime/session/` for Herdr Authority Review, `imm-kernel intent overlap`, and settled parent completion for `imm-tracker`.
+  - Physically delete `runtime/unattended/`, `runtime/lane_sessions/`, `runtime/kernel/batch_authority.ts`, `.pi-extension/imm-unattended-batch.ts`, `dist/drive-batch.md`, and `lane-steward`; remove `start_unattended_batch`, `retire_stale_batch`, and `imm-session --batch` across Hosts, hooks, and CLI routing; strictly retire `batch` and `session_providers` from `v2` config (`config_invalid`, stripped by `imm-kernel config migrate --write`, while keeping `agents.executor` accepted-but-unused); and add `--retire-legacy-batches` to `imm-kernel migrate --storage-layout` to retire recoverable legacy batch records in place during SQLite store migration (refusing unretired recoverable batches otherwise).
+  - Document ADR 0043 Slice 1 breaking retirement (since `v10.0.0`): remove the in-repo Loop daemon (`runtime/loop_daemon/`, `bin/imm-loop`, `skills/imm-loop/`, `runtime/decision_model/`), remove `loop_interactions` / `answer_loop_interaction` / `steer_loop_work_item` and live `tracker_approval` / `policy_auto` confirmation sources, and strictly retire `loop` and `decision_models` from `v2` config (`config_invalid`, stripped by `imm-kernel config migrate --write`).
+
+### Minor Changes
+
+- [#595](https://github.com/dereknex/immune-brain/pull/595) [`84b853d`](https://github.com/dereknex/immune-brain/commit/84b853ddbd09274c4b4ad2efe5f11075f414200b) Thanks [@dereknex](https://github.com/dereknex)! - Add the standalone read-only `design-review` Skill for Claude Code, Pi and Antigravity.
+  It reviews code, diffs, screenshots, live pages or `DESIGN.md` against a 4-layer UI/UX
+  and design-contract rubric: CRAP, Gestalt, Laws of UX, Nielsen heuristics calibrated by
+  surface mode, whole-page and empty-state composition, style and token convergence, and
+  the `DESIGN.md` 46,080-byte budget. Large surfaces are split between two read-only
+  subagent lenses; a failed lens runs inline under `Method: dual-lens (partial: <lens> inline)`.
+  The internal `ui-review` role now reads the same shared checklists with read-only tools,
+  and its delegation prompt names the absolute `shared reference directory` so the
+  checklists resolve from the user's project. The rubric caps visible high-frequency
+  actions at 2 (`LAW-HICK`), treats the 24px pointer target as advisory above the
+  WCAG 2.1 AA floor, blocks repeat activation in `loading` with `aria-disabled` so focus
+  stays, and flags over-explanation: avoid unnecessary secondary labels and descriptions,
+  and let the layout do the explaining.
+
+- [`c9e3625`](https://github.com/dereknex/immune-brain/commit/c9e3625dcba0d6c57968c3ee526324b55103b7ac) - Add the opt-in `external_approval` seam for single-machine headless Kernel driving (ADR 0043 Slice 2):
+
+  - Add strictest-wins boolean `external_approval` (default `false`) to `v2` layered config and admit `external_approval` in Kernel Enrollment confirmation while recording `confirmation_source` on `TaskRecordV4`.
+  - Add `imm-kernel approve <task-id> [--finding <id> --resolution <text> | --stop <reason>] [--actor <id>] --json` for opt-in headless enrollment and decision resolution, and extend `imm-kernel inspect [--task <id> [--run <run-id>]] --json` to surface open user decisions and verify settled `.imm/audit/` proofs.
+
+### Patch Changes
+
+- [`e2dbeaa`](https://github.com/dereknex/immune-brain/commit/e2dbeaa73b74b44964cd01bf3f2aa22adb5d77c3) - Require the `fix-pr` Skill and the internal `fix-pr` role prompt (renamed from `pr-fix` to unify naming) to independently verify every PR review feedback item against the actual codebase, current PR diff, callers, contracts, and focused tests before editing or dispatching repair shards. Unverified, already satisfied, not applicable, declined, or blocked items skip code edits and carry concrete code or test evidence into closeout.
+
+- [`2a704f4`](https://github.com/dereknex/immune-brain/commit/2a704f4f16dc273bfca3e3452a8a2b4dfb395ce0) - Add fail-closed `whole-file deletion proof` and `declared derived-bundle proof` rules to the shared `code-review` contract (`runtime/prompts/code-review.md`, `STATIC_REVIEW_RULES` in `role_prompt_bridge.ts`, `dist/drive.md`, `skills/authority-review/SKILL.md`, and the packaged Claude Code / Antigravity bundles):
+
+  - Permit `approval.inspected_paths` to cover eligible whole-file deletions (verified absent at `review_commit`, authorized by the TaskIntent or bound Spec, cleared against `.imm/risk-floor.json` / `.imm/routine-classes.json`, and confirmed free of dangling references) and declared `docs/agents/derived-files.json` outputs (whose changed inputs were read in full and whose `check` command passed in settled QA, plus retired-identifier checks on `*.mjs` bundles) using only allowlisted read-only Git commands (`git --no-pager diff|ls-tree|show|grep`) and naming the proof in `approval.summary`, failing closed to full-diff reads or `incomplete` otherwise.
+  - Replace the dangling `docs/plans/review-verifier-eval-s1-metrics.intent.json` path reference in `docs/specs/revisit-workflow-health.spec.md`.
+
+- [`bcc19fa`](https://github.com/dereknex/immune-brain/commit/bcc19fab0ac878332c6e2f5bc9f6d8f8142af15e) - Include the settled run's exported `.imm/audit/<task-id>/<run-id>/` proof pair in single-task `settled delivery` commits (`auto`) and index staging (`manual`, amending ADR 0024), add a proactive single-confirmation post-settlement commit/push/PR handoff to `/drive` on non-default branches, track Herdr `review_session` and `verification_session` result slots in run continuation so Host `Stop` hooks yield `wait` during background `imm-session await`, permit multi-path read-only `git diff` in `authority-review`, and fix the packaged `/draw-up` Planning Quality Gate link plus `512`-byte `verification_descriptor/v2` `argv` diagnostics.
+
 ## 10.0.0
 
 ### Major Changes
