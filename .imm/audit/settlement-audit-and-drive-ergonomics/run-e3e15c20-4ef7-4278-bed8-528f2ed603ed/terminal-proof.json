@@ -1,0 +1,9 @@
+{
+  "contract": "assurance_kernel/task_tombstone/v2",
+  "task_id": "settlement-audit-and-drive-ergonomics",
+  "lifecycle_status": "terminal",
+  "terminal_lifecycle": "done",
+  "terminal_event_id": "complete:settlement-audit-and-drive-ergonomics:2026-11-30T10:33:03.767Z",
+  "final_record_hash": "sha256:e5e5cd3db3b57ec747473d419f80cbcab6fb793f205a2a20492dff0e3dd8b91f",
+  "terminalized_at": "2026-11-30T10:33:03.767Z"
+}

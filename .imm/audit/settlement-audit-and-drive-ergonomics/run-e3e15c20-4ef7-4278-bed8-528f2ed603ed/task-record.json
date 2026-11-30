@@ -1,0 +1,194 @@
+{
+  "contract": "assurance_kernel/task_record/v4",
+  "task_id": "settlement-audit-and-drive-ergonomics",
+  "intent_snapshot": {
+    "contract": "assurance_kernel/task_intent/v1",
+    "task_id": "settlement-audit-and-drive-ergonomics",
+    "goal": "Deliver Spec docs/specs/settlement-audit-and-drive-ergonomics.spec.md (D1-D7; Brainstorm trace BR-REQ-01..06, BR-DEC-01..03, BR-OUT-01..03, BR-SCN-01..05): include the settled done run's .imm/audit/<task-id>/<run-id>/{task-record.json,terminal-proof.json} pair in auto settle commits and stage it under manual Git integration (amending ADR 0024); add the proactive single-confirmation post-settlement commit/push/PR handoff to drive on non-default branches; track Herdr review_session and verification_session slot states in run continuation so Host Stop hooks yield wait during background imm-session await; permit multi-path read-only git diff in authority-review; and fix the packaged draw-up Planning Quality Gate relative link plus actionable 512-byte verification_descriptor/v2 argv diagnostics.",
+    "acceptance": [
+      {
+        "id": "A1",
+        "assertion": "Spec D1, D2 (BR-REQ-01, BR-REQ-02, BR-DEC-01; BR-SCN-01, BR-SCN-02). Done looks like: under git_integration 'auto', commitSettledDelivery commits both verified scoped changes and the settled done run's exported .imm/audit/<task-id>/<run-id>/ pair in one 'imm(<task-id>): settled delivery' commit (or that audit pair alone when scoped changes were already committed with matching diff_hash), leaving zero untracked .imm/audit/ files; under 'manual', withSettleCommit writes no commit and stages non-ignored audit pair paths; post-settlement scope drift skips both commit and staging, .gitignore-excluded .imm/ paths are skipped safely, and unrelated dirty files stay untouched. Agreed seam: tests/workflow-autocommit.test.ts and tests/enrollment-dirty-scope.test.ts.",
+        "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/workflow-autocommit.test.ts\",\n      \"tests/enrollment-dirty-scope.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 120000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+      },
+      {
+        "id": "A2",
+        "assertion": "Spec D4 (BR-REQ-04; BR-SCN-04). Done looks like: run_continuation_session and decideRunContinuation track Herdr review_session and verification_session result slots across Antigravity, Claude Code, and Pi so a Stop/agent_before_settle boundary blocks when session-await.json and result.json are absent, yields wait with zero Stop blocks or counter increments while 0-byte session-await.json is present, nudges submit_review or submit_verification once populated, falls back safely when the slot directory is absent or legacy metadata lacks new keys, and preserves runtime layering rules. Agreed seam: tests/run-continuation.test.ts, tests/antigravity-assurance-conformance.test.ts, tests/claude-run-continuation.test.ts, tests/pi-run-continuation.test.ts, and tests/runtime-layering-boundary.test.ts.",
+        "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/run-continuation.test.ts\",\n      \"tests/antigravity-assurance-conformance.test.ts\",\n      \"tests/claude-run-continuation.test.ts\",\n      \"tests/pi-run-continuation.test.ts\",\n      \"tests/runtime-layering-boundary.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 240000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+      },
+      {
+        "id": "A3",
+        "assertion": "Spec D6 (BR-REQ-06; BR-SCN-05). Done looks like: parseVerificationDescriptor preserves valid 512-byte UTF-8 argv tokens and canonicalization while throwing VerificationDescriptorError prefixed with 'verification argv must contain bounded literal strings' and naming the offending argv[<i>], its UTF-8 byte count, and '(max 512 bytes)' when an element exceeds 512 bytes (plus exact index details for non-string or control-character tokens). Agreed seam: tests/kernel-verification-descriptor.test.ts and tests/pi-canary-verification-descriptor.test.ts.",
+        "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/kernel-verification-descriptor.test.ts\",\n      \"tests/pi-canary-verification-descriptor.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 120000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+      },
+      {
+        "id": "A4",
+        "assertion": "Spec D1-D6 (BR-REQ-03, BR-REQ-05, BR-REQ-06, BR-DEC-02, BR-OUT-01..03; BR-SCN-05). Done looks like: BASELINE.md mirrors, ADR 0024, dist/drive.md, dist/draw-up.md, and code-review.md / authority-review/SKILL.md record the amended audit commit/staging contract, the proactive single-confirmation non-default-branch commit/push/PR handoff without silent push or main/master push, multi-path read-only git diff in authority-review without -C/pipes/redirection, the resolvable relative [docs/reference/planning-quality-gate.md](docs/reference/planning-quality-gate.md) link in both plugin dist/ directories, and 512-byte argv limit docs. Agreed seam: tests/workflow-effect-boundaries.test.ts, tests/technical-design-conformance-contract.test.ts, tests/claude-host-package.test.ts, tests/dist-docs-sync-contract.test.ts, and tests/baseline-packaging-contract.test.ts.",
+        "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/workflow-effect-boundaries.test.ts\",\n      \"tests/technical-design-conformance-contract.test.ts\",\n      \"tests/claude-host-package.test.ts\",\n      \"tests/dist-docs-sync-contract.test.ts\",\n      \"tests/baseline-packaging-contract.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+      },
+      {
+        "id": "A5",
+        "assertion": "Spec D7 (BR-DEC-03; BR-SCN-01, BR-SCN-02, BR-SCN-04, BR-SCN-05). Done looks like: TypeScript typecheck and all derived documentation, Claude bundle, and Antigravity plugin generation checks pass cleanly with zero drift against docs/agents/derived-files.json. Agreed seam: bun run typecheck, scripts/sync-dist-docs.ts --check, scripts/build-claude-plugin.ts --check, and scripts/build-antigravity-plugin.ts --check.",
+        "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"set -eu; bun run typecheck && bun scripts/sync-dist-docs.ts --check && bun scripts/build-claude-plugin.ts --check && bun scripts/build-antigravity-plugin.ts --check\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 240000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+      }
+    ],
+    "scope_hint": [
+      ".changeset/settlement-audit-and-drive-ergonomics.md",
+      "docs/adr/0024-git-integration-preference.md",
+      "docs/plans/settlement-audit-and-drive-ergonomics.intent.json",
+      "docs/specs/settlement-audit-and-drive-ergonomics.spec.md",
+      "plugins/immune-brain-antigravity/**",
+      "plugins/immune-brain/.pi-extension/pi-run-continuation.ts",
+      "plugins/immune-brain/BASELINE.md",
+      "plugins/immune-brain/dist/BASELINE.md",
+      "plugins/immune-brain/dist/claude/mcp-server.mjs",
+      "plugins/immune-brain/dist/draw-up.md",
+      "plugins/immune-brain/dist/drive.md",
+      "plugins/immune-brain/dist/role-prompts/code-review.md",
+      "plugins/immune-brain/runtime/antigravity/run_continuation.ts",
+      "plugins/immune-brain/runtime/assurance/run_continuation.ts",
+      "plugins/immune-brain/runtime/assurance/workflow_autocommit.ts",
+      "plugins/immune-brain/runtime/claude/run_continuation.ts",
+      "plugins/immune-brain/runtime/host-core/mcp_runtime.ts",
+      "plugins/immune-brain/runtime/host-core/run_continuation_session.ts",
+      "plugins/immune-brain/runtime/host-core/runtime.ts",
+      "plugins/immune-brain/runtime/prompts/code-review.md",
+      "plugins/immune-brain/runtime/verification_descriptor.ts",
+      "plugins/immune-brain/skills/BASELINE.md",
+      "plugins/immune-brain/skills/authority-review/SKILL.md",
+      "tests/antigravity-assurance-conformance.test.ts",
+      "tests/baseline-packaging-contract.test.ts",
+      "tests/claude-host-package.test.ts",
+      "tests/claude-run-continuation.test.ts",
+      "tests/dist-docs-sync-contract.test.ts",
+      "tests/e2e/single-task.e2e.ts",
+      "tests/enrollment-dirty-scope.test.ts",
+      "tests/kernel-verification-descriptor.test.ts",
+      "tests/pi-canary-verification-descriptor.test.ts",
+      "tests/pi-run-continuation.test.ts",
+      "tests/run-continuation.test.ts",
+      "tests/runtime-layering-boundary.test.ts",
+      "tests/technical-design-conformance-contract.test.ts",
+      "tests/workflow-autocommit.test.ts",
+      "tests/workflow-effect-boundaries.test.ts"
+    ],
+    "scope_size_reason": "Keeps one cohesive workflow-ergonomics outcome together across settlement audit Git integration, same-state-machine run-continuation adapters (Antigravity, Claude, Pi), mirrored BASELINE and code-review/authority-review contracts, packaged draw-up/drive instructions, and focused conformance tests without splitting into serial bundles.",
+    "risk": "material",
+    "revision": 1,
+    "owner": "user"
+  },
+  "intent_ref": {
+    "path": "docs/plans/settlement-audit-and-drive-ergonomics.intent.json",
+    "content_hash": "sha256:95a74a158a556171a42975820a68c9aaf321f51e7a9ceb4c891eeb90f306f1a1"
+  },
+  "lifecycle": "done",
+  "artifact_state": "frozen",
+  "baseline": "sha256:95a74a158a556171a42975820a68c9aaf321f51e7a9ceb4c891eeb90f306f1a1",
+  "git_base_head": "5db95b5703754524da6386553b874991b0620771",
+  "attestations": [
+    {
+      "id": "approval-qa-2a02d38c",
+      "kind": "qa",
+      "authority_role": "qa",
+      "task_revision": 1,
+      "intent_content_hash": "sha256:95a74a158a556171a42975820a68c9aaf321f51e7a9ceb4c891eeb90f306f1a1",
+      "diff_hash": "sha256:9f799d7bd9c6466468cfd769250d06f2fc103fbc2d6c00f1ccef2977fdf81d09",
+      "actor_id": "deterministic-qa",
+      "summary": "all 6 project verification check(s) passed; execution=sha256:e514d437c3cecede8ee2dee175cabdc8baf941fd716c265321eb00a19e9ebbf1",
+      "acceptance_results": [
+        {
+          "acceptance_id": "A1",
+          "status": "passed",
+          "summary": "host-attested QA: all 6 project verification check(s) passed; execution=sha256:e514d437c3cecede8ee2dee175cabdc8baf941fd716c265321eb00a19e9ebbf1"
+        },
+        {
+          "acceptance_id": "A2",
+          "status": "passed",
+          "summary": "host-attested QA: all 6 project verification check(s) passed; execution=sha256:e514d437c3cecede8ee2dee175cabdc8baf941fd716c265321eb00a19e9ebbf1"
+        },
+        {
+          "acceptance_id": "A3",
+          "status": "passed",
+          "summary": "host-attested QA: all 6 project verification check(s) passed; execution=sha256:e514d437c3cecede8ee2dee175cabdc8baf941fd716c265321eb00a19e9ebbf1"
+        },
+        {
+          "acceptance_id": "A4",
+          "status": "passed",
+          "summary": "host-attested QA: all 6 project verification check(s) passed; execution=sha256:e514d437c3cecede8ee2dee175cabdc8baf941fd716c265321eb00a19e9ebbf1"
+        },
+        {
+          "acceptance_id": "A5",
+          "status": "passed",
+          "summary": "host-attested QA: all 6 project verification check(s) passed; execution=sha256:e514d437c3cecede8ee2dee175cabdc8baf941fd716c265321eb00a19e9ebbf1"
+        }
+      ]
+    },
+    {
+      "id": "approval-review-bba93d25",
+      "kind": "review",
+      "authority_role": "reviewer",
+      "task_revision": 1,
+      "intent_content_hash": "sha256:95a74a158a556171a42975820a68c9aaf321f51e7a9ceb4c891eeb90f306f1a1",
+      "diff_hash": "sha256:9f799d7bd9c6466468cfd769250d06f2fc103fbc2d6c00f1ccef2977fdf81d09",
+      "actor_id": "cli:pi:e5e578b4-8474-4d51-addf-3e8ca25d0508",
+      "summary": "Blast radius medium: the settle-commit owner (workflow_autocommit.ts candidate-path union plus manual staging), the cross-host continuation state machine (run_continuation_session.ts session-slot observation and run_continuation.ts verification guidance), the verification_descriptor argv diagnostics, and the packaged BASELINE/drive/draw-up/code-review mirrors; the two dist/*/mcp-server.mjs bundles were covered by the declared derived-bundle proof (declared outputs in docs/agents/derived-files.json, checked by the passing build-claude-plugin.ts --check / build-antigravity-plugin.ts --check in the settled A5 descriptor) and their identical antigravity runtime/skill/doc copies were proven byte-identical to the read immune-brain sources by an empty git diff between the two blobs at the review commit.",
+      "acceptance_results": [],
+      "review_revision": {
+        "contract": "assurance_kernel/review_revision_identity/v2",
+        "base_head": "5db95b5703754524da6386553b874991b0620771",
+        "review_commit": "6f6ca57d9d9d457f66e49c96fa8883d9064041b4"
+      },
+      "reviewer_verdict_sha256": "sha256:3e99227e5198191a00655e2edb9f9989de6c7070d84723c03fdf86929de0a37e"
+    }
+  ],
+  "findings": [],
+  "history": [
+    {
+      "id": "freeze_artifacts:settlement-audit-and-drive-ergonomics:2026-11-30T10:25:14.228Z",
+      "at": "2026-11-30T10:25:14.228Z",
+      "type": "freeze_artifacts",
+      "from_state": "active:active",
+      "to_state": "active:frozen",
+      "reason": "TaskIntent frozen in place at docs/plans/settlement-audit-and-drive-ergonomics.intent.json"
+    },
+    {
+      "id": "record_approval:settlement-audit-and-drive-ergonomics:2026-11-30T10:27:42.257Z",
+      "at": "2026-11-30T10:27:42.257Z",
+      "type": "record_approval",
+      "from_state": "active:frozen",
+      "to_state": "active:frozen",
+      "reason": "approval-qa-2a02d38c\naction_v2_sha256:f6d8a72101d31a9a55dce4116b0eebd1a867c3e25614264ec663035fdd899081",
+      "authority": {
+        "authority_kind": "qa",
+        "actor_id": "deterministic-qa",
+        "confirmation_ref": "antigravity:deterministic-qa",
+        "issued_at": "2026-11-30T10:27:42.257Z"
+      }
+    },
+    {
+      "id": "record_approval:settlement-audit-and-drive-ergonomics:2026-11-30T10:32:58.594Z",
+      "at": "2026-11-30T10:32:58.594Z",
+      "type": "record_approval",
+      "from_state": "active:frozen",
+      "to_state": "active:frozen",
+      "reason": "approval-review-bba93d25\naction_v2_sha256:6fe73eeedde7170d13b8d9b34acc704e638dc7e1e0630695dc482a5197cb34c0",
+      "authority": {
+        "authority_kind": "review",
+        "actor_id": "cli:pi:e5e578b4-8474-4d51-addf-3e8ca25d0508",
+        "confirmation_ref": "antigravity:cli:pi:e5e578b4-8474-4d51-addf-3e8ca25d0508",
+        "issued_at": "2026-11-30T10:32:58.594Z"
+      },
+      "review_started_at": "2026-11-30T10:27:49.277Z",
+      "review_submitted_at": "2026-11-30T10:32:56.896Z",
+      "reviewer_model": "auto/deepseek-v4.1-flash"
+    },
+    {
+      "id": "complete:settlement-audit-and-drive-ergonomics:2026-11-30T10:33:03.767Z",
+      "at": "2026-11-30T10:33:03.767Z",
+      "type": "complete",
+      "from_state": "active:frozen",
+      "to_state": "done:frozen",
+      "reason": "action_v2_sha256:d3ad27b9befce0369db319efea865a8acaf28752da0e46225816ac68cd930ca1"
+    }
+  ]
+}
