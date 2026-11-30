@@ -78,7 +78,7 @@ describe("immune-brain BASELINE packaging contract", () => {
     }
   })
 
-  it("executor and pr-fix prompts report diagnostic evidence without minting authority", () => {
+  it("executor and fix-pr prompts report diagnostic evidence without minting authority", () => {
     const executor = read(resolve(REPO_ROOT, "plugins/immune-brain/runtime/prompts/executor.md"))
     const executorDist = read(resolve(REPO_ROOT, "plugins/immune-brain/dist/role-prompts/executor.md"))
     for (const content of [executor, executorDist]) {
@@ -88,9 +88,9 @@ describe("immune-brain BASELINE packaging contract", () => {
       expect(content).toContain("never present failed\nverification as completion")
       expect(content).not.toContain("record structured execution evidence through the Loop runtime\naction")
     }
-    const prFix = read(resolve(REPO_ROOT, "plugins/immune-brain/runtime/prompts/pr-fix.md"))
-    const prFixDist = read(resolve(REPO_ROOT, "plugins/immune-brain/dist/role-prompts/pr-fix.md"))
-    for (const content of [prFix, prFixDist]) {
+    const fixPr = read(resolve(REPO_ROOT, "plugins/immune-brain/runtime/prompts/fix-pr.md"))
+    const fixPrDist = read(resolve(REPO_ROOT, "plugins/immune-brain/dist/role-prompts/fix-pr.md"))
+    for (const content of [fixPr, fixPrDist]) {
       expect(content).toContain("the current TaskIntent\nacceptance and `scope_hint` when operating under one")
       expect(content).toContain("otherwise the legacy\nsupplied Plan")
     }

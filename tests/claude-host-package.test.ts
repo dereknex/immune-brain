@@ -462,7 +462,7 @@ describe("claude host package", () => {
     // Pi one. `loopRoleSubagentFor` is the Pi mapping and stays as it was.
     expect(loopRoleSubagentFor("code-review")).toBe("Review");
     expect(loopRoleSubagentFor("arch-explorer")).toBe("Explore");
-    for (const role of ["qa", "ui-review", "advisory-reviewer", "executor", "test-fixer", "pr-fix", "compounder"] as const)
+    for (const role of ["qa", "ui-review", "advisory-reviewer", "executor", "test-fixer", "fix-pr", "compounder"] as const)
       expect(loopRoleSubagentFor(role)).toBe("general-purpose");
 
     const dispatch = buildLoopRoleDispatch({ role: "advisory-reviewer", context: { task_id: "package-task", target_id: "t1" } });

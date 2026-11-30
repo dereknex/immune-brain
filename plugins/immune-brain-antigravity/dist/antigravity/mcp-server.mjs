@@ -6465,8 +6465,8 @@ var INTERNAL_ROLE_PROMPTS = {
     authority: "test-repair",
     tool_policy: "delegated test files"
   },
-  "pr-fix": {
-    file: "pr-fix.md",
+  "fix-pr": {
+    file: "fix-pr.md",
     authority: "pr-repair",
     tool_policy: "workspace tools"
   },

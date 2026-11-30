@@ -27,7 +27,7 @@ Immune-Brain 是一套 Skill-explicit Managed 工作流，支持 Pi、本地交�
 独立诊断工作流健康度与摩擦链路，报告 sessions、turns、编辑量、工具分布与 candidate chains（不排名模型）。默认自动扫描本机存在的 Pi、Claude Code 与 Antigravity CLI 标准 session logs（可用 `--host` 指定 Host；仅传 `--root` 时按 Pi 目录读取），`--project` 按 cwd 子串限定。它不审查 diff、不写 session logs、不进入 Managed Path。
 
 Executor、QA、Review、learning 和 architecture exploration 都是
-`drive` 使用的内部 runtime roles/tools。Loop 内部 `pr-fix` role 与独立
+`drive` 使用的内部 runtime roles/tools。Loop 内部同名 `fix-pr` role 与独立
 `fix-pr` Skill 共享诊断语义，但 authority boundary 不同。Executor、Review、
 PR repair 和 test repair 同时遵守 Code Quality Guard 的正确性约束；QA 只判断
 记录的 acceptance evidence，不执行风格门禁。
@@ -73,7 +73,7 @@ Brainstorm Trace，并让每个 Step 有明确 Result、Scope 和 Verification�
 | Internal role | Boundary |
 | --- | --- |
 | `executor` | 只修改当前 active Step 或已接受的 same-boundary follow-up |
-| `test-fixer` / `pr-fix` | 只处理显式委派的测试或 PR blocker 文件 |
+| `test-fixer` / `fix-pr` | 只处理显式委派的测试或 PR blocker 文件 |
 | `qa` | 只基于记录的 evidence 返回 pass/rework/replan |
 | `code-review` / `ui-review` | 只读 Review；稳定 gate identifiers 仍为 `imm-code-review` 和 `imm-ui-review` |
 | `arch-explorer` / `advisory-reviewer` | 只读探索和 advisory evidence |

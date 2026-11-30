@@ -34,7 +34,7 @@ export type LoopRouteTarget =
 export type LoopRouteNext =
 	| "executor"
 	| "test-fixer"
-	| "pr-fix"
+	| "fix-pr"
 	| "arch-explorer"
 	| "advisory-reviewer"
 	| "compounder"
@@ -84,7 +84,7 @@ export function resolveLoopRoute(input: {
 	const nextByTarget: Record<"step" | "test-repair" | "pr-repair", LoopRouteNext> = {
 		step: "executor",
 		"test-repair": "test-fixer",
-		"pr-repair": "pr-fix",
+		"pr-repair": "fix-pr",
 	};
 	if (!(input.target in nextByTarget)) {
 		throw new Error(
@@ -105,7 +105,7 @@ export type LoopAction =
 			entry: "drive";
 			next:
 				| "test-fixer"
-				| "pr-fix"
+				| "fix-pr"
 				| "arch-explorer"
 				| "advisory-reviewer"
 				| "compounder";
@@ -190,11 +190,11 @@ export function buildLoopAction(input: {
 			dispatch: buildLoopRoleDispatch({ role: "test-fixer", context: input.context }),
 		};
 	}
-	if (route.next === "pr-fix") {
+	if (route.next === "fix-pr") {
 		return {
 			entry: "drive",
-			next: "pr-fix",
-			dispatch: buildLoopRoleDispatch({ role: "pr-fix", context: input.context }),
+			next: "fix-pr",
+			dispatch: buildLoopRoleDispatch({ role: "fix-pr", context: input.context }),
 		};
 	}
 	if (route.next === "arch-explorer") {

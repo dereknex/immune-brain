@@ -32,13 +32,13 @@ describe("Code Quality Guard contract", () => {
 		expect(reference).toContain("Do not turn an unknown or unrecoverable error into");
 		expect(reference).toContain("There are no hard line-count");
 
-		for (const role of ["executor", "code-review", "pr-fix", "test-fixer"]) {
+		for (const role of ["executor", "code-review", "fix-pr", "test-fixer"]) {
 			const prompt = read(`plugins/immune-brain/runtime/prompts/${role}.md`);
 			expect(prompt).toContain("Code Quality Guard");
 		}
 		expect(read("plugins/immune-brain/runtime/prompts/executor.md")).toContain("real implementation");
 		expect(read("plugins/immune-brain/runtime/prompts/code-review.md")).toContain("style-only");
-		expect(read("plugins/immune-brain/runtime/prompts/pr-fix.md")).toContain("weaken tests");
+		expect(read("plugins/immune-brain/runtime/prompts/fix-pr.md")).toContain("weaken tests");
 		expect(read("plugins/immune-brain/runtime/prompts/test-fixer.md")).toContain("test intent");
 		for (const role of ["qa", "ui-review", "arch-explorer", "advisory-reviewer", "compounder"]) {
 			expect(read(`plugins/immune-brain/runtime/prompts/${role}.md`)).not.toContain("Code Quality Guard");

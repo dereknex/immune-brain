@@ -173,7 +173,7 @@ The table below deliberately separates the three discoverable Managed Skills fro
 | Internal `executor` | Active Step or accepted same-boundary follow-up only | Execution evidence |
 | Internal `qa` | Evidence and review decision fields only | `pass` / `rework` / `replan` |
 | Internal `code-review` / `ui-review` | Read-only review evidence | Findings and stable gate decisions |
-| Internal `pr-fix` / `test-fixer` | Explicitly delegated repair files only | Bounded child evidence |
+| Internal `fix-pr` / `test-fixer` | Explicitly delegated repair files only | Bounded child evidence |
 | Internal `compounder` | `docs/solutions/`, ADRs, and memory after closure | Reusable Learning |
 
 ---
@@ -201,7 +201,7 @@ runtime 只存在 4 类 system subagent authority class，举例一律使用 run
 
 - **advisory**：只给出研究、评审或风险意见，例如 internal `arch-explorer`、internal `code-review`、internal `ui-review`、internal `advisory-reviewer`。
 - **planning artifact writer**：只写 planning artifact，不改实现，例如 `draw-up`。
-- **active-step bounded executor**：只在 `drive` 已激活当前 step 后，改动当前 step 范围内的文件，例如 internal `executor`、internal `pr-fix`、internal `test-fixer`。
+- **active-step bounded executor**：只在 `drive` 已激活当前 step 后，改动当前 step 范围内的文件，例如 internal `executor`、internal `fix-pr`、internal `test-fixer`。
 - **review evidence producer**：只产出闭合判断或复用沉淀所需 evidence / artifact，例如 internal `qa`、internal `compounder`。
 
 无论哪一类 subagent：
@@ -231,7 +231,7 @@ No agent-local activation mode or override table exists.
 | `ui-review` | `imm-ui-review` | advisory | read-only tools |
 | `executor` | — | executor | workspace tools |
 | `test-fixer` | — | test-repair | delegated test files |
-| `pr-fix` | — | pr-repair | workspace tools |
+| `fix-pr` | — | pr-repair | workspace tools |
 | `arch-explorer` | — | advisory | read-only tools |
 | `advisory-reviewer` | — | advisory | no tools |
 | `compounder` | — | compounder | learning tools |
