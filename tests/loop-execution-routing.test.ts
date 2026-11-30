@@ -14,7 +14,7 @@ import {
 import { ROLE_PROMPT_FILES } from "../scripts/dist-sync-manifest";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const REPAIR_ROLES: InternalRole[] = ["executor", "test-fixer", "pr-fix"];
+const REPAIR_ROLES: InternalRole[] = ["executor", "test-fixer", "fix-pr"];
 
 function read(path: string): string {
 	return readFileSync(resolve(ROOT, path), "utf8");
@@ -29,7 +29,7 @@ describe("Loop execution and repair routing", () => {
 			"ui-review.md",
 			"executor.md",
 			"test-fixer.md",
-			"pr-fix.md",
+			"fix-pr.md",
 			"arch-explorer.md",
 			"advisory-reviewer.md",
 			"compounder.md",
@@ -84,8 +84,8 @@ describe("Loop execution and repair routing", () => {
 				focus_delta: { specific_changes: ["tests/a.test.ts"], verification_hint: "bun test tests/a.test.ts" },
 			},
 		});
-		const prFix = buildLoopRoleDispatch({
-			role: "pr-fix",
+		const fixPr = buildLoopRoleDispatch({
+			role: "fix-pr",
 			context: {
 				task_id: "task-6",
 				plan_id: "plan-6",
@@ -104,16 +104,16 @@ describe("Loop execution and repair routing", () => {
 		expect(testFix.packet.tool_policy).toBe("delegated test files");
 		expect(testFix.call.prompt).toContain("tests/a.test.ts");
 		expect(testFix.call.prompt).toContain("only the delegated test files");
-		expect(prFix.packet.authority).toBe("pr-repair");
-		expect(prFix.call.prompt).toContain("plan-6");
-		expect(prFix.call.prompt).toContain("CI");
-		expect(prFix.call.prompt).toContain("current worktree");
-		expect(prFix.call.prompt).not.toContain("branched workspaces");
+		expect(fixPr.packet.authority).toBe("pr-repair");
+		expect(fixPr.call.prompt).toContain("plan-6");
+		expect(fixPr.call.prompt).toContain("CI");
+		expect(fixPr.call.prompt).toContain("current worktree");
+		expect(fixPr.call.prompt).not.toContain("branched workspaces");
 		expect(codeReview.call.subagent_type).toBe("Review");
 		expect(advisoryReview.call.subagent_type).toBe("general-purpose");
 		expect(read("plugins/immune-brain/runtime/prompts/code-review.md")).toContain("git diff <base_head> <review_commit>");
 		expect(read("plugins/immune-brain/dist/role-prompts/code-review.md")).toBe(read("plugins/immune-brain/runtime/prompts/code-review.md"));
-		for (const dispatch of [testFix, prFix, codeReview, advisoryReview]) {
+		for (const dispatch of [testFix, fixPr, codeReview, advisoryReview]) {
 			expect(dispatch.call.run_in_background).toBe(false);
 			expect(dispatch.call.isolated).toBe(true);
 			expect(dispatch.call).not.toHaveProperty("isolation");
@@ -131,7 +131,7 @@ describe("Loop execution and repair routing", () => {
 	});
 		expect(resolveLoopRoute({ ownership: "plan", target: "pr-repair" })).toEqual({
 		entry: "drive",
-		next: "pr-fix",
+		next: "fix-pr",
 	});
 		expect(resolveLoopRoute({ ownership: "kernel", target: "step" })).toEqual({
 		entry: "drive",
@@ -189,7 +189,7 @@ describe("Loop execution and repair routing", () => {
 		expect(loop.replace(/\s+/g, " ")).toContain("table for rework only; a first delivery needs no table");
 		expect(loop).not.toContain("buildLoopRoleContext");
 		expect(loop).toContain("test-fixer");
-		expect(loop).toContain("pr-fix");
+		expect(loop).toContain("fix-pr");
 		expect(loop).toContain("Kernel ownership");
 		expect(loop.replace(/\s+/g, " ")).toContain("`scope_hint` is an estimate (ADR 0028)");
 		expect(loop.replace(/\s+/g, " ")).toContain("returns to Planner's Enrolled Intent Revision route");
@@ -198,7 +198,7 @@ describe("Loop execution and repair routing", () => {
 		for (const path of [
 			"plugins/immune-brain/dist/role-prompts/executor.md",
 			"plugins/immune-brain/dist/role-prompts/test-fixer.md",
-			"plugins/immune-brain/dist/role-prompts/pr-fix.md",
+			"plugins/immune-brain/dist/role-prompts/fix-pr.md",
 		]) {
 			expect(read(path)).toContain("Internal role");
 		}

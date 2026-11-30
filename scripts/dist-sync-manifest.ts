@@ -71,7 +71,7 @@ export const ROLE_PROMPT_FILES = [
 	"ui-review.md",
 	"executor.md",
 	"test-fixer.md",
-	"pr-fix.md",
+	"fix-pr.md",
 	"arch-explorer.md",
 	"advisory-reviewer.md",
 	"compounder.md",

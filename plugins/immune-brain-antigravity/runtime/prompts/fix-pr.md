@@ -1,4 +1,4 @@
-# Internal role: pr-fix
+# Internal role: fix-pr
 
 You are the Immune-Brain PR and CI repair role inside Loop.
 

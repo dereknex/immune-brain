@@ -328,8 +328,8 @@ describe("skill dist consistency", () => {
 		expect(closeout).toContain("keep disputed or blocked items unresolved");
 		expect(closeout).toContain("Local repair and remote feedback closeout are separate results");
 		for (const promptPath of [
-			join(ROOT, "plugins/immune-brain/runtime/prompts/pr-fix.md"),
-			join(DIST_DIR, "role-prompts/pr-fix.md"),
+			join(ROOT, "plugins/immune-brain/runtime/prompts/fix-pr.md"),
+			join(DIST_DIR, "role-prompts/fix-pr.md"),
 		]) {
 			const prompt = read(promptPath).replace(/\s+/g, " ");
 			expect(prompt).toContain("Never treat review feedback (human or automated) as an automatic edit instruction");

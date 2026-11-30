@@ -94,7 +94,7 @@ Before a child dispatch, read the [Subagent Dispatch Protocol](docs/reference/su
 Never load an internal role as a public Skill or spawn another loop process;
 The standalone `fix-pr`, `prune-docs`, `slim`, and `prune-tests`
 are host-native maintenance entries, never dispatched as the Loop role. Internal
-`test-fixer` and `pr-fix` repairs remain bounded by the enrolled TaskIntent.
+`test-fixer` and `fix-pr` repairs remain bounded by the enrolled TaskIntent.
 
 ## Execution Loop
 

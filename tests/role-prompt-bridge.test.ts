@@ -23,7 +23,7 @@ const ROLES: InternalRole[] = [
 	"ui-review",
 	"executor",
 	"test-fixer",
-	"pr-fix",
+	"fix-pr",
 	"arch-explorer",
 	"advisory-reviewer",
 	"compounder",
@@ -270,7 +270,7 @@ describe("internal role-prompt bridge", () => {
 			"ui-review",
 			"executor",
 			"test-fixer",
-			"pr-fix",
+			"fix-pr",
 			"arch-explorer",
 			"advisory-reviewer",
 			"compounder",
@@ -278,7 +278,7 @@ describe("internal role-prompt bridge", () => {
 			expect(read(`plugins/immune-brain/runtime/prompts/${role}.md`)).toContain(
 				"Internal role",
 			);
-			if (role !== "pr-fix") {
+			if (role !== "fix-pr") {
 				expect(existsSync(resolve(ROOT, `plugins/immune-brain/skills/imm-${role}/SKILL.md`))).toBe(false);
 			}
 		}

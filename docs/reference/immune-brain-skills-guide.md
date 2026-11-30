@@ -32,7 +32,7 @@ graph TD
     Loop --> Executor[internal executor]
     Loop --> QA[internal qa]
     Loop --> Review[internal code-review/ui-review]
-    Loop --> Repair[internal test-fixer/pr-fix]
+    Loop --> Repair[internal test-fixer/fix-pr]
     Loop --> Learn[internal compounder]
     Loop --> Kernel[imm_kernel_canary]
     Review -->|scope expansion| Planner
@@ -58,7 +58,7 @@ Loop 是唯一的执行协调 public Skill。它通过 `buildLoopAction` 和
 `buildLoopRoleDispatch` 选择内部 action/role，并保持每个 boundary 的 authority：
 
 - `executor`：当前 enrolled TaskIntent acceptance 与 `scope_hint` 的最小实现。
-- `test-fixer` / `pr-fix`：显式委派的测试和 PR repair。
+- `test-fixer` / `fix-pr`：显式委派的测试和 PR repair。
 - `qa`：只消费 evidence，返回 pass/rework/replan。
 - `code-review` / `ui-review`：只读 review；Stable Review Gate identifiers 为
   `imm-code-review` 和 `imm-ui-review`，这些是 gate IDs，不是 public Skill。
