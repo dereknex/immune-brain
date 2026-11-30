@@ -426,7 +426,9 @@ project-owned check that exercises only its acceptance assertion. Use
 `assurance_kernel/verification_descriptor/v2` and reuse an existing project
 script or host tool through its literal `command`. Write a compound command as
 `executable: "sh"` with `argv: ["-c", "<line>"]`; the exit status of that line
-decides the result. Add `environment.prepare` only when the check needs
+decides the result. Each `argv` array accepts at most `64` literal string tokens
+(`max_arg_tokens`), and each `argv` token is bounded to `512` UTF-8 bytes
+(`max_arg_token_bytes`) with no ASCII control characters. Add `environment.prepare` only when the check needs
 explicit setup, and declare only the generated directories it needs in
 `environment.writable_paths`. Never hide package installation inside an
 acceptance command. For every descriptor, identify whether its executable is
@@ -652,7 +654,7 @@ operation that may have partially succeeded is inspected before it is retried fo
 only its unfinished part. Telemetry and tool-call counts are observational: they
 never justify dropping evidence the question requires, and they are not comparable
 to another session's numbers unless the inputs and environment match.
-- **Planning Quality Gate**: For elevated-risk complex work, verify contract surfaces, compatibility, interruption recovery, rollback, verification strength, and Brainstorm traceability in the Spec. A Medium/High risk Spec also runs the advisory false-compromise check in `docs/reference/planning-quality-gate.md` before it is finalized. Simple TaskIntent-only work verifies those properties on the Intent. Do not invoke retired Plan mutation or State Ledger synchronization.
+- **Planning Quality Gate**: For elevated-risk complex work, verify contract surfaces, compatibility, interruption recovery, rollback, verification strength, and Brainstorm traceability in the Spec. A Medium/High risk Spec also runs the advisory false-compromise check in [docs/reference/planning-quality-gate.md](docs/reference/planning-quality-gate.md) before it is finalized. Simple TaskIntent-only work verifies those properties on the Intent. Do not invoke retired Plan mutation or State Ledger synchronization.
 - **Parallel Probes**: Optional read-only probes must have bounded non-overlapping scopes, expected evidence, and no file or authority writes. They are advisory discovery, not persisted Step annotations. Probe failure falls back to inline investigation with a recorded reason.
 
 ## Research Dispatch

@@ -92,6 +92,21 @@ describe("goal-driven continuation", () => {
 		expect(decideRunContinuation(state, { ...o, review: "returned", boundary_id: "returned" }).action).toBe("continue");
 	});
 
+	test("verification_session review_operation selects verification-specific guidance and yields wait while running", () => {
+		const o = observation();
+		o.status.projection.next_obligation = "run_review";
+		o.status.projection.artifact_state = "frozen";
+		for (const [review, action, expected] of [
+			["ready", "continue", "reserved verification session once"],
+			["running", "wait", "observed verification session; do not dispatch another"],
+			["returned", "continue", "submit_verification immediately"],
+		] as const) {
+			const result = decideRunContinuation(bindRun(binding), { ...o, review, review_operation: "verification" });
+			expect(result.action).toBe(action);
+			expect(result.next_action).toContain(expected);
+		}
+	});
+
 	test("failed native gates and user decisions pause without retry", () => {
 		expect(decideRunContinuation(bindRun(binding), { ...observation(), host_failure: "Enrollment cancelled" }).action).toBe("pause");
 		const o = observation(); o.status.projection.unresolved_user_decision_ids = ["decision-a"];

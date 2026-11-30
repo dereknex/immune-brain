@@ -279,4 +279,48 @@ describe("Claude run continuation", () => {
 			await h.enter(); await h.hook({ hook_event_name: "SessionEnd" }); expect(await h.stop()).toBeNull();
 		} finally { h.dispose(); }
 	});
+
+	test("Herdr review_session and verification_session slots yield wait while awaiting and nudge submit once populated", async () => {
+		const h = fixture();
+		const projection = spyOn(coordinator, "projectTaskStatus");
+		try {
+			await h.enter();
+			const live = await coordinator.projectTaskStatus(h.root, "slice-a");
+			projection.mockResolvedValue({
+				...live,
+				projection: { ...live.projection, artifact_state: "frozen", next_obligation: "run_review" },
+			});
+			const slotDir = join(h.root, ".imm/state/sessions/review-op-1");
+			mkdirSync(slotDir, { recursive: true });
+			const outputPath = join(slotDir, "result.json");
+			const adv = h.tool("advance_assurance");
+			await h.hook({ hook_event_name: "PreToolUse", ...adv });
+			await h.hook({ hook_event_name: "PostToolUse", ...adv, tool_response: { state: "review_ready", review_session: { output_path: outputPath } } });
+			// Unstarted session (no session-await.json, no result.json) keeps Stop blocking.
+			expect(JSON.parse((await h.stop())!).decision).toBe("block");
+
+			// Background `imm-session await | tee session-await.json` creates 0B file -> Stop yields null (wait).
+			const awaitPath = join(slotDir, "session-await.json");
+			writeFileSync(awaitPath, "");
+			expect(await h.stop()).toBeNull();
+
+			// Populated session-await.json -> Stop nudges submit_review, and verification_ready transitions slot cleanly.
+			writeFileSync(awaitPath, "{\"ok\":true,\"state\":\"done\"}\n");
+			expect(JSON.parse((await h.stop())!).reason).toContain("submit_review");
+
+			const verifyDir = join(h.root, ".imm/state/sessions/verify-op-1");
+			mkdirSync(verifyDir, { recursive: true });
+			const verifyOut = join(verifyDir, "result.json");
+			const sub = h.tool("submit_review");
+			await h.hook({ hook_event_name: "PreToolUse", ...sub });
+			await h.hook({ hook_event_name: "PostToolUse", ...sub, tool_response: { state: "verification_ready", verification_session: { output_path: verifyOut } } });
+			writeFileSync(join(verifyDir, "session-await.json"), "");
+			expect(await h.stop()).toBeNull();
+			writeFileSync(verifyOut, "{\"contract\":\"v1\"}\n");
+			expect(JSON.parse((await h.stop())!).reason).toContain("submit_verification");
+		} finally {
+			projection.mockRestore();
+			h.dispose();
+		}
+	});
 });

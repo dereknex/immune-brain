@@ -3,10 +3,12 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { commitSettledDelivery, commitWorkflowPaths, settleCommitSubject, withSettleCommit } from "../plugins/immune-brain/runtime/assurance/workflow_autocommit";
+import { commitSettledDelivery, commitWorkflowPaths, settleCommitSubject, stageSettledAuditPaths, withSettleCommit } from "../plugins/immune-brain/runtime/assurance/workflow_autocommit";
 import { withCompletionDelivery } from "../plugins/immune-brain/runtime/claude/mcp_server";
+import { singleTaskEnrollmentDirt } from "../plugins/immune-brain/runtime/kernel/enrollment";
 import { canonicalIntentHash, parseTaskIntentV1 } from "../plugins/immune-brain/runtime/kernel/intent";
 import { recoverKernelStoreFollowUps } from "../plugins/immune-brain/runtime/kernel/storage";
+import { auditRunRecordPath, auditRunTerminalProofPath } from "../plugins/immune-brain/runtime/kernel/storage_paths";
 import { taskStatusIdentity } from "../plugins/immune-brain/runtime/workspace_scope";
 import { seedKernelRunForTest } from "./fixtures/mutation-authority-test-seam";
 
@@ -348,14 +350,14 @@ describe("settle commit under the Git integration preference (ADR 0024, SCN-4)",
 	 * unstaged out-of-scope dirt. The final attestation binds the real scoped
 	 * identity, as a settlement in the user's working tree does.
 	 */
-	function settled(mode: "auto" | "manual" | null) {
+	function settled(mode: "auto" | "manual" | null, gitignore = ".imm/state/\n.imm/config.json\n") {
 		const root = repo();
 		const intent = parseTaskIntentV1({ contract: "assurance_kernel/task_intent/v1", task_id: taskId, owner: "user", goal: "settle",
 			risk: "routine", revision: 1, scope_hint: ["src/a.ts", intentPath],
 			acceptance: [{ id: "AC1", assertion: "settle", verification: "true" }] });
 		mkdirSync(join(root, "docs/plans"), { recursive: true });
 		writeFileSync(join(root, intentPath), `${JSON.stringify(intent, null, 2)}\n`);
-		writeFileSync(join(root, ".gitignore"), ".imm/\n");
+		writeFileSync(join(root, ".gitignore"), gitignore);
 		if (mode) {
 			mkdirSync(join(root, ".imm"), { recursive: true });
 			writeFileSync(join(root, ".imm/config.json"), JSON.stringify({ contract: "immune_brain/project_config/v2", git_integration: mode }));
@@ -371,25 +373,28 @@ describe("settle commit under the Git integration preference (ADR 0024, SCN-4)",
 		const draft = { contract: "assurance_kernel/task_record/v4", task_id: taskId, intent_snapshot: intent,
 			intent_ref: { path: intentPath, content_hash: canonicalIntentHash(intent) }, git_base_head: base };
 		const diffHash = taskStatusIdentity(root, draft).diff_hash;
-		seedKernelRunForTest(root, { task_id: taskId, terminal: { lifecycle: "done" }, record: { ...draft,
+		const seeded = seedKernelRunForTest(root, { task_id: taskId, terminal: { lifecycle: "done" }, record: { ...draft,
 			lifecycle: "done", artifact_state: "frozen", baseline: `sha256:${"a".repeat(64)}`, findings: [], history: [],
 			attestations: [{ id: "qa-1", kind: "qa", authority_role: "qa", actor_id: "qa", task_revision: 1,
 				intent_content_hash: canonicalIntentHash(intent), diff_hash: diffHash, summary: "passed",
 				acceptance_results: [{ acceptance_id: "AC1", status: "passed", summary: "passed" }] }] } });
 		recoverKernelStoreFollowUps(root, taskId);
-		return { root, base };
+		const auditPaths = [auditRunRecordPath(taskId, seeded.run_id), auditRunTerminalProofPath(taskId, seeded.run_id)].sort();
+		return { root, base, runId: seeded.run_id, auditPaths, intent };
 	}
 
-	test("auto commits exactly the settled scoped paths and leaves every other path untouched", () => {
-		const { root, base } = settled("auto");
+	test("auto commits settled scoped paths together with the exported audit pair and leaves every other path untouched", () => {
+		const { root, base, auditPaths } = settled("auto");
 		const outside = [observed(root, "other/staged.ts"), observed(root, "other/loose.ts")];
+		const expectedPaths = [...auditPaths, "src/a.ts"].sort();
 		const result = withCompletionDelivery(taskId, withSettleCommit(root, taskId, { state: "completed" }), root);
-		expect(result).toMatchObject({ settle_commit: { mode: "auto", committed: true, paths: ["src/a.ts"] },
+		expect(result).toMatchObject({ settle_commit: { mode: "auto", committed: true, paths: expectedPaths },
 			delivery: { note: expect.stringContaining(git(root, "rev-parse", "HEAD")) } });
 		expect(JSON.stringify(result)).not.toContain("commit however you prefer");
 		expect(git(root, "rev-parse", "HEAD^")).toBe(base);
 		expect(git(root, "log", "-1", "--format=%s")).toBe(settleCommitSubject(taskId));
-		expect(git(root, "show", "--name-only", "--format=", "HEAD")).toBe("src/a.ts");
+		expect(git(root, "show", "--name-only", "--format=", "HEAD").split("\n").filter(Boolean)).toEqual(expectedPaths);
+		expect(git(root, "status", "--short", "--", `.imm/audit/${taskId}`)).toBe("");
 		expect([observed(root, "other/staged.ts"), observed(root, "other/loose.ts")]).toEqual(outside);
 		// The seam a Host's completion result passes through carries the outcome once.
 		const completion = withSettleCommit(root, taskId, { state: "completed" });
@@ -397,16 +402,25 @@ describe("settle commit under the Git integration preference (ADR 0024, SCN-4)",
 		expect(git(root, "rev-parse", "HEAD^")).toBe(base);
 	});
 
-	for (const mode of ["manual", null] as const) test(`${mode ? "manual" : "no directive"} commits nothing at settlement`, () => {
-		const { root, base } = settled(mode);
-		const status = statusLines(root);
+	for (const mode of ["manual", null] as const) test(`${mode ? "manual" : "no directive"} commits nothing and stages the exported audit pair`, () => {
+		const { root, base, auditPaths, intent } = settled(mode);
+		const outside = [observed(root, "other/staged.ts"), observed(root, "other/loose.ts")];
 		expect(commitSettledDelivery(root, taskId)).toBeNull();
-		expect(withSettleCommit(root, taskId, { state: "completed" })).toEqual({ state: "completed" });
-		expect(withCompletionDelivery(taskId, { state: "completed" }, root)).toMatchObject({
+		const completed = withSettleCommit(root, taskId, { state: "completed" });
+		expect(completed).toEqual({ state: "completed" });
+		expect(withCompletionDelivery(taskId, completed, root)).toMatchObject({
 			delivery: { note: expect.stringContaining("commit however you prefer") },
 		});
 		expect(git(root, "rev-parse", "HEAD")).toBe(base);
-		expect(statusLines(root)).toEqual(status);
+		const auditStatus = git(root, "status", "--short", "--", `.imm/audit/${taskId}`).split("\n").filter(Boolean);
+		expect(auditStatus).toEqual(auditPaths.map((path) => `A  ${path}`));
+		expect([observed(root, "other/staged.ts"), observed(root, "other/loose.ts")]).toEqual(outside);
+		// Committing the staged task delivery + audit pair leaves subsequent single-task enrollment clean.
+		git(root, "commit", "-qm", "user commit", "--", "src/a.ts", ...auditPaths);
+		expect(singleTaskEnrollmentDirt(root, intentPath, intent)).toEqual(["other/loose.ts", "other/staged.ts"]);
+		git(root, "reset", "--quiet", "HEAD", "--", "other/staged.ts");
+		git(root, "checkout", "--", "other/staged.ts", "other/loose.ts");
+		expect(singleTaskEnrollmentDirt(root, intentPath, intent)).toEqual([]);
 	});
 
 	// BR-REQ-3: the workspace root is a required argument, so no caller can silently
@@ -421,20 +435,62 @@ describe("settle commit under the Git integration preference (ADR 0024, SCN-4)",
 		expect(withCompletionDelivery(taskId, { state: "completed" }, root)).toHaveProperty("delivery");
 	});
 
-	test("auto never sweeps an in-scope edit made after settlement into the commit", () => {
-		const { root, base } = settled("auto");
+	test("auto and manual never sweep or stage an in-scope edit made after settlement", () => {
+		const { root, base, auditPaths } = settled("auto");
 		writeFileSync(join(root, "src/a.ts"), "a2\n");
 		git(root, "add", "--", "src/a.ts");
 		expect(commitSettledDelivery(root, taskId)).toMatchObject({ committed: false, reason: expect.stringContaining("changed after settlement") });
 		expect(git(root, "rev-parse", "HEAD")).toBe(base);
+
+		const manual = settled("manual");
+		writeFileSync(join(manual.root, "src/a.ts"), "a2\n");
+		git(manual.root, "add", "--", "src/a.ts");
+		expect(stageSettledAuditPaths(manual.root, taskId)).toEqual([]);
+		expect(git(manual.root, "status", "--short", "--", `.imm/audit/${taskId}`)).toBe(`?? .imm/audit/${taskId}/`);
+		expect(auditPaths).toHaveLength(2);
 	});
 
-	test("auto makes no commit for content the user already committed", () => {
-		const { root } = settled("auto");
+	test("auto commits the exported audit pair alone when the user already committed scoped changes", () => {
+		const { root, auditPaths } = settled("auto");
 		git(root, "commit", "-qm", "user commit", "--", "src/a.ts");
-		const head = git(root, "rev-parse", "HEAD");
+		const before = git(root, "rev-parse", "HEAD");
+		const first = commitSettledDelivery(root, taskId);
+		expect(first).toMatchObject({ mode: "auto", committed: true, paths: auditPaths });
+		expect(git(root, "rev-parse", "HEAD^")).toBe(before);
+		expect(git(root, "show", "--name-only", "--format=", "HEAD").split("\n").filter(Boolean)).toEqual(auditPaths);
+		// Once both scoped changes and audit files are committed, a second call yields no commit.
+		const after = git(root, "rev-parse", "HEAD");
 		expect(commitSettledDelivery(root, taskId)).toMatchObject({ committed: false });
-		expect(git(root, "rev-parse", "HEAD")).toBe(head);
+		expect(git(root, "rev-parse", "HEAD")).toBe(after);
+	});
+
+	test("auto and manual safely skip .gitignore-excluded .imm/audit/ paths without force-adding", () => {
+		const autoIgnored = settled("auto", ".imm/\n");
+		expect(commitSettledDelivery(autoIgnored.root, taskId)).toMatchObject({ mode: "auto", committed: true, paths: ["src/a.ts"] });
+		expect(git(autoIgnored.root, "ls-files", "--", `.imm/audit/${taskId}`)).toBe("");
+
+		const manualIgnored = settled("manual", ".imm/\n");
+		expect(stageSettledAuditPaths(manualIgnored.root, taskId)).toEqual([]);
+		expect(git(manualIgnored.root, "ls-files", "--", `.imm/audit/${taskId}`)).toBe("");
+	});
+
+	test("legacy flat audit layout (runId === null) settles cleanly under auto and manual", () => {
+		for (const mode of ["auto", "manual"] as const) {
+			const { root, base, runId, auditPaths } = settled(mode);
+			const flatPaths = [`.imm/audit/${taskId}/task-record.json`, `.imm/audit/${taskId}/terminal-proof.json`];
+			writeFileSync(join(root, flatPaths[0]), readFileSync(join(root, auditPaths.find((p) => p.endsWith("task-record.json"))!)));
+			writeFileSync(join(root, flatPaths[1]), readFileSync(join(root, auditPaths.find((p) => p.endsWith("terminal-proof.json"))!)));
+			rmSync(join(root, ".imm/state"), { recursive: true, force: true });
+			rmSync(join(root, `.imm/audit/${taskId}/${runId}`), { recursive: true, force: true });
+			withSettleCommit(root, taskId, { state: "completed" });
+			if (mode === "auto") {
+				expect(git(root, "show", "--name-only", "--format=", "HEAD").split("\n").filter(Boolean)).toEqual([...flatPaths, "src/a.ts"].sort());
+			} else {
+				expect(git(root, "rev-parse", "HEAD")).toBe(base);
+				expect(git(root, "status", "--short", "--", `.imm/audit/${taskId}`).split("\n").filter(Boolean))
+					.toEqual(flatPaths.map((path) => `A  ${path}`));
+			}
+		}
 	});
 
 	test("a result that did not settle done passes through untouched", () => {

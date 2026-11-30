@@ -22,6 +22,7 @@ export interface TaskContinuationObservation extends RunSessionIdentity {
 	/** Source byte digest, including unstaged scope edits; never a delivery proof. */
 	source_digest: string;
 	review: ReviewContinuationState;
+	review_operation?: "review" | "verification";
 	recovery_action?: string;
 	/** A concrete failed/cancelled Host operation; it must never be auto-retried. */
 	host_failure?: string;
@@ -100,12 +101,27 @@ export function decideRunContinuation(previous: RunContinuationState,
 	progressDigest = digest({ lifecycle: p.lifecycle, artifact_state: p.artifact_state, intent_content_hash: p.intent_content_hash,
 		diff_hash: p.diff_hash, next_obligation: p.next_obligation, fresh_acceptance_ids: [...p.fresh_acceptance_ids].sort(),
 		fresh_approval_kinds: [...p.fresh_approval_kinds].sort(), blocking_finding_ids: [...p.blocking_finding_ids].sort(),
-		source_digest: observation.source_digest, review: observation.review });
+		source_digest: observation.source_digest, review: observation.review,
+		...(observation.review_operation === "verification" ? { review_operation: "verification" } : {}) });
 	if (p.next_obligation === "run_review") {
+		const isVerification = observation.review_operation === "verification";
 		switch (observation.review) {
-			case "ready": nextAction = "Invoke the exact reserved foreground reviewer once"; break;
-			case "running": nextAction = "Await the observed foreground reviewer; do not dispatch another"; wait = true; break;
-			case "returned": nextAction = "Call submit_review immediately with the observed verdict before editing"; break;
+			case "ready":
+				nextAction = isVerification
+					? "Create and await the reserved verification session once"
+					: "Invoke the exact reserved foreground reviewer once";
+				break;
+			case "running":
+				nextAction = isVerification
+					? "Await the observed verification session; do not dispatch another"
+					: "Await the observed foreground reviewer; do not dispatch another";
+				wait = true;
+				break;
+			case "returned":
+				nextAction = isVerification
+					? "Call submit_verification immediately with the observed receipt before editing"
+					: "Call submit_review immediately with the observed verdict before editing";
+				break;
 			case "rejected":
 				if (!observation.recovery_action) return result("pause", "Review submission failed without an observed recovery action", null);
 				nextAction = observation.recovery_action; break;

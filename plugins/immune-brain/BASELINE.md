@@ -19,11 +19,16 @@
   of `~/.config/immune-brain/config.json` or in tracked `.imm/config.json`
   (`user → project → legacy → default`); the legacy instruction-file directive
   is deprecated.
-  `manual`, the default, writes none: a task's delivery lands staged and uncommitted in the checkout, and migration
-  leaves its diff for the user to commit however they prefer. `auto` commits each task's settled scoped paths when it
-  settles `done`. Either way the runtime runs Git hooks normally and grants no
-  push, publication, history rewrite, or commit of any other path, and a model
-  never makes these commits itself or asks the user to make one.
+  `manual`, the default, writes none: a task's delivery and its exported
+  `.imm/audit/<task-id>/<run-id>/` pair land staged and uncommitted in the
+  checkout, and migration leaves its diff for the user to commit however they
+  prefer. `auto` commits each task's settled scoped paths together with its
+  exported `.imm/audit/<task-id>/<run-id>/` pair (or that audit pair alone when
+  scoped paths were already committed) when it settles `done`. Either way the
+  runtime runs Git hooks normally and grants no push, publication, history
+  rewrite, or commit of any other path, and a model never makes these commits
+  itself without explicit user confirmation or asks the user to make an
+  unprompted runtime commit.
 - Before a new outbound effect, check the project's existing research channel and
 data scope. A public article, a mock, a documentation example, or a local
 read-only database gives no authority to call an arbitrary provider or send new

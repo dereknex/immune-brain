@@ -181,10 +181,10 @@ describe("S2 exact effects and outbound research", () => {
 		const contract = flat(BASELINE);
 		for (const fragment of [
 			"The repository's `Git integration` preference decides whether the runtime writes commits on its own (ADR 0024)",
-			"`manual`, the default, writes none: a task's delivery lands staged and uncommitted in the checkout, and migration leaves its diff for the user to commit however they prefer",
-			"`auto` commits each task's settled scoped paths when it settles `done`",
+			"`manual`, the default, writes none: a task's delivery and its exported `.imm/audit/<task-id>/<run-id>/` pair land staged and uncommitted in the checkout, and migration leaves its diff for the user to commit however they prefer",
+			"`auto` commits each task's settled scoped paths together with its exported `.imm/audit/<task-id>/<run-id>/` pair (or that audit pair alone when scoped paths were already committed) when it settles `done`",
 			"Either way the runtime runs Git hooks normally and grants no push, publication, history rewrite, or commit of any other path",
-			"a model never makes these commits itself or asks the user to make one",
+			"a model never makes these commits itself without explicit user confirmation or asks the user to make an unprompted runtime commit",
 			// Host Confirmation Boundary
 			"A new `drive` entry enrolls in place in the current worktree and commits neither its TaskIntent nor its Spec",
 			"Enrollment refuses a dirty worktree outside the task's own TaskIntent and bound Spec with `workspace_not_clean` before the native gate opens",
@@ -203,6 +203,12 @@ describe("S2 exact effects and outbound research", () => {
 		expect(flat(LOOP)).toContain(
 			"Staging grants no commit or push authority. Enrollment stages only the task's TaskIntent and bound Spec; nothing commits them, so never stage or commit those paths by hand and never ask the user to",
 		);
+		expect(flat(LOOP)).toContain(
+			"proactively open **one** current-Host confirmation prompt in the same turn naming the exact branch, remote (`origin/<branch>`)",
+		);
+		expect(flat(LOOP)).toContain(
+			"never run unconfirmed `git push` or `gh pr create`, and never use `--force` or `--amend`",
+		);
 		expect(flat(LOOP)).not.toContain("under `Git integration: auto`, committing its set");
 
 		const superseded = flat(read("docs/adr/0023-silent-precondition-commit.md"));
@@ -216,6 +222,9 @@ describe("S2 exact effects and outbound research", () => {
 			"`manual` (the default) writes no runtime commit outside batches",
 			"`auto` keeps ADR 0023's commits and adds a settle commit",
 			"both Hosts commit exactly its settled scoped paths, and nothing else",
+			"## Amendment: in-place terminal audit pair",
+			"commits the dirty audit pair alone when the scoped changes were already committed",
+			"stages (`git add --`) only the settled run's exact non-ignored exported `.imm/audit/` pair",
 			"[ADR 0036](0036-unborn-head-refuses-drive.md)",
 		]) {
 			expect(adr).toContain(fragment);

@@ -73,9 +73,15 @@ function command(value: unknown): VerificationCommand {
 	}
 	if (!Array.isArray(raw.argv) || raw.argv.length > VERIFICATION_DESCRIPTOR_BOUNDS.max_arg_tokens)
 		throw new VerificationDescriptorError("verification argv must be a bounded array");
-	for (const arg of raw.argv) {
-		if (typeof arg !== "string" || Buffer.byteLength(arg) > VERIFICATION_DESCRIPTOR_BOUNDS.max_arg_token_bytes || /[\x00-\x1f\x7f]/.test(arg))
-			throw new VerificationDescriptorError("verification argv must contain bounded literal strings");
+	for (let index = 0; index < raw.argv.length; index++) {
+		const arg = raw.argv[index];
+		if (typeof arg !== "string")
+			throw new VerificationDescriptorError(`verification argv must contain bounded literal strings: argv[${index}] is not a string`);
+		if (/[\x00-\x1f\x7f]/.test(arg))
+			throw new VerificationDescriptorError(`verification argv must contain bounded literal strings: argv[${index}] contains control characters`);
+		const bytes = Buffer.byteLength(arg, "utf8");
+		if (bytes > VERIFICATION_DESCRIPTOR_BOUNDS.max_arg_token_bytes)
+			throw new VerificationDescriptorError(`verification argv must contain bounded literal strings: argv[${index}] is ${bytes} bytes (max ${VERIFICATION_DESCRIPTOR_BOUNDS.max_arg_token_bytes} bytes)`);
 	}
 	return {
 		executable,

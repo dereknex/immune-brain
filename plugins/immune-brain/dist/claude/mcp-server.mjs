@@ -1103,9 +1103,15 @@ function command(value) {
   }
   if (!Array.isArray(raw.argv) || raw.argv.length > VERIFICATION_DESCRIPTOR_BOUNDS.max_arg_tokens)
     throw new VerificationDescriptorError("verification argv must be a bounded array");
-  for (const arg of raw.argv) {
-    if (typeof arg !== "string" || Buffer.byteLength(arg) > VERIFICATION_DESCRIPTOR_BOUNDS.max_arg_token_bytes || /[\x00-\x1f\x7f]/.test(arg))
-      throw new VerificationDescriptorError("verification argv must contain bounded literal strings");
+  for (let index = 0;index < raw.argv.length; index++) {
+    const arg = raw.argv[index];
+    if (typeof arg !== "string")
+      throw new VerificationDescriptorError(`verification argv must contain bounded literal strings: argv[${index}] is not a string`);
+    if (/[\x00-\x1f\x7f]/.test(arg))
+      throw new VerificationDescriptorError(`verification argv must contain bounded literal strings: argv[${index}] contains control characters`);
+    const bytes = Buffer.byteLength(arg, "utf8");
+    if (bytes > VERIFICATION_DESCRIPTOR_BOUNDS.max_arg_token_bytes)
+      throw new VerificationDescriptorError(`verification argv must contain bounded literal strings: argv[${index}] is ${bytes} bytes (max ${VERIFICATION_DESCRIPTOR_BOUNDS.max_arg_token_bytes} bytes)`);
   }
   return {
     executable,
@@ -11832,19 +11838,21 @@ function decideRunContinuation(previous, observation) {
     fresh_approval_kinds: [...p.fresh_approval_kinds].sort(),
     blocking_finding_ids: [...p.blocking_finding_ids].sort(),
     source_digest: observation.source_digest,
-    review: observation.review
+    review: observation.review,
+    ...observation.review_operation === "verification" ? { review_operation: "verification" } : {}
   });
   if (p.next_obligation === "run_review") {
+    const isVerification = observation.review_operation === "verification";
     switch (observation.review) {
       case "ready":
-        nextAction = "Invoke the exact reserved foreground reviewer once";
+        nextAction = isVerification ? "Create and await the reserved verification session once" : "Invoke the exact reserved foreground reviewer once";
         break;
       case "running":
-        nextAction = "Await the observed foreground reviewer; do not dispatch another";
+        nextAction = isVerification ? "Await the observed verification session; do not dispatch another" : "Await the observed foreground reviewer; do not dispatch another";
         wait = true;
         break;
       case "returned":
-        nextAction = "Call submit_review immediately with the observed verdict before editing";
+        nextAction = isVerification ? "Call submit_verification immediately with the observed receipt before editing" : "Call submit_review immediately with the observed verdict before editing";
         break;
       case "rejected":
         if (!observation.recovery_action)
@@ -12204,9 +12212,9 @@ async function submitMediatedReview(coordinator, ctx, taskId, verdictInput, insp
 // plugins/immune-brain/runtime/host-core/run_continuation_session.ts
 import { existsSync as existsSync9, lstatSync as lstatSync12, realpathSync as realpathSync13, renameSync as renameSync3, rmSync as rmSync7 } from "node:fs";
 import { randomUUID as randomUUID9 } from "node:crypto";
-import { join as join18 } from "node:path";
+import { basename as basename3, dirname as dirname10, isAbsolute as isAbsolute9, join as join18, relative as relative4, resolve as resolve11 } from "node:path";
 var NATIVE_OPERATIONS = new Set(["enroll", "request_authorization", "approve_breaking_intent_revision", "request_stop", "stop"]);
-var SUSPENDED_REVIEW_OPERATIONS = new Set(["advance_assurance", "submit_review"]);
+var SUSPENDED_REVIEW_OPERATIONS = new Set(["advance_assurance", "submit_review", "submit_verification"]);
 var MAX_METADATA_BYTES = 256 * 1024;
 var NATIVE_FAILURE_LIMIT = 3;
 var PAUSED_GATE_GUIDANCE = "reply in this session to resume before another native gate";
@@ -12217,6 +12225,8 @@ var blank = () => ({
   reviewer_prompt: null,
   reviewer_call_id: null,
   reviewer_agent_id: null,
+  review_session_output: null,
+  review_operation: null,
   recovery_action: null,
   paused: null,
   stop_blocks: 0,
@@ -12262,7 +12272,9 @@ function readMetadata(host, sessionId, root) {
   if (!value)
     return blank();
   value.native_failures ??= 0;
-  if (typeof value !== "object" || !Number.isInteger(value.sequence) || value.sequence < 0 || !Number.isInteger(value.stop_blocks) || value.stop_blocks < 0 || !Number.isInteger(value.native_failures ?? 0) || (value.native_failures ?? 0) < 0 || !["unobserved", "ready", "running", "returned", "rejected"].includes(value.review) || ![value.reviewer_prompt, value.reviewer_call_id, value.reviewer_agent_id, value.recovery_action, value.paused].every((v) => v === null || typeof v === "string"))
+  value.review_session_output ??= null;
+  value.review_operation ??= null;
+  if (typeof value !== "object" || !Number.isInteger(value.sequence) || value.sequence < 0 || !Number.isInteger(value.stop_blocks) || value.stop_blocks < 0 || !Number.isInteger(value.native_failures ?? 0) || (value.native_failures ?? 0) < 0 || !["unobserved", "ready", "running", "returned", "rejected"].includes(value.review) || ![value.reviewer_prompt, value.reviewer_call_id, value.reviewer_agent_id, value.review_session_output, value.recovery_action, value.paused].every((v) => v === null || typeof v === "string") || !(value.review_operation === null || value.review_operation === "review" || value.review_operation === "verification"))
     throw new Error("invalid continuation metadata");
   if (value.state) {
     const { binding } = value.state;
@@ -12308,6 +12320,56 @@ async function observeNativeFailure(host, metadata, correlation, root, reason) {
     return;
   }
   pauseRun(host, metadata, correlation.session_id, root, reason);
+}
+function observeSessionSlot(workspace, outputPath) {
+  if (!outputPath)
+    return null;
+  let realWorkspace;
+  let realSlotDir;
+  try {
+    realWorkspace = realpathSync13(workspace);
+    const resolvedOutput = isAbsolute9(outputPath) ? outputPath : resolve11(realWorkspace, outputPath);
+    const slotDir = dirname10(resolvedOutput);
+    if (!lstatSync12(slotDir).isDirectory())
+      return "unobserved";
+    realSlotDir = realpathSync13(slotDir);
+  } catch {
+    return "unobserved";
+  }
+  const rel = relative4(realWorkspace, realSlotDir);
+  if (!rel || rel.startsWith("..") || isAbsolute9(rel))
+    return "unobserved";
+  const resolvedOutput = join18(realSlotDir, basename3(outputPath));
+  try {
+    const stat = lstatSync12(resolvedOutput);
+    if (stat.isFile() && stat.size > 0)
+      return "returned";
+  } catch {}
+  const awaitPath = join18(realSlotDir, "session-await.json");
+  try {
+    const stat = lstatSync12(awaitPath);
+    if (stat.isFile())
+      return stat.size > 0 ? "returned" : "running";
+  } catch {}
+  return "ready";
+}
+function clearReviewTracking(metadata) {
+  metadata.review = "unobserved";
+  metadata.reviewer_prompt = null;
+  metadata.reviewer_call_id = null;
+  metadata.reviewer_agent_id = null;
+  metadata.review_session_output = null;
+  metadata.review_operation = null;
+  metadata.recovery_action = null;
+}
+function bindSessionSlot(metadata, outputPath, operation) {
+  metadata.review_session_output = outputPath;
+  metadata.review_operation = operation;
+  metadata.reviewer_prompt = null;
+  metadata.reviewer_call_id = null;
+  metadata.reviewer_agent_id = null;
+  metadata.recovery_action = null;
+  metadata.review = "ready";
 }
 function readSessionToolCall(host, root, toolId, operation, workspace) {
   const record = readLast(callPath(host, toolId, root), cacheDir(root, host.cache_name));
@@ -12362,7 +12424,7 @@ async function applyRunContinuationEvent(host, root, session, event) {
     if (event.failed) {
       if (NATIVE_OPERATIONS.has(event.operation))
         await observeNativeFailure(host, metadata, correlated, root, `${event.operation} failed ${NATIVE_FAILURE_LIMIT} times under this entry; no further automatic retry`);
-      else if (event.operation === "submit_review") {
+      else if (event.operation === "submit_review" || event.operation === "submit_verification") {
         metadata.review = "rejected";
         save(host, sessionId, root, metadata);
       }
@@ -12377,33 +12439,63 @@ async function applyRunContinuationEvent(host, root, session, event) {
     if (metadata.state && correlated.task_id !== metadata.state.binding.task_id)
       return { kind: "none" };
     if (event.operation === "advance_assurance" && response?.state === "review_ready") {
-      const params = response.agent_params;
-      if (typeof params?.prompt === "string" && digestOfReviewerBytes(params.prompt) !== metadata.reviewer_prompt) {
-        metadata.reviewer_prompt = digestOfReviewerBytes(params.prompt);
-        metadata.reviewer_call_id = null;
-        metadata.reviewer_agent_id = null;
-        metadata.review = "ready";
+      const reviewSession = response.review_session;
+      if (typeof reviewSession?.output_path === "string" && reviewSession.output_path) {
+        bindSessionSlot(metadata, reviewSession.output_path, "review");
+      } else {
+        const params = response.agent_params;
+        if (typeof params?.prompt === "string" && digestOfReviewerBytes(params.prompt) !== metadata.reviewer_prompt) {
+          metadata.reviewer_prompt = digestOfReviewerBytes(params.prompt);
+          metadata.reviewer_call_id = null;
+          metadata.reviewer_agent_id = null;
+          metadata.review_session_output = null;
+          metadata.review_operation = null;
+          metadata.review = "ready";
+        }
+      }
+    }
+    if ((event.operation === "advance_assurance" || event.operation === "submit_review") && response?.state === "verification_ready") {
+      const verificationSession = response.verification_session;
+      if (typeof verificationSession?.output_path === "string" && verificationSession.output_path) {
+        bindSessionSlot(metadata, verificationSession.output_path, "verification");
+      } else {
+        const params = response.agent_params;
+        if (typeof params?.prompt === "string") {
+          metadata.reviewer_prompt = digestOfReviewerBytes(params.prompt);
+          metadata.reviewer_call_id = null;
+          metadata.reviewer_agent_id = null;
+          metadata.review_session_output = null;
+          metadata.review_operation = "verification";
+          metadata.recovery_action = null;
+          metadata.review = "ready";
+        }
       }
     }
     if (["advance_assurance", "submit_review"].includes(event.operation) && response?.state === "review_incomplete") {
       pauseRun(host, metadata, sessionId, root, `review_incomplete: ${String(response.recovery_action)}`);
       return { kind: "none" };
     }
-    if (event.operation === "submit_review") {
+    if (event.operation === "submit_review" && response?.state !== "verification_ready") {
       if (response?.reason === "review_incomplete_retry") {
-        metadata.review = "unobserved";
-        metadata.reviewer_prompt = null;
-        metadata.reviewer_call_id = null;
-        metadata.recovery_action = null;
+        clearReviewTracking(metadata);
       } else if (["blocked", "rejected", "failed"].includes(String(response?.state))) {
         metadata.review = "rejected";
         const recovery = response?.recovery_action ?? response?.next_action;
         metadata.recovery_action = typeof recovery === "string" ? recovery : null;
       } else {
-        metadata.review = "unobserved";
-        metadata.reviewer_prompt = null;
-        metadata.reviewer_call_id = null;
-        metadata.recovery_action = null;
+        clearReviewTracking(metadata);
+      }
+    }
+    if (event.operation === "submit_verification") {
+      const reviewSession = response?.review_session;
+      if (response?.state === "review_ready" && typeof reviewSession?.output_path === "string" && reviewSession.output_path) {
+        bindSessionSlot(metadata, reviewSession.output_path, "review");
+      } else if (["blocked", "rejected", "failed"].includes(String(response?.state))) {
+        metadata.review = "rejected";
+        const recovery = response?.recovery_action ?? response?.next_action;
+        metadata.recovery_action = typeof recovery === "string" ? recovery : null;
+      } else {
+        clearReviewTracking(metadata);
       }
     }
     if (NATIVE_OPERATIONS.has(event.operation) && ["blocked", "cancelled", "rejected", "failed"].includes(String(response?.state)))
@@ -12456,6 +12548,16 @@ async function applyRunContinuationEvent(host, root, session, event) {
   if (!boundary)
     return { kind: "none" };
   metadata.sequence++;
+  if (metadata.review_session_output && metadata.review !== "rejected") {
+    const slotState = observeSessionSlot(workspace, metadata.review_session_output);
+    if (slotState !== null) {
+      metadata.review = slotState;
+      if (slotState === "unobserved") {
+        metadata.review_session_output = null;
+        metadata.review_operation = null;
+      }
+    }
+  }
   const taskId = metadata.state.binding.task_id;
   const status = await projectTaskStatus(workspace, taskId);
   const record = readTaskRecordRaw(workspace, taskId);
@@ -12467,6 +12569,7 @@ async function applyRunContinuationEvent(host, root, session, event) {
     status,
     source_digest: record.record ? scopedSourceDigest(workspace, record.record.intent_snapshot.scope_hint) : "terminal",
     review: metadata.review,
+    ...metadata.review_operation ? { review_operation: metadata.review_operation } : {},
     recovery_action: metadata.recovery_action ?? undefined
   };
   const decision = decideRunContinuation(metadata.state, observation);
@@ -12696,7 +12799,7 @@ function createEnrollmentAuthorityRegistry() {
 // plugins/immune-brain/runtime/kernel/pi_canary_prepare.ts
 import { createHash as createHash20 } from "node:crypto";
 import { spawnSync as spawnSync4 } from "node:child_process";
-import { resolve as resolve11 } from "node:path";
+import { resolve as resolve12 } from "node:path";
 var SOURCE_PATH = stateDatabasePath();
 var GIT_OBJECT_ID3 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 function readGitHead(root) {
@@ -12722,8 +12825,8 @@ function stableStringify2(value) {
 function preparePiCanary(root, input) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(input.task_id))
     throw new Error("task id must match [A-Za-z0-9][A-Za-z0-9._-]{0,127}");
-  const canonicalRoot = resolve11(root);
-  const statePath = resolve11(canonicalRoot, SOURCE_PATH);
+  const canonicalRoot = resolve12(root);
+  const statePath = resolve12(canonicalRoot, SOURCE_PATH);
   let intent = null;
   try {
     const read = readTaskIntent(canonicalRoot, input.task_id);
@@ -13048,8 +13151,8 @@ function enrollCanaryTask(root, input, registry) {
 // plugins/immune-brain/runtime/assurance/workflow_autocommit.ts
 import { execFileSync as execFileSync9, spawnSync as spawnSync5 } from "node:child_process";
 import { accessSync as accessSync2, chmodSync, constants as constants6, lstatSync as lstatSync13, mkdirSync as mkdirSync6, mkdtempSync as mkdtempSync2, readdirSync as readdirSync6, realpathSync as realpathSync15, rmSync as rmSync8, writeFileSync as writeFileSync6 } from "node:fs";
+import { isAbsolute as isAbsolute10, join as join19, resolve as resolve13 } from "node:path";
 import { tmpdir as tmpdir6 } from "node:os";
-import { isAbsolute as isAbsolute9, join as join19, resolve as resolve12 } from "node:path";
 function identityEnv(root) {
   const configured = (key) => {
     const result = spawnSync5("git", ["config", "--get", key], { cwd: root, encoding: "utf8" });
@@ -13090,7 +13193,7 @@ function git2(root, args, env = process.env) {
 var splitNull2 = (output) => output.split("\x00").filter((entry) => entry.length > 0);
 function assertListedPath(root, path) {
   const parts = path.split("/");
-  if (path.length === 0 || path.includes("\x00") || path.includes("\\") || isAbsolute9(path) || parts.some((part) => part === "" || part === "." || part === ".." || part === ".git"))
+  if (path.length === 0 || path.includes("\x00") || path.includes("\\") || isAbsolute10(path) || parts.some((part) => part === "" || part === "." || part === ".." || part === ".git"))
     throw new Error(`automatic commit refuses a path outside the repository: ${JSON.stringify(path)}`);
   let current = root;
   for (const part of parts.slice(0, -1)) {
@@ -13110,7 +13213,7 @@ function commitWithPathGuard(root, dirty, before, subject) {
   if (!version || Number(version[1]) < 2 || Number(version[1]) === 2 && Number(version[2]) < 29)
     throw new Error("automatic commit requires Git 2.29 or newer for its ref transaction guard");
   const targetRef = git2(root, ["rev-parse", "--symbolic-full-name", "HEAD"]).trim();
-  const originalHooks = resolve12(root, git2(root, ["rev-parse", "--git-path", "hooks"]).trim());
+  const originalHooks = resolve13(root, git2(root, ["rev-parse", "--git-path", "hooks"]).trim());
   const temporary = mkdtempSync2(join19(tmpdir6(), "imm-commit-hooks-"));
   const hooks = join19(temporary, "hooks");
   try {
@@ -13201,7 +13304,7 @@ exec ${quote(process.execPath)} ${quote(guard)} "$@"
   }
 }
 function commitWorkflowPaths(projectRoot, input) {
-  const root = realpathSync15(resolve12(projectRoot));
+  const root = realpathSync15(resolve13(projectRoot));
   const listed = [...new Set(input.paths)].sort();
   if (listed.length === 0)
     return { committed: false };
@@ -13211,7 +13314,7 @@ function commitWorkflowPaths(projectRoot, input) {
     throw new Error("automatic commit requires a one-line subject");
   input.signal?.throwIfAborted();
   const toplevel = git2(root, ["rev-parse", "--show-toplevel"]).trim();
-  if (realpathSync15(resolve12(toplevel)) !== root)
+  if (realpathSync15(resolve13(toplevel)) !== root)
     throw new Error("automatic commit requires the repository root as the project root");
   git2(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
   if (splitNull2(git2(root, ["ls-files", "--unmerged", "-z"])).length > 0)
@@ -13257,10 +13360,68 @@ function commitWorkflowPaths(projectRoot, input) {
 function settleCommitSubject(taskId) {
   return `imm(${taskId}): settled delivery`;
 }
+function settledRunAuditPaths(root, taskId, evidence) {
+  const candidates = evidence.runId !== null ? [auditRunRecordPath(taskId, evidence.runId), auditRunTerminalProofPath(taskId, evidence.runId)] : (() => {
+    const pair = auditEvidencePaths(root, taskId);
+    return [pair.record, pair.proof];
+  })();
+  return candidates.filter((path) => {
+    try {
+      return lstatSync13(join19(root, path)).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+function assertCleanGitTreeForPaths(root, paths) {
+  for (const path of paths)
+    assertListedPath(root, path);
+  const toplevel = git2(root, ["rev-parse", "--show-toplevel"]).trim();
+  if (realpathSync15(resolve13(toplevel)) !== root)
+    throw new Error("automatic commit requires the repository root as the project root");
+  git2(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  if (splitNull2(git2(root, ["ls-files", "--unmerged", "-z"])).length > 0)
+    throw new Error("automatic commit refuses an unmerged index; resolve the merge first");
+  const flagged = splitNull2(git2(root, ["ls-files", "-v", "-z", "--", ...paths])).filter((entry) => /^[a-zS] /.test(entry)).map((entry) => entry.slice(2));
+  if (flagged.length > 0)
+    throw new Error(`automatic commit refuses assume-unchanged or skip-worktree paths: ${flagged.join(", ")}`);
+}
+function stageSettledAuditPaths(projectRoot, taskId, signal) {
+  const root = realpathSync15(resolve13(projectRoot));
+  const evidence = readSettledTaskEvidence(root, taskId);
+  const record = evidence?.record;
+  if (!evidence || !record || record.lifecycle !== "done")
+    return [];
+  const settled = record.attestations?.at(-1)?.diff_hash;
+  const identity = taskStatusIdentity(root, record);
+  if (identity.unstaged_scope_paths.length > 0 || identity.diff_hash !== settled)
+    return [];
+  const auditPaths = settledRunAuditPaths(root, taskId, evidence);
+  if (auditPaths.length === 0)
+    return [];
+  assertCleanGitTreeForPaths(root, auditPaths);
+  const wanted = new Set(auditPaths);
+  const status = splitNull2(git2(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", ...auditPaths]));
+  const toStage = [];
+  for (const entry of status) {
+    const path = entry.slice(3);
+    if (!wanted.has(path))
+      continue;
+    const worktreeCode = entry[1];
+    if ((entry.startsWith("??") || worktreeCode !== " ") && !toStage.includes(path))
+      toStage.push(path);
+  }
+  if (toStage.length === 0)
+    return [];
+  toStage.sort();
+  signal?.throwIfAborted();
+  git2(root, ["add", "--", ...toStage]);
+  return toStage;
+}
 function commitSettledDelivery(projectRoot, taskId, signal) {
   let root;
   try {
-    root = realpathSync15(resolve12(projectRoot));
+    root = realpathSync15(resolve13(projectRoot));
     if (readGitIntegrationPreference(root).mode !== "auto")
       return null;
   } catch {
@@ -13276,9 +13437,10 @@ function commitSettledDelivery(projectRoot, taskId, signal) {
     const identity = taskStatusIdentity(root, record);
     if (identity.unstaged_scope_paths.length > 0 || identity.diff_hash !== settled)
       return skipped("the task's scoped content changed after settlement; nothing was committed");
-    if (identity.changed_paths.length === 0)
+    const candidatePaths = [...new Set([...identity.changed_paths, ...settledRunAuditPaths(root, taskId, evidence)])].sort();
+    if (candidatePaths.length === 0)
       return skipped("the settled delivery changed no scoped path");
-    const result = commitWorkflowPaths(root, { paths: identity.changed_paths, subject: settleCommitSubject(taskId), signal });
+    const result = commitWorkflowPaths(root, { paths: candidatePaths, subject: settleCommitSubject(taskId), signal });
     return result.committed ? { mode: "auto", ...result } : skipped("the settled delivery is already committed");
   } catch (error) {
     return skipped(error instanceof Error ? error.message : String(error));
@@ -13291,7 +13453,12 @@ function withSettleCommit(root, taskId, result, signal) {
   if (result.state !== "completed" && lifecycle !== "done")
     return result;
   const settle = commitSettledDelivery(root, taskId, signal);
-  return settle ? { ...result, settle_commit: settle } : result;
+  if (settle)
+    return { ...result, settle_commit: settle };
+  try {
+    stageSettledAuditPaths(root, taskId, signal);
+  } catch {}
+  return result;
 }
 
 // plugins/immune-brain/runtime/assurance/qa.ts
@@ -13302,7 +13469,7 @@ import { execFileSync as execFileSync10 } from "node:child_process";
 import { createHash as createHash21 } from "node:crypto";
 import { chmodSync as chmodSync2, lstatSync as lstatSync14, mkdirSync as mkdirSync7, mkdtempSync as mkdtempSync3, readdirSync as readdirSync7, readFileSync as readFileSync13, readlinkSync as readlinkSync2, realpathSync as realpathSync16, rmSync as rmSync9 } from "node:fs";
 import { tmpdir as tmpdir7 } from "node:os";
-import { dirname as dirname10, isAbsolute as isAbsolute10, join as join20, parse, relative as relative4, resolve as resolve13, sep as sep6 } from "node:path";
+import { dirname as dirname11, isAbsolute as isAbsolute11, join as join20, parse, relative as relative5, resolve as resolve14, sep as sep6 } from "node:path";
 
 class DeliveryWorkspaceError extends Error {
   constructor(message) {
@@ -13358,21 +13525,21 @@ function assertTree(tree) {
     throw new DeliveryWorkspaceError("delivery tree has invalid identity");
 }
 function assertInside(root, candidate, label) {
-  const rel = relative4(root, candidate);
-  if (rel.startsWith(`..${sep6}`) || rel === ".." || isAbsolute10(rel))
+  const rel = relative5(root, candidate);
+  if (rel.startsWith(`..${sep6}`) || rel === ".." || isAbsolute11(rel))
     throw new DeliveryWorkspaceError(`delivery ${label} escapes materialization: ${rel}`);
 }
 function resolvedSymlinkTarget(path) {
   const target = readlinkSync2(path);
-  let current = isAbsolute10(target) ? parse(target).root : parse(path).root;
-  let pending = (isAbsolute10(target) ? target.split(sep6) : [...relative4(current, dirname10(path)).split(sep6), ...target.split(sep6)]).filter(Boolean);
+  let current = isAbsolute11(target) ? parse(target).root : parse(path).root;
+  let pending = (isAbsolute11(target) ? target.split(sep6) : [...relative5(current, dirname11(path)).split(sep6), ...target.split(sep6)]).filter(Boolean);
   let links = 0;
   while (pending.length) {
     const part = pending.shift();
     if (part === ".")
       continue;
     if (part === "..") {
-      current = dirname10(current);
+      current = dirname11(current);
       continue;
     }
     const next = join20(current, part);
@@ -13384,7 +13551,7 @@ function resolvedSymlinkTarget(path) {
       if (++links > 40)
         throw new DeliveryWorkspaceError("delivery symlink chain is too deep");
       const nested = readlinkSync2(next);
-      if (isAbsolute10(nested))
+      if (isAbsolute11(nested))
         current = parse(nested).root;
       pending = [...nested.split(sep6).filter(Boolean), ...pending];
     } catch (error) {
@@ -13401,7 +13568,7 @@ function assertNoEscapingSymlinks(root, dir = root) {
     const path = join20(dir, name);
     const stat = lstatSync14(path);
     if (stat.isSymbolicLink()) {
-      assertInside(realRoot, resolvedSymlinkTarget(path), `symlink ${relative4(root, path)}`);
+      assertInside(realRoot, resolvedSymlinkTarget(path), `symlink ${relative5(root, path)}`);
     } else if (stat.isDirectory()) {
       assertNoEscapingSymlinks(root, path);
     }
@@ -13441,7 +13608,7 @@ function workspaceFiles(root, dir = root, result = Object.create(null)) {
   if (dir === root)
     result["."] = `${lstatSync14(root).mode & 4095}:directory`;
   for (const name of readdirSync7(dir).sort()) {
-    const path = join20(dir, name), rel = relative4(root, path);
+    const path = join20(dir, name), rel = relative5(root, path);
     const stat = lstatSync14(path);
     if (stat.isSymbolicLink())
       result[rel] = `link:${stat.mode & 4095}:${readlinkSync2(path)}`;
@@ -13477,7 +13644,7 @@ function assertDeliveryClean(root, tree, seal, writablePaths = []) {
   }
   const expected = JSON.parse(seal);
   for (const path of writablePaths) {
-    if (path === "." || path === ".git" || path.startsWith(".git/") || isAbsolute10(path) || path.split("/").includes("..") || Object.keys(expected).some((p) => p === path || p.startsWith(`${path}/`)))
+    if (path === "." || path === ".git" || path.startsWith(".git/") || isAbsolute11(path) || path.split("/").includes("..") || Object.keys(expected).some((p) => p === path || p.startsWith(`${path}/`)))
       throw new DeliveryWorkspaceError("delivery writable path overlaps protected inputs");
   }
   const current = workspaceFiles(root);
@@ -13513,7 +13680,7 @@ function materializeDeliveryWorkspace(sourceRoot, tree, parent = tmpdir7()) {
     if (!GIT_OBJECT_ID4.test(commit))
       throw new DeliveryWorkspaceError("delivery commit write failed");
     git3(dest, ["init", "-q"]);
-    git3(dest, ["fetch", "--depth=1", `file://${resolve13(sourceRoot)}`, `${commit}:refs/heads/delivery`]);
+    git3(dest, ["fetch", "--depth=1", `file://${resolve14(sourceRoot)}`, `${commit}:refs/heads/delivery`]);
     git3(dest, ["checkout", "-q", "delivery"]);
     const got = git3(dest, ["rev-parse", "HEAD^{tree}"]);
     if (got !== tree)
@@ -13855,7 +14022,7 @@ function deriveAuthorizationOperation(input) {
 // plugins/immune-brain/runtime/github_issue_tracker.ts
 import { spawn as spawn2 } from "node:child_process";
 import { existsSync as existsSync10, readFileSync as readFileSync14 } from "node:fs";
-import { basename as basename3, relative as relative5, resolve as resolve14, sep as sep7 } from "node:path";
+import { basename as basename4, relative as relative6, resolve as resolve15, sep as sep7 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/parent_completion.ts
 function isDelivered(root, taskId) {
@@ -14357,7 +14524,7 @@ async function attachBlockedBy(root, gh, operation, repository, childNumber, blo
   return confirmed;
 }
 function carrierConflict(root, operation, initiativeId) {
-  if (!existsSync10(resolve14(root, "docs", "initiatives", `${initiativeId}.md`)))
+  if (!existsSync10(resolve15(root, "docs", "initiatives", `${initiativeId}.md`)))
     return null;
   return result(operation, "permanent_failure", `Initiative carrier conflict: docs/initiatives/${initiativeId}.md already owns this slug locally; remove the duplicate carrier before using the GitHub projection`);
 }
@@ -15005,7 +15172,7 @@ async function runGithubTrackerOperation(root, input, gh = createGhTransport()) 
   } catch (error) {
     return result(input.op, "permanent_failure", error instanceof Error ? error.message : String(error));
   }
-  const absoluteRoot = resolve14(root);
+  const absoluteRoot = resolve15(root);
   if (operation.op !== "mark-terminal") {
     const conflict = carrierConflict(absoluteRoot, operation.op, operation.initiative_id);
     if (conflict)
@@ -15083,7 +15250,7 @@ function restoreStagedIntent(root, snapshot) {
 import { execFileSync as execFileSync13 } from "node:child_process";
 import { accessSync as accessSync3, constants as constants7, existsSync as existsSync11, readFileSync as readFileSync16 } from "node:fs";
 import { createHash as createHash23 } from "node:crypto";
-import { delimiter as delimiter2, dirname as dirname11, join as join22 } from "node:path";
+import { delimiter as delimiter2, dirname as dirname12, join as join22 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 var REVIEW_PROFILE_RECOVERY = "Set `agents.reviewer` (a user `agents.profiles` name, `host[:model][@effort]` or { host, model?, effort? }) in the user or project configuration, then call `advance_assurance`";
 var REVIEW_BINARY = {
@@ -15143,12 +15310,12 @@ function reviewSessionRunner(env = process.env) {
   if (env.HERDR_ENV !== "1" || !env.HERDR_WORKSPACE_ID) {
     throw new ReviewPreparationError("review_transport_unavailable", "an Authority Review or findings Verification needs an explicit Herdr session and this Host is not inside Herdr", "Run this Lane inside Herdr, then call `advance_assurance`");
   }
-  let dir = dirname11(fileURLToPath4(import.meta.url));
+  let dir = dirname12(fileURLToPath4(import.meta.url));
   for (let level = 0;level < 5; level++) {
     const candidate = join22(dir, "bin", "imm-session");
     if (existsSync11(candidate))
       return candidate;
-    dir = dirname11(dir);
+    dir = dirname12(dir);
   }
   throw new ReviewPreparationError("review_transport_unavailable", "imm-session is not shipped beside this runtime", "Reinstall the plugin, then call `advance_assurance`");
 }

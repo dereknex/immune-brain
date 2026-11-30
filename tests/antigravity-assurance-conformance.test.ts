@@ -2985,6 +2985,112 @@ describe("verifier via real hook dispatch", () => {
 				rmSync(store, { recursive: true, force: true });
 			}
 		});
+		it("yields wait during Herdr review_session 0B session-await.json and handles legacy metadata cleanly", async () => {
+			const store = realpathSync(mkdtempSync(join(tmpdir(), "ag-herdr-slot-store-")));
+			const root = realpathSync(mkdtempSync(join(tmpdir(), "ag-herdr-slot-ws-")));
+			const conversationId = "conv-herdr-slot";
+			const taskId = "task-herdr-slot";
+			const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+			try {
+				git("init", "-q");
+				git("config", "user.name", "Test");
+				git("config", "user.email", "test@example.com");
+				mkdirSync(join(root, "docs/plans"), { recursive: true });
+				writeFileSync(join(root, ".gitignore"), ".imm/\n");
+				writeFileSync(join(root, "value.txt"), "v1\n");
+				const verification = JSON.stringify({
+					contract: "assurance_kernel/verification_descriptor/v2",
+					command: { executable: "bun", argv: ["test"], cwd: ".", timeout_ms: 10000, max_output_bytes: 65536 },
+					environment: { prepare: null, writable_paths: [] },
+				});
+				const intent = parseTaskIntentV1({
+					contract: "assurance_kernel/task_intent/v1",
+					task_id: taskId,
+					goal: "Test Herdr slot continuation",
+					acceptance: [{ id: "A1", assertion: "Pass", verification }],
+					scope_hint: ["value.txt", `docs/plans/${taskId}.intent.json`],
+					risk: "material",
+					revision: 1,
+					owner: "user",
+				});
+				writeFileSync(join(root, `docs/plans/${taskId}.intent.json`), JSON.stringify(intent, null, 2) + "\n");
+				git("add", ".");
+				git("commit", "-qm", "init");
+				await enrollTaskForTest(root, taskId);
+
+				const host = antigravityContinuationHost(store);
+				const session = { session_id: conversationId, workspace: root };
+				// Legacy continuation metadata without review_session_output / review_operation parses cleanly.
+				const cache = cacheDir(store, ANTIGRAVITY_CACHE_DIR);
+				ensurePrivateDir(cache);
+				const metaPath = join(cache, `${sessionHash(conversationId)}.continuation`);
+				appendPrivate(metaPath, cache, JSON.stringify({
+					state: null, sequence: 0, review: "unobserved", reviewer_prompt: null,
+					reviewer_call_id: null, reviewer_agent_id: null, recovery_action: null,
+					paused: null, stop_blocks: 0, native_failures: 0,
+				}) + "\n");
+
+				await antigravityPreInvocationHookAsync({ invocationNum: 0, conversationId, lastUserInput: `/immune-brain:drive ${taskId}`, workspacePaths: [root] }, { root: store });
+				const statusCall = `${conversationId}:1`;
+				await applyRunContinuationEvent(host, store, session, { kind: "tool_call", operation: "status", tool_id: statusCall, task_id: taskId });
+				await applyRunContinuationEvent(host, store, session, { kind: "tool_result", operation: "status", tool_id: statusCall, response: { state: "active" }, failed: false });
+
+				const slotDir = join(root, ".imm/state/sessions/review-ag-1");
+				mkdirSync(slotDir, { recursive: true });
+				const outputPath = join(slotDir, "result.json");
+				const advCall = `${conversationId}:2`;
+				await applyRunContinuationEvent(host, store, session, { kind: "tool_call", operation: "advance_assurance", tool_id: advCall, task_id: taskId });
+				await applyRunContinuationEvent(host, store, session, {
+					kind: "tool_result",
+					operation: "advance_assurance",
+					tool_id: advCall,
+					response: { state: "review_ready", review_session: { output_path: outputPath } },
+					failed: false,
+				});
+
+				const statusResult = await coordinator.projectTaskStatus(root, taskId);
+				const statusSpy = spyOn(coordinator, "projectTaskStatus").mockResolvedValue({
+					...statusResult,
+					projection: { ...statusResult.projection, artifact_state: "frozen", next_obligation: "run_review" },
+				});
+				try {
+					const stopAt = (executionNum: number) => antigravityRunContinuationHook({
+						conversationId,
+						executionNum,
+						workspacePaths: [root],
+					}, store);
+
+					// 1. Unstarted slot blocks premature stop.
+					expect(await stopAt(10)).toMatchObject({ decision: "continue" });
+
+					// 2. 0B session-await.json yields cleanly with no Stop block.
+					const awaitPath = join(slotDir, "session-await.json");
+					writeFileSync(awaitPath, "");
+					expect(await stopAt(11)).toEqual({});
+
+					// 3. Populated session-await.json nudges submit_review.
+					writeFileSync(awaitPath, "{\"ok\":true,\"state\":\"done\"}\n");
+					expect(await stopAt(12)).toMatchObject({ decision: "continue", reason: expect.stringContaining("submit_review") });
+
+					// 4. review_incomplete_retry resets tracked slot, and deleted slot falls back to unobserved.
+					const subCall = `${conversationId}:3`;
+					await applyRunContinuationEvent(host, store, session, { kind: "tool_call", operation: "submit_review", tool_id: subCall, task_id: taskId });
+					await applyRunContinuationEvent(host, store, session, {
+						kind: "tool_result",
+						operation: "submit_review",
+						tool_id: subCall,
+						response: { state: "blocked", reason: "review_incomplete_retry", recovery_action: "advance_assurance" },
+						failed: false,
+					});
+					expect(await stopAt(13)).toMatchObject({ decision: "continue", reason: expect.stringContaining("advance_assurance") });
+				} finally {
+					statusSpy.mockRestore();
+				}
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+				rmSync(store, { recursive: true, force: true });
+			}
+		});
 	});
 
 describe("Antigravity native gate delegation (ANGS-A1)", () => {

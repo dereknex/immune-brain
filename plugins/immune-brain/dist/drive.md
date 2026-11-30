@@ -431,6 +431,21 @@ Append a history digest to the exit summary: the TaskRecord `history[]`
 action-and-reason entries, condensed, so the completed work is traceable to the
 recorded actions that produced it.
 
+When a task settles `done` (`completion_ready: true`, `claim: null`) on a
+non-default branch (neither `main`, `master`, nor detached `HEAD`) with pending
+staged task/audit changes (`manual`), unpushed commits ahead of upstream, or no
+open Pull Request for that branch, emit the exit summary and `history[]` digest
+first and then proactively open **one** current-Host confirmation prompt in the
+same turn naming the exact branch, remote (`origin/<branch>`), any pending
+`manual` commit paths, proposed PR title, and linked Issue (`Fixes #<n>` when
+evidenced). On explicit user confirmation, execute sequentially in that turn:
+under `manual`, commit only the settled task's scoped paths and exported
+`.imm/audit/<task-id>/<run-id>/` pair, then `git push -u origin <branch>`, then
+`gh pr create` (or push-only update if an open PR already exists). On `main`,
+`master`, detached `HEAD`, or user decline, perform no commit, push, or PR
+creation; never run unconfirmed `git push` or `gh pr create`, and never use
+`--force` or `--amend`.
+
 ## Failure Output
 
 For `settlement_unknown`, call `advance_assurance` once to reconcile the Kernel

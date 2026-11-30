@@ -6,7 +6,8 @@ status: accepted
 
 **Status update:** item 1 is superseded by ADR 0034; item 4 and the Enrollment
 precondition parts of items 2-3 are superseded by
-[ADR 0036](0036-unborn-head-refuses-drive.md).
+[ADR 0036](0036-unborn-head-refuses-drive.md); in-place terminal audit export
+handling is amended below (`Amendment: in-place terminal audit pair`).
 
 Accepted on 2026-10-16 by the repository owner (user decision U2 and delegated
 technical choice T3 in `docs/specs/content-delivery-authority.spec.md`), for
@@ -80,3 +81,23 @@ into the user's checkout. `manual` stages the delta without a commit or ref move
 intersection with a dirty path parks the child without changing the checkout;
 an inapplicable delta also parks it. Initiative batches keep their existing return
 behavior.
+
+## Amendment: in-place terminal audit pair
+
+After [ADR 0043](0043-loop-daemon-freeze-and-extraction.md) Slice 3 restored
+in-place single-task execution, settling a task `done` exports its run-scoped
+audit pair (`.imm/audit/<task-id>/<run-id>/task-record.json` and
+`terminal-proof.json`, preserving [ADR 0032](0032-revisit-reads-committed-audit.md)
+`HEAD`-based audit reads) directly into the checkout:
+
+- Under `auto`, `commitSettledDelivery` includes that settled run's exact
+  non-ignored exported `.imm/audit/` pair alongside the settled scoped paths in
+  the single `imm(<task-id>): settled delivery` commit (or commits the dirty
+  audit pair alone when the scoped changes were already committed with a
+  matching `diff_hash`).
+- Under `manual`, settlement writes no commit and stages (`git add --`) only
+  the settled run's exact non-ignored exported `.imm/audit/` pair alongside the
+  staged delivery.
+- Post-settlement scope drift (`unstaged_scope_paths.length > 0` or
+  `diff_hash !== settled`) still skips both committing and staging; `.gitignore`
+  exclusions and unrelated dirty files are never touched.

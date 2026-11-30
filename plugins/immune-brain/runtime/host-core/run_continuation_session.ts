@@ -18,7 +18,7 @@
 
 import { existsSync, lstatSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { projectTaskStatus } from "../assurance/coordinator";
 import { readTaskRecordRaw } from "../kernel/storage";
 import { bindRun, decideRunContinuation, scopedSourceDigest,
@@ -27,7 +27,7 @@ import { digestOfReviewerBytes } from "../assurance/review_mediation";
 import { appendPrivate, cacheDir, ensurePrivateDir, ownedByUs, readPrivate, sessionHash } from "./private_file";
 
 const NATIVE_OPERATIONS = new Set(["enroll", "request_authorization", "approve_breaking_intent_revision", "request_stop", "stop"]);
-const SUSPENDED_REVIEW_OPERATIONS = new Set(["advance_assurance", "submit_review"]);
+const SUSPENDED_REVIEW_OPERATIONS = new Set(["advance_assurance", "submit_review", "submit_verification"]);
 const MAX_METADATA_BYTES = 256 * 1024;
 /** Spec D9: the third native-operation failure under one entry pauses; the first two leave the run live for a retry. */
 const NATIVE_FAILURE_LIMIT = 3;
@@ -42,6 +42,8 @@ interface ContinuationMetadata {
 	reviewer_prompt: string | null;
 	reviewer_call_id: string | null;
 	reviewer_agent_id: string | null;
+	review_session_output: string | null;
+	review_operation: "review" | "verification" | null;
 	recovery_action: string | null;
 	paused: string | null;
 	stop_blocks: number;
@@ -85,7 +87,8 @@ export interface RunContinuationSession {
 }
 
 const blank = (): ContinuationMetadata => ({ state: null, sequence: 0, review: "unobserved", reviewer_prompt: null,
-	reviewer_call_id: null, reviewer_agent_id: null, recovery_action: null, paused: null, stop_blocks: 0, native_failures: 0 });
+	reviewer_call_id: null, reviewer_agent_id: null, review_session_output: null, review_operation: null, recovery_action: null,
+	paused: null, stop_blocks: 0, native_failures: 0 });
 const statePath = (host: Pick<RunContinuationHost, "cache_name">, sessionId: string, root: string) => join(cacheDir(root, host.cache_name), `${sessionHash(sessionId)}.continuation`);
 const callPath = (host: RunContinuationHost, toolId: string, root: string) => join(cacheDir(root, host.cache_name), `${sessionHash(toolId)}.continuation-call`);
 function drop(host: Pick<RunContinuationHost, "cache_name">, path: string, root: string): void {
@@ -114,13 +117,16 @@ function readLast(path: string, dir?: string): unknown {
 function readMetadata(host: Pick<RunContinuationHost, "cache_name">, sessionId: string, root: string): ContinuationMetadata {
 	const value = readLast(statePath(host, sessionId, root), cacheDir(root, host.cache_name)) as ContinuationMetadata | null;
 	if (!value) return blank();
-	// Metadata written before the retry budget existed has no failure count.
+	// Metadata written before the retry budget or session-slot tracking existed omits those keys.
 	value.native_failures ??= 0;
+	value.review_session_output ??= null;
+	value.review_operation ??= null;
 	if (typeof value !== "object" || !Number.isInteger(value.sequence) || value.sequence < 0 ||
 		!Number.isInteger(value.stop_blocks) || value.stop_blocks < 0 ||
 		!Number.isInteger(value.native_failures ?? 0) || (value.native_failures ?? 0) < 0 ||
 		!["unobserved", "ready", "running", "returned", "rejected"].includes(value.review) ||
-		![value.reviewer_prompt, value.reviewer_call_id, value.reviewer_agent_id, value.recovery_action, value.paused].every(v => v === null || typeof v === "string"))
+		![value.reviewer_prompt, value.reviewer_call_id, value.reviewer_agent_id, value.review_session_output, value.recovery_action, value.paused].every(v => v === null || typeof v === "string") ||
+		!(value.review_operation === null || value.review_operation === "review" || value.review_operation === "verification"))
 		throw new Error("invalid continuation metadata");
 	if (value.state) {
 		const { binding } = value.state;
@@ -182,6 +188,62 @@ async function observeNativeFailure(host: RunContinuationHost, metadata: Continu
 	pauseRun(host, metadata, correlation.session_id, root, reason);
 }
 
+function observeSessionSlot(workspace: string, outputPath: string | null): ReviewContinuationState | null {
+	if (!outputPath) return null;
+	let realWorkspace: string;
+	let realSlotDir: string;
+	try {
+		realWorkspace = realpathSync(workspace);
+		const resolvedOutput = isAbsolute(outputPath) ? outputPath : resolve(realWorkspace, outputPath);
+		const slotDir = dirname(resolvedOutput);
+		if (!lstatSync(slotDir).isDirectory()) return "unobserved";
+		realSlotDir = realpathSync(slotDir);
+	} catch {
+		return "unobserved";
+	}
+	const rel = relative(realWorkspace, realSlotDir);
+	if (!rel || rel.startsWith("..") || isAbsolute(rel)) return "unobserved";
+	const resolvedOutput = join(realSlotDir, basename(outputPath));
+	try {
+		const stat = lstatSync(resolvedOutput);
+		if (stat.isFile() && stat.size > 0) return "returned";
+	} catch {
+		// output not written yet; inspect session-await.json below
+	}
+	const awaitPath = join(realSlotDir, "session-await.json");
+	try {
+		const stat = lstatSync(awaitPath);
+		if (stat.isFile()) return stat.size > 0 ? "returned" : "running";
+	} catch {
+		// await not started yet
+	}
+	return "ready";
+}
+
+function clearReviewTracking(metadata: ContinuationMetadata): void {
+	metadata.review = "unobserved";
+	metadata.reviewer_prompt = null;
+	metadata.reviewer_call_id = null;
+	metadata.reviewer_agent_id = null;
+	metadata.review_session_output = null;
+	metadata.review_operation = null;
+	metadata.recovery_action = null;
+}
+
+function bindSessionSlot(
+	metadata: ContinuationMetadata,
+	outputPath: string,
+	operation: "review" | "verification",
+): void {
+	metadata.review_session_output = outputPath;
+	metadata.review_operation = operation;
+	metadata.reviewer_prompt = null;
+	metadata.reviewer_call_id = null;
+	metadata.reviewer_agent_id = null;
+	metadata.recovery_action = null;
+	metadata.review = "ready";
+}
+
 /** Exact PreToolUse correlation; the transport connection ID is never a Hook session. */
 export function readSessionToolCall(host: RunContinuationHost, root: string, toolId: string, operation: string, workspace: string): string | null {
 	const record = readLast(callPath(host, toolId, root), cacheDir(root, host.cache_name)) as Correlation | null;
@@ -231,7 +293,10 @@ export async function applyRunContinuationEvent(host: RunContinuationHost, root:
 		if (event.failed) {
 			if (NATIVE_OPERATIONS.has(event.operation)) await observeNativeFailure(host, metadata, correlated, root,
 				`${event.operation} failed ${NATIVE_FAILURE_LIMIT} times under this entry; no further automatic retry`);
-			else if (event.operation === "submit_review") { metadata.review = "rejected"; save(host, sessionId, root, metadata); }
+			else if (event.operation === "submit_review" || event.operation === "submit_verification") {
+				metadata.review = "rejected";
+				save(host, sessionId, root, metadata);
+			}
 			return { kind: "none" };
 		}
 		const response = event.response;
@@ -242,23 +307,55 @@ export async function applyRunContinuationEvent(host: RunContinuationHost, root:
 		}
 		if (metadata.state && correlated.task_id !== metadata.state.binding.task_id) return { kind: "none" };
 		if (event.operation === "advance_assurance" && response?.state === "review_ready") {
-			const params = response.agent_params as { prompt?: unknown } | undefined;
-			if (typeof params?.prompt === "string" && digestOfReviewerBytes(params.prompt) !== metadata.reviewer_prompt) {
-				metadata.reviewer_prompt = digestOfReviewerBytes(params.prompt); metadata.reviewer_call_id = null; metadata.reviewer_agent_id = null; metadata.review = "ready";
+			const reviewSession = response.review_session as { output_path?: unknown } | undefined;
+			if (typeof reviewSession?.output_path === "string" && reviewSession.output_path) {
+				bindSessionSlot(metadata, reviewSession.output_path, "review");
+			} else {
+				const params = response.agent_params as { prompt?: unknown } | undefined;
+				if (typeof params?.prompt === "string" && digestOfReviewerBytes(params.prompt) !== metadata.reviewer_prompt) {
+					metadata.reviewer_prompt = digestOfReviewerBytes(params.prompt); metadata.reviewer_call_id = null; metadata.reviewer_agent_id = null;
+					metadata.review_session_output = null; metadata.review_operation = null; metadata.review = "ready";
+				}
+			}
+		}
+		if ((event.operation === "advance_assurance" || event.operation === "submit_review") && response?.state === "verification_ready") {
+			const verificationSession = response.verification_session as { output_path?: unknown } | undefined;
+			if (typeof verificationSession?.output_path === "string" && verificationSession.output_path) {
+				bindSessionSlot(metadata, verificationSession.output_path, "verification");
+			} else {
+				const params = response.agent_params as { prompt?: unknown } | undefined;
+				if (typeof params?.prompt === "string") {
+					metadata.reviewer_prompt = digestOfReviewerBytes(params.prompt); metadata.reviewer_call_id = null; metadata.reviewer_agent_id = null;
+					metadata.review_session_output = null; metadata.review_operation = "verification"; metadata.recovery_action = null; metadata.review = "ready";
+				}
 			}
 		}
 		if (["advance_assurance", "submit_review"].includes(event.operation) && response?.state === "review_incomplete") {
 			pauseRun(host, metadata, sessionId, root, `review_incomplete: ${String(response.recovery_action)}`);
 			return { kind: "none" };
 		}
-		if (event.operation === "submit_review") {
+		if (event.operation === "submit_review" && response?.state !== "verification_ready") {
 			if (response?.reason === "review_incomplete_retry") {
-				metadata.review = "unobserved"; metadata.reviewer_prompt = null; metadata.reviewer_call_id = null; metadata.recovery_action = null;
+				clearReviewTracking(metadata);
 			} else if (["blocked", "rejected", "failed"].includes(String(response?.state))) {
 				metadata.review = "rejected";
 				const recovery = response?.recovery_action ?? response?.next_action;
 				metadata.recovery_action = typeof recovery === "string" ? recovery : null;
-			} else { metadata.review = "unobserved"; metadata.reviewer_prompt = null; metadata.reviewer_call_id = null; metadata.recovery_action = null; }
+			} else {
+				clearReviewTracking(metadata);
+			}
+		}
+		if (event.operation === "submit_verification") {
+			const reviewSession = response?.review_session as { output_path?: unknown } | undefined;
+			if (response?.state === "review_ready" && typeof reviewSession?.output_path === "string" && reviewSession.output_path) {
+				bindSessionSlot(metadata, reviewSession.output_path, "review");
+			} else if (["blocked", "rejected", "failed"].includes(String(response?.state))) {
+				metadata.review = "rejected";
+				const recovery = response?.recovery_action ?? response?.next_action;
+				metadata.recovery_action = typeof recovery === "string" ? recovery : null;
+			} else {
+				clearReviewTracking(metadata);
+			}
 		}
 		if (NATIVE_OPERATIONS.has(event.operation) && ["blocked", "cancelled", "rejected", "failed"].includes(String(response?.state)))
 			await observeNativeFailure(host, metadata, correlated, root, `${event.operation} did not apply ${NATIVE_FAILURE_LIMIT} times under this entry; inspect the same-Host recovery`);
@@ -295,13 +392,25 @@ export async function applyRunContinuationEvent(host: RunContinuationHost, root:
 	const boundary = event.boundary();
 	if (!boundary) return { kind: "none" };
 	metadata.sequence++;
+	if (metadata.review_session_output && metadata.review !== "rejected") {
+		const slotState = observeSessionSlot(workspace, metadata.review_session_output);
+		if (slotState !== null) {
+			metadata.review = slotState;
+			if (slotState === "unobserved") {
+				metadata.review_session_output = null;
+				metadata.review_operation = null;
+			}
+		}
+	}
 	const taskId = metadata.state.binding.task_id;
 	const status = await projectTaskStatus(workspace, taskId);
 	const record = readTaskRecordRaw(workspace, taskId);
 	const observation = { kind: "task" as const, workspace, session_id: sessionId,
 		boundary_id: boundary, status,
 		source_digest: record.record ? scopedSourceDigest(workspace, record.record.intent_snapshot.scope_hint) : "terminal",
-		review: metadata.review, recovery_action: metadata.recovery_action ?? undefined };
+		review: metadata.review,
+		...(metadata.review_operation ? { review_operation: metadata.review_operation } : {}),
+		recovery_action: metadata.recovery_action ?? undefined };
 	const decision = decideRunContinuation(metadata.state, observation);
 	if (decision.action === "unbound" || decision.action === "settled") {
 		// A terminal bound run spends its entry token; the next run needs a new literal entry.

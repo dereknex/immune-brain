@@ -536,4 +536,10 @@ describe("retired reviewer agent", () => {
 		expect(outputs.filter((path) => path.includes("/agents/")).sort())
 			.toEqual(SHIPPED_AGENTS.map((name) => `plugins/immune-brain-antigravity/agents/${name}`));
 	});
+
+	it("permits multi-path read-only git diff in authority-review while prohibiting -C, pipes, and redirection", () => {
+		const skill = readFileSync(resolve(PLUGIN_ROOT, "skills/authority-review/SKILL.md"), "utf8").replace(/\s+/g, " ");
+		expect(skill).toContain("git --no-pager diff <base_head> <review_commit> -- <path1> <path2>");
+		expect(skill).toContain("with no `-C`, no pipes and no redirection");
+	});
 });

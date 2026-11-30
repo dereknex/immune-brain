@@ -1,8 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as coordinator from "../plugins/immune-brain/runtime/assurance/coordinator";
 import { registerPiRunContinuation } from "../plugins/immune-brain/.pi-extension/pi-run-continuation";
 import { recordPiPhaseInput, piEntryToken, revokePiPhaseEntry } from "../plugins/immune-brain/.pi-extension/imm-canary-work";
 import { canonicalIntentHash, parseTaskIntentV1 } from "../plugins/immune-brain/runtime/kernel/intent";
@@ -326,5 +327,33 @@ describe("Pi run continuation boundary", () => {
 			await h.emit("input", { text: "Reduce scope and continue", source: "interactive" });
 			expect(piEntryToken(h.ctx)).toBe(token);
 		} finally { h.dispose(); }
+	});
+
+	test("Herdr review_session 0B session-await.json yields settle without block and nudges submit_review once populated", async () => {
+		const h = fixture();
+		const projection = spyOn(coordinator, "projectTaskStatus");
+		try {
+			await h.enter();
+			const live = await coordinator.projectTaskStatus(h.root, "slice-a");
+			projection.mockResolvedValue({
+				...live,
+				projection: { ...live.projection, artifact_state: "frozen", next_obligation: "run_review" },
+			});
+			const slotDir = join(h.root, ".imm/state/sessions/review-pi-1");
+			mkdirSync(slotDir, { recursive: true });
+			const outputPath = join(slotDir, "result.json");
+			await h.emit("tool_call", { toolName: "imm_kernel_canary", toolCallId: "adv-pi", input: { task_id: "slice-a", action: { op: "advance_assurance" } } });
+			await h.emit("tool_result", { toolName: "imm_kernel_canary", toolCallId: "adv-pi", details: { state: "review_ready", review_session: { output_path: outputPath } }, isError: false });
+			writeFileSync(join(slotDir, "session-await.json"), "");
+			expect(await h.settle()).toBeUndefined();
+			writeFileSync(join(slotDir, "session-await.json"), "{\"ok\":true,\"state\":\"done\"}\n");
+			expect(await h.settle()).toMatchObject({
+				continue: true,
+				entries: [{ customType: "immune-brain-run-continuation", content: expect.stringContaining("submit_review") }],
+			});
+		} finally {
+			projection.mockRestore();
+			h.dispose();
+		}
 	});
 });

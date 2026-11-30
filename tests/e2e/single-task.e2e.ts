@@ -113,12 +113,13 @@ async function assertDelivered(run: Journey): Promise<void> {
 	expect((await git(run.project, "worktree", "list", "--porcelain")).split("\n").filter((line) => line.startsWith("worktree "))).toHaveLength(1);
 	expect(await git(run.project, "show", branch + ":hello.txt")).toBe("hello\n");
 	expect((await git(run.project, "log", "-1", "--format=%s", branch)).trim()).toStartWith("imm(" + TASK + "):");
-	// Auto integration commits exactly the settled scoped delivery (Spec D8, SCN-4); the audit proof is
-	// written beside it in the worktree for the user to commit with their own history.
-	expect((await git(run.project, "show", "--name-only", "--format=", branch)).trim().split("\n")).toEqual(["hello.txt"]);
 	const auditRoot = join(run.project, ".imm/audit", TASK);
 	const audit = readdirSync(auditRoot, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
 	expect(audit).toHaveLength(2);
+	// Auto integration commits the settled scoped delivery together with the run's exported audit pair
+	// in the same `imm(<task-id>): settled delivery` commit (ADR 0024 amendment).
+	const auditRel = audit.map((path) => path.slice(run.project.length + 1));
+	expect((await git(run.project, "show", "--name-only", "--format=", branch)).trim().split("\n").sort()).toEqual(["hello.txt", ...auditRel].sort());
 	const record = JSON.parse(readFileSync(audit.find((path) => path.endsWith("task-record.json"))!, "utf8"));
 	expect(record).toMatchObject({ contract: "assurance_kernel/task_record/v4", task_id: TASK, lifecycle: "done", artifact_state: "frozen" });
 	expect(record.attestations.map((entry: { kind: string }) => entry.kind)).toEqual(expect.arrayContaining(["qa", "review"]));

@@ -7,10 +7,11 @@
 // normally, and never pushes, amends, switches branch or writes Git config.
 import { execFileSync, spawnSync } from "node:child_process";
 import { accessSync, chmodSync, constants, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { readGitIntegrationPreference } from "../git_integration_preference";
-import { readSettledTaskEvidence } from "../kernel/storage";
+import { readSettledTaskEvidence, type SettledTaskEvidence } from "../kernel/storage";
+import { auditEvidencePaths, auditRunRecordPath, auditRunTerminalProofPath } from "../kernel/storage_paths";
 import { taskStatusIdentity, type TaskDeliveryRecord } from "../workspace_scope";
 
 export type WorkflowCommitResult =
@@ -235,14 +236,83 @@ export function settleCommitSubject(taskId: string): string {
 }
 
 /**
- * Under `Git integration: auto`, commit exactly the settled delivery of
- * `taskId`: the in-scope changed paths of its settled snapshot, and nothing
- * else (D8, SCN-4). Returns null under `manual` (the
- * default), which commits nothing. The paths are committed only while the
- * current scoped identity still equals the one the last attestation settled,
- * so an in-scope edit after settlement is never swept into the commit. Content
- * the user already committed yields no commit. Never throws: a refused commit is reported as the reason, and the
- * settlement itself is unaffected.
+ * Exact repository-relative terminal audit pair exported for a settled run:
+ * `.imm/audit/<task-id>/<run-id>/{task-record.json,terminal-proof.json}` for
+ * run-scoped exports, or the flat task directory pair for legacy fixtures.
+ */
+export function settledRunAuditPaths(root: string, taskId: string, evidence: SettledTaskEvidence): string[] {
+	const candidates = evidence.runId !== null
+		? [auditRunRecordPath(taskId, evidence.runId), auditRunTerminalProofPath(taskId, evidence.runId)]
+		: (() => {
+			const pair = auditEvidencePaths(root, taskId);
+			return [pair.record, pair.proof];
+		})();
+	return candidates.filter((path) => {
+		try {
+			return lstatSync(join(root, path)).isFile();
+		} catch {
+			return false;
+		}
+	});
+}
+
+function assertCleanGitTreeForPaths(root: string, paths: readonly string[]): void {
+	for (const path of paths) assertListedPath(root, path);
+	const toplevel = git(root, ["rev-parse", "--show-toplevel"]).trim();
+	if (realpathSync(resolve(toplevel)) !== root)
+		throw new Error("automatic commit requires the repository root as the project root");
+	git(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+	if (splitNull(git(root, ["ls-files", "--unmerged", "-z"])).length > 0)
+		throw new Error("automatic commit refuses an unmerged index; resolve the merge first");
+	const flagged = splitNull(git(root, ["ls-files", "-v", "-z", "--", ...paths]))
+		.filter((entry) => /^[a-zS] /.test(entry))
+		.map((entry) => entry.slice(2));
+	if (flagged.length > 0)
+		throw new Error(`automatic commit refuses assume-unchanged or skip-worktree paths: ${flagged.join(", ")}`);
+}
+
+/**
+ * Under `Git integration: manual`, stage only the settled `done` run's exact
+ * non-ignored terminal audit pair without creating a commit, and only while the
+ * scoped delivery matches its settled attestation with no unstaged scope drift.
+ */
+export function stageSettledAuditPaths(projectRoot: string, taskId: string, signal?: AbortSignal): string[] {
+	const root = realpathSync(resolve(projectRoot));
+	const evidence = readSettledTaskEvidence(root, taskId);
+	const record = evidence?.record as (TaskDeliveryRecord & { lifecycle?: unknown; attestations?: Array<{ diff_hash?: unknown }> }) | undefined;
+	if (!evidence || !record || record.lifecycle !== "done") return [];
+	const settled = record.attestations?.at(-1)?.diff_hash;
+	const identity = taskStatusIdentity(root, record);
+	if (identity.unstaged_scope_paths.length > 0 || identity.diff_hash !== settled) return [];
+	const auditPaths = settledRunAuditPaths(root, taskId, evidence);
+	if (auditPaths.length === 0) return [];
+	assertCleanGitTreeForPaths(root, auditPaths);
+	const wanted = new Set(auditPaths);
+	const status = splitNull(git(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", ...auditPaths]));
+	const toStage: string[] = [];
+	for (const entry of status) {
+		const path = entry.slice(3);
+		if (!wanted.has(path)) continue;
+		const worktreeCode = entry[1];
+		if ((entry.startsWith("??") || worktreeCode !== " ") && !toStage.includes(path)) toStage.push(path);
+	}
+	if (toStage.length === 0) return [];
+	toStage.sort();
+	signal?.throwIfAborted();
+	git(root, ["add", "--", ...toStage]);
+	return toStage;
+}
+
+/**
+ * Under `Git integration: auto`, commit the settled delivery of `taskId`: the
+ * in-scope changed paths of its settled snapshot plus the settled run's exact
+ * non-ignored exported `.imm/audit/` pair (or the audit pair alone if scoped
+ * changes were already committed with matching `diff_hash`). Returns null under
+ * `manual` (the default), which commits nothing. Paths are committed only while
+ * the current scoped identity still equals the last settled attestation, so an
+ * in-scope edit after settlement is never swept into the commit. Never throws:
+ * a refused commit is reported as the reason, and the settlement itself is
+ * unaffected.
  */
 export function commitSettledDelivery(projectRoot: string, taskId: string, signal?: AbortSignal): SettleCommitResult | null {
 	let root: string;
@@ -261,8 +331,9 @@ export function commitSettledDelivery(projectRoot: string, taskId: string, signa
 		const identity = taskStatusIdentity(root, record);
 		if (identity.unstaged_scope_paths.length > 0 || identity.diff_hash !== settled)
 			return skipped("the task's scoped content changed after settlement; nothing was committed");
-		if (identity.changed_paths.length === 0) return skipped("the settled delivery changed no scoped path");
-		const result = commitWorkflowPaths(root, { paths: identity.changed_paths, subject: settleCommitSubject(taskId), signal });
+		const candidatePaths = [...new Set([...identity.changed_paths, ...settledRunAuditPaths(root, taskId, evidence)])].sort();
+		if (candidatePaths.length === 0) return skipped("the settled delivery changed no scoped path");
+		const result = commitWorkflowPaths(root, { paths: candidatePaths, subject: settleCommitSubject(taskId), signal });
 		return result.committed
 			? { mode: "auto", ...result }
 			: skipped("the settled delivery is already committed");
@@ -273,13 +344,20 @@ export function commitSettledDelivery(projectRoot: string, taskId: string, signa
 
 /**
  * Both Hosts' completion seam: a result that settled `done` carries the
- * `settle_commit` outcome under `Git integration: auto`; under `manual`, and for
- * any other result, it is returned unchanged.
+ * `settle_commit` outcome under `Git integration: auto`; under `manual`, it
+ * stages only the run's non-ignored terminal audit pair and returns `result`
+ * unchanged. For any non-terminal result, `result` is returned untouched.
  */
 export function withSettleCommit<T>(root: string, taskId: string, result: T, signal?: AbortSignal): T {
 	if (result === null || typeof result !== "object" || "settle_commit" in result) return result;
 	const lifecycle = (result as { record?: { lifecycle?: unknown } }).record?.lifecycle;
 	if ((result as { state?: unknown }).state !== "completed" && lifecycle !== "done") return result;
 	const settle = commitSettledDelivery(root, taskId, signal);
-	return settle ? { ...result, settle_commit: settle } : result;
+	if (settle) return { ...result, settle_commit: settle };
+	try {
+		stageSettledAuditPaths(root, taskId, signal);
+	} catch {
+		// Staging failure never undoes Kernel settlement.
+	}
+	return result;
 }

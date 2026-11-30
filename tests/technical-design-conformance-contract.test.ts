@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test"
 import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
+import { dirname, resolve } from "node:path"
 
 const REPO_ROOT = resolve(import.meta.dir, "..")
 const read = (path: string) => readFileSync(resolve(REPO_ROOT, path), "utf-8")
@@ -242,6 +242,18 @@ describe("risk-tiered Technical Design conformance contract", () => {
       ["plugins/immune-brain-antigravity/dist/draw-up.md", "plugins/immune-brain/dist/draw-up.md"],
     ]) {
       expect(read(copy)).toBe(read(source))
+    }
+    for (const drawUpRel of [
+      "plugins/immune-brain/dist/draw-up.md",
+      "plugins/immune-brain-antigravity/dist/draw-up.md",
+    ]) {
+      const drawUpPath = resolve(REPO_ROOT, drawUpRel)
+      const text = readFileSync(drawUpPath, "utf-8")
+      expect(text).toContain("[docs/reference/planning-quality-gate.md](docs/reference/planning-quality-gate.md)")
+      expect(text).toContain("`64`")
+      expect(text).toContain("`512` UTF-8 bytes")
+      const resolved = resolve(dirname(drawUpPath), "docs/reference/planning-quality-gate.md")
+      expect(readFileSync(resolved, "utf-8")).toBe(QUALITY_GATE)
     }
   })
 })
