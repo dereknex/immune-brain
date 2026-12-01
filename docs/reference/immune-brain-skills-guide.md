@@ -1,6 +1,6 @@
 # Immune-Brain public Skills 与内部 roles 指南
 
-Immune-Brain 的 shipped public Skill surface 固定为八个入口：三个 Managed Path Skill 与五个 host-native 独立 Skill：
+Immune-Brain 的 shipped public Skill surface 固定为九个入口：三个 Managed Path Skill 与六个 host-native 独立 Skill：
 
 | Public Skill | 责任 | 下一步 |
 | --- | --- | --- |
@@ -12,6 +12,7 @@ Immune-Brain 的 shipped public Skill surface 固定为八个入口：三个 Man
 | `slim` | 独立 host-native agent instruction 整理；显式 manifest 批准后执行；不进入 Managed Path | host-native |
 | `prune-tests` | 独立 host-native 测试套件瘦身；显式 manifest 批准后执行；不进入 Managed Path | host-native |
 | `revisit` | 独立 host-native 审查负载与项目使用量回顾；不进入 Managed Path | host-native |
+| `design-review` | 独立 host-native 只读 UI/UX 与 design-contract 评审；不编辑文件、不生成 `DESIGN.md`；不进入 Managed Path | host-native |
 
 旧的 Executor、QA、Review、repair、explorer、advisory、Compounder 和 Init entry
 不再是可发现的 Skill。它们分别是 `drive` 的内部 role、runtime capability 或 TUI/Tool
@@ -80,8 +81,8 @@ Managed Path uses the project's existing structure. Explicit Skills create only
 the artifacts and parent directories needed for the current request; runtime does
 not install or validate project-wide instruction files.
 
-Pi runtime 的 public loader 应发现八个 Skill，其中三个 Managed Path 入口与五个
-host-native 独立 Skill（`fix-pr`、`prune-docs`、`slim`、`prune-tests` 和 `revisit`）。Canary Enrollment、Kernel evidence、
+Pi runtime 的 public loader 应发现九个 Skill，其中三个 Managed Path 入口与六个
+host-native 独立 Skill（`fix-pr`、`prune-docs`、`slim`、`prune-tests`、`revisit` 和 `design-review`）。Canary Enrollment、Kernel evidence、
 Review authorization 和 terminal settlement 通过当前 Host 的 foreground Tools/native gates 完成：
 
 - `imm_canary_enrollment`：准备、rehearsal、literal-user confirmation、revalidation、commit。

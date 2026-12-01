@@ -1,15 +1,16 @@
 # Public Skill 目录与系统 Subagent 参考
 
-本页描述 Immune-Brain 的六个 user-facing Skill 入口及其内部 role/runtime 合同。
-Managed Path 入口是 `clarify`、`draw-up` 和 `drive`；`fix-pr`、
-`prune-docs` 和 `slim` 是独立 host-native 维护 Skill。下文的 executor、QA、Review、explorer、advisory、
+本页描述 Immune-Brain 的九个 user-facing Skill 入口及其内部 role/runtime 合同。
+Managed Path 入口是 `clarify`、`draw-up` 和 `drive`；`fix-pr`、`prune-docs`、`slim`、
+`prune-tests`、`revisit` 和 `design-review` 是独立 host-native 维护 Skill，逐项说明见
+[`immune-brain-skills-guide.md`](immune-brain-skills-guide.md)。下文的 executor、QA、Review、explorer、advisory、
 Compounder 以及 Loop 内部 repair role 都不是额外可安装 Skill。
 
 本页从主 [README.md](../../README.md) 拆出，便于单独阅读与打印。内容与仓库契约测试中的「用户文档表面」一致：**契约测试会将本文与 README 合并后做断言**。
 
 ---
 
-## 六个 public Skill 入口与内部 role 合同
+## 九个 public Skill 入口与内部 role 合同
 
 ### `clarify`
 对问题先做结构化头脑风暴，明确范围、边界和假设，并把任务转换成可规划状态。

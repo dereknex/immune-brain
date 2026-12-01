@@ -4,7 +4,7 @@
 
 ## 📖 核心文档导航
 
-如需完整浏览当前系统内置的 **24个核心技能** 的详细职责、实现原理、工作流协作决策和边界红线，请直接阅读我们在同级目录下整理的独立说明文档：
+如需完整浏览当前系统内置的 **9 个 public Skill** 的详细职责、实现原理、工作流协作决策和边界红线，请直接阅读我们在同级目录下整理的独立说明文档：
 
 👉 **[Immune-Brain Skills 架构与全景使用指南 (docs/reference/immune-brain-skills-guide.md)](../immune-brain-skills-guide.md)**
 

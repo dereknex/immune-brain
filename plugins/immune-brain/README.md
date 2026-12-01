@@ -14,8 +14,9 @@ host-native test-suite maintenance entry, and `design-review` is the standalone
 host-native read-only UI/UX and design-contract critique entry; Loop's repair
 role remains internal.
 Shared rules live in [`BASELINE.md`](BASELINE.md); current workflow behavior
-lives in the focused modules under [`runtime/`](runtime/), while `imm_core.ts`
-is the public API barrel. The Code Quality Guard reference documents
+lives in the focused modules under [`runtime/`](runtime/), including the Kernel
+authority in `runtime/kernel/` and the assurance coordinator in
+`runtime/assurance/`. The Code Quality Guard reference documents
 correctness invariants and evidence-based Review boundaries for implementation
 and repair roles; it is not a QA or style-only gate.
 
@@ -143,13 +144,15 @@ and transitions live in the runtime bridge.
 
 ## Review gates
 
-Whether a change requires code review, UI review, or both is decided
-deterministically by `determineRequiredReviewGates` in
-[`runtime/imm_core.ts`](runtime/imm_core.ts) from the changed-file set — the
-runtime is the single source of truth. `drive` consumes Kernel / Loop
-`review_required` projections and invokes the pending gate automatically; a
-recorded reviewer `pass` is keyed to the changed-files signature, so a later
-follow-up that alters the signature reopens the gate.
+Whether a change needs independent Review is decided by the task's risk:
+`routine` work stops at deterministic QA, while `material` and `critical` work
+also requires one independent Review. The Kernel freezes the artifacts, and
+`advance_assurance` returns the exact `agent_params` of one snapshot-bound
+reviewer (`imm-code-review`; UI surfaces use the `imm-ui-review` role) — the
+runtime is the single source of truth, and `drive` dispatches that envelope
+verbatim. A verdict is bound to the frozen `snapshot_digest`, so any later
+change to the task's tracked content invalidates it and requires a fresh QA
+round before another Review.
 
 ## CLI runtime
 
@@ -216,4 +219,4 @@ Tests are Bun contract tests. Run the immune-brain suite from this directory:
 bun test tests/
 ```
 
-Broader `imm_core` / `drive` contract tests live in the repo-root `tests/` directory. Consistency guards (`plugins/immune-brain/tests/skill-registry-consistency.test.ts`, `plugins/immune-brain/tests/host-manifest-consistency.test.ts`) keep the registry, skill shims, `dist` files, and host manifests aligned.
+Broader `drive` and Kernel contract tests live in the repo-root `tests/` directory. Consistency guards (`plugins/immune-brain/tests/skill-registry-consistency.test.ts`, `plugins/immune-brain/tests/host-manifest-consistency.test.ts`) keep the registry, skill shims, `dist` files, and host manifests aligned.

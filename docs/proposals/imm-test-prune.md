@@ -1,6 +1,6 @@
 # imm-test-prune：测试膨胀治理决策记录
 
-状态：已接入为第 8 个 public Skill。契约以 [`plugins/immune-brain/dist/imm-test-prune.md`](../../plugins/immune-brain/dist/imm-test-prune.md) 为准，本文只记录背景与决策。来源：[dereknex/immune-brain#205](https://github.com/dereknex/immune-brain/issues/205)。
+状态：已接入为第 9 个 public Skill（`prune-tests`）。契约以 [`plugins/immune-brain/skills/prune-tests/SKILL.md`](../../plugins/immune-brain/skills/prune-tests/SKILL.md) 与 [`dist/prune-tests.md`](../../plugins/immune-brain/dist/prune-tests.md) 为准，本文只记录背景与决策。来源：[dereknex/immune-brain#205](https://github.com/dereknex/immune-brain/issues/205)。
 
 ## 背景
 

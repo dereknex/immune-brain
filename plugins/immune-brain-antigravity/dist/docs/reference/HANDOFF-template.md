@@ -2,12 +2,13 @@
 
 Reference template for the `HANDOFF.md` file at project root.
 
-Ownership is split. Everything between the `GENERATED` markers is derived from
-the State Ledger and rewritten by the runtime on every `imm-review pass`; edits
-there are lost on the next pass. Everything outside the markers is narrative the
-runtime cannot derive, and the runtime preserves it untouched. A `HANDOFF.md`
-without markers is adopted on the first pass: the block is inserted below the
-title and existing content is kept.
+Ownership is split. Everything between the `GENERATED` markers is historical v3
+output: the writer that produced it was removed with the v3 State Ledger
+retirement, so no current runtime rewrites that block and a stale block is
+expected. Everything outside the markers is narrative the runtime cannot derive
+and never touches; maintain it by hand from Kernel facts
+(`.imm/state/kernel.sqlite`). No current runtime adopts a `HANDOFF.md` without
+markers.
 
 ## Standard sections
 
@@ -70,7 +71,7 @@ Top paths: <path1>, <path2>
 (not a substitute for ADR/solutions; temporary session context)
 
 ### Next boundary
-<imm-work | imm-qa | imm-executor> — <one-line reason>
+<drive | internal executor | internal qa | internal review> — <one-line reason>
 ```
 
 ## Successor decision (non-authoritative mirror)
