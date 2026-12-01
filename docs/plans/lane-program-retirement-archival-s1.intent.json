@@ -5,8 +5,8 @@
   "acceptance": [
     {
       "id": "LPA-S1-A1",
-      "assertion": "Both program Specs live under docs/specs/archive/ and no longer exist at docs/specs/; drive-always-lanes.spec.md is byte-identical to its pre-move blob, and the single link rewrite inside unified-lane-sessions.spec.md is verified by A3.",
-      "verification": "{\"contract\": \"assurance_kernel/verification_descriptor/v2\", \"command\": {\"executable\": \"sh\", \"argv\": [\"-c\", \"test ! -e docs/specs/drive-always-lanes.spec.md && test ! -e docs/specs/unified-lane-sessions.spec.md && test -e docs/specs/archive/unified-lane-sessions.spec.md && test $(git hash-object docs/specs/archive/drive-always-lanes.spec.md) = $(git rev-parse HEAD:docs/specs/drive-always-lanes.spec.md)\"], \"cwd\": \".\", \"timeout_ms\": 180000, \"max_output_bytes\": 196608}, \"environment\": {\"prepare\": null, \"writable_paths\": []}}"
+      "assertion": "Both program Specs live under docs/specs/archive/ and no longer exist at docs/specs/; docs/specs/archive/drive-always-lanes.spec.md is byte-identical to its blob at the Enrollment base commit 79f9c027ff8905403fb54ddcb7e1cf4d6db243c2, and the single link rewrite inside unified-lane-sessions.spec.md is verified by A3.",
+      "verification": "{\"contract\": \"assurance_kernel/verification_descriptor/v2\", \"command\": {\"executable\": \"sh\", \"argv\": [\"-c\", \"test ! -e docs/specs/drive-always-lanes.spec.md && test ! -e docs/specs/unified-lane-sessions.spec.md && test -e docs/specs/archive/unified-lane-sessions.spec.md && test $(git hash-object docs/specs/archive/drive-always-lanes.spec.md) = $(git rev-parse 79f9c027ff8905403fb54ddcb7e1cf4d6db243c2:docs/specs/drive-always-lanes.spec.md)\"], \"cwd\": \".\", \"timeout_ms\": 180000, \"max_output_bytes\": 196608}, \"environment\": {\"prepare\": null, \"writable_paths\": []}}"
     },
     {
       "id": "LPA-S1-A2",
@@ -32,6 +32,6 @@
     "docs/specs"
   ],
   "risk": "material",
-  "revision": 2,
+  "revision": 3,
   "owner": "user"
 }
