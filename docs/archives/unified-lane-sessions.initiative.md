@@ -1,6 +1,6 @@
 # Unified Lane Sessions
 
-Initiative for #570. Spec: [docs/specs/unified-lane-sessions.spec.md](../specs/unified-lane-sessions.spec.md).
+Initiative for #570. Spec: [docs/specs/unified-lane-sessions.spec.md](../specs/archive/unified-lane-sessions.spec.md).
 
 Host Parents and the Loop daemon each build one self-contained `BatchAgreement` (`confirmation`, `final_verification`, `return_policy`, `interaction_mode`) via `authorizeBatch` and drive execution through the `runtime/lane_sessions/` composition root (`startLanes` on creation, `advanceLanes` on re-entry and ticks, `observeLanes` for read-only waiting), which resolves a session provider once from `session_providers` through a role-indexed capability registry and lets `advanceBatch` + `child_session_reconciler.ts` reconcile every child's session through an injected `BatchSessionPort` with write-ahead `laneSessionKey` and `closeWithProof`; integrated children remove their own worktree and `imm-lane/` branch on exit proof while `return_policy` governs `imm/<slug>`, decisions and `lane_rebinds` work per child by `task_id`, the daemon gates PRs on `v3` Batch Record commits and `.imm/audit/` digests, `startBatch`, `LaneSupervisor` and `exit_recorder.ts` are deleted, and the `herdr` key is retired.
 

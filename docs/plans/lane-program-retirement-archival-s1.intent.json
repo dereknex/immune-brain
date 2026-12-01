@@ -1,13 +1,12 @@
 {
   "contract": "assurance_kernel/task_intent/v1",
   "task_id": "lane-program-retirement-archival-s1",
-  "owner": "user",
   "goal": "Meet S1 of docs/specs/lane-program-retirement-archival.spec.md: move the retired Unified Lane Sessions / drive-always-lanes program documents (two Specs, one proposal, one Initiative) to archive paths byte-preserving, and rewrite only the five relative Markdown links that the moves break, so no current path presents the ADR 0043 retired runtime as live work.",
   "acceptance": [
     {
       "id": "LPA-S1-A1",
-      "assertion": "Both program Specs live under docs/specs/archive/ with their bytes unchanged and no longer exist at docs/specs/ (D1, D2).",
-      "verification": "{\"contract\": \"assurance_kernel/verification_descriptor/v2\", \"command\": {\"executable\": \"sh\", \"argv\": [\"-c\", \"for p in docs/specs/unified-lane-sessions.spec.md docs/specs/drive-always-lanes.spec.md; do test ! -e \\\"$p\\\" && test -e \\\"docs/specs/archive/$(basename $p)\\\" && test \\\"$(git hash-object docs/specs/archive/$(basename $p))\\\" = \\\"$(git rev-parse HEAD:$p)\\\" || exit 1; done\"], \"cwd\": \".\", \"timeout_ms\": 180000, \"max_output_bytes\": 196608}, \"environment\": {\"prepare\": null, \"writable_paths\": []}}"
+      "assertion": "Both program Specs live under docs/specs/archive/ and no longer exist at docs/specs/; drive-always-lanes.spec.md is byte-identical to its pre-move blob, and the single link rewrite inside unified-lane-sessions.spec.md is verified by A3.",
+      "verification": "{\"contract\": \"assurance_kernel/verification_descriptor/v2\", \"command\": {\"executable\": \"sh\", \"argv\": [\"-c\", \"test ! -e docs/specs/drive-always-lanes.spec.md && test ! -e docs/specs/unified-lane-sessions.spec.md && test -e docs/specs/archive/unified-lane-sessions.spec.md && test $(git hash-object docs/specs/archive/drive-always-lanes.spec.md) = $(git rev-parse HEAD:docs/specs/drive-always-lanes.spec.md)\"], \"cwd\": \".\", \"timeout_ms\": 180000, \"max_output_bytes\": 196608}, \"environment\": {\"prepare\": null, \"writable_paths\": []}}"
     },
     {
       "id": "LPA-S1-A2",
@@ -17,7 +16,7 @@
     {
       "id": "LPA-S1-A3",
       "assertion": "Every relative Markdown link inside the moved documents resolves to the new location: no moved file still names the old proposal, Initiative, or non-archive Spec target, and the archived Spec, proposal and Initiative targets are present (D3).",
-      "verification": "{\"contract\": \"assurance_kernel/verification_descriptor/v2\", \"command\": {\"executable\": \"sh\", \"argv\": [\"-c\", \"! grep -rqE '\\\\.\\\\./(proposals|initiatives)/unified-lane-sessions\\\\.md|\\\\.\\\\./specs/unified-lane-sessions\\\\.spec\\\\.md' docs/specs/archive docs/archives && grep -q '\\\\.\\\\./specs/archive/unified-lane-sessions\\\\.spec\\\\.md' docs/archives/unified-lane-sessions.proposal.md\"], \"cwd\": \".\", \"timeout_ms\": 180000, \"max_output_bytes\": 196608}, \"environment\": {\"prepare\": null, \"writable_paths\": []}}"
+      "verification": "{\"contract\": \"assurance_kernel/verification_descriptor/v2\", \"command\": {\"executable\": \"sh\", \"argv\": [\"-c\", \"! grep -rqF '../proposals/unified-lane-sessions.md' docs/specs/archive docs/archives && ! grep -rqF '../initiatives/unified-lane-sessions.md' docs/specs/archive docs/archives && ! grep -rqF '../specs/unified-lane-sessions.spec.md' docs/specs/archive docs/archives && grep -qF '../specs/archive/unified-lane-sessions.spec.md' docs/archives/unified-lane-sessions.proposal.md && grep -qF '../../archives/unified-lane-sessions.proposal.md' docs/specs/archive/unified-lane-sessions.spec.md\"], \"cwd\": \".\", \"timeout_ms\": 180000, \"max_output_bytes\": 196608}, \"environment\": {\"prepare\": null, \"writable_paths\": []}}"
     },
     {
       "id": "LPA-S1-A4",
@@ -30,9 +29,9 @@
     "docs/initiatives/unified-lane-sessions.md",
     "docs/plans/lane-program-retirement-archival-s1.intent.json",
     "docs/proposals/unified-lane-sessions.md",
-    "docs/specs",
-    "docs/specs/lane-program-retirement-archival.spec.md"
+    "docs/specs"
   ],
   "risk": "material",
-  "revision": 1
+  "revision": 2,
+  "owner": "user"
 }

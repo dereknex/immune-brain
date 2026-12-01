@@ -1,6 +1,6 @@
 # Unified Lane Sessions: Architecture Design (v4.1)
 
-**Status:** accepted by the repository owner on 2026-11-18 (`OD-1..OD-15`, `BR-DEC-1..5`); planned, not implemented. **Issue:** #570. **Normative text:** [Spec](../specs/unified-lane-sessions.spec.md) (decisions D1–D20, acceptance by Slice). **Initiative:** [carrier](../initiatives/unified-lane-sessions.md), eight TaskIntents in `docs/plans/`.
+**Status:** accepted by the repository owner on 2026-11-18 (`OD-1..OD-15`, `BR-DEC-1..5`); planned, not implemented. **Issue:** #570. **Normative text:** [Spec](../specs/archive/unified-lane-sessions.spec.md) (decisions D1–D20, acceptance by Slice). **Initiative:** [carrier](unified-lane-sessions.initiative.md), eight TaskIntents in `docs/plans/`.
 
 This document explains the v4.1 target architecture, why it has this shape, which seams later work extends, and what it replaces. It adds no decision of its own; where it and the Spec disagree, the Spec wins. Line references describe HEAD `c5b13485f3`.
 
@@ -16,7 +16,7 @@ One Lane is executed one way, whoever started the batch and however many childre
 
 ## 2. Problem
 
-A Pi user in Herdr with no `herdr` key gets `lane_executor_requires_tui` for every single-task `drive`, while an Initiative on the same machine opens Herdr tabs (#570). The symptom exposes structural splits ([Spec §1](../specs/unified-lane-sessions.spec.md#1-problem-and-evidence)):
+A Pi user in Herdr with no `herdr` key gets `lane_executor_requires_tui` for every single-task `drive`, while an Initiative on the same machine opens Herdr tabs (#570). The symptom exposes structural splits ([Spec §1](../specs/archive/unified-lane-sessions.spec.md#1-problem-and-evidence)):
 
 | Split | Evidence |
 | --- | --- |

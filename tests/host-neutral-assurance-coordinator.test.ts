@@ -1261,6 +1261,15 @@ describe("host-neutral assurance coordinator", () => {
 		expect(facts).toContain("REWORK shape:");
 		expect(facts).toContain(`Settled QA outcomes (deterministic, already run; do not rerun them): ${JSON.stringify(BRIEF_FACTS.outcomes)}`);
 
+		// The validator compares approval.inspected_paths with its own changed-path
+		// set, and that set is built with `--no-renames`. The brief therefore states
+		// both the flag and the exact set, so a rename's deleted source and added
+		// destination cannot be collapsed by the reviewer's own diff inference.
+		expect(facts).toContain("git diff --no-renames --name-status");
+		expect(facts).toContain(`must list exactly these ${s.dirty_files.length} changed paths`);
+		expect(facts).toContain(JSON.stringify(s.dirty_files));
+		expect(buildReviewBrief({ ...s, dirty_files: ["src/removed.ts", "src/added.ts"] }, BRIEF_FACTS)).toContain('["src/removed.ts","src/added.ts"]');
+
 		// And they carry no static instruction: the role prompt and every static
 		// rule belong to the reviewer definition the plugin build generates.
 		expect(facts).not.toContain("internal role: code-review");
