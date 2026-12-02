@@ -1,0 +1,183 @@
+{
+  "contract": "assurance_kernel/task_record/v4",
+  "task_id": "v12-foreground-simplification-s1",
+  "intent_snapshot": {
+    "contract": "assurance_kernel/task_intent/v1",
+    "task_id": "v12-foreground-simplification-s1",
+    "goal": "Meet S1 of docs/specs/v12-foreground-simplification.spec.md: author ADR 0044, allow pre-existing unstaged/untracked dirt outside scope_hint via enrollment-baseline.json while refusing staged/in-scope dirt and baseline_dirt_modified, retire .imm/routine-classes.json in favor of three-ring .imm/risk-floor.json with zero-popup outer-ring routine under live drive entry tokens, downgrade v10 retired config keys to retired_key warnings, and land #593/-pgid, #573 env stripping, and #572/#456 reviewer isolation.",
+    "acceptance": [
+      {
+        "id": "V12-S1-A1",
+        "assertion": "Pre-existing unstaged/untracked dirt outside scope_hint coexists across Enrollment, Freeze, QA, and Settlement via enrollment-baseline.json while pre-existing staged index changes, in-scope dirt, and mid-task baseline_dirt_modified mutations fail closed, and retired imm-lane branch checks are removed (tests/enrollment-dirty-scope.test.ts).",
+        "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/enrollment-dirty-scope.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+      },
+      {
+        "id": "V12-S1-A2",
+        "assertion": ".imm/routine-classes.json is retired, three-ring .imm/risk-floor.json covers outer routine, middle host-adapter material Review, and inner kernel/release critical human gate + Review, and outer-ring routine enrolls with zero native popup only when backed by a live literal-user drive entry token (tests/kernel-enrollment-authority.test.ts).",
+        "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/kernel-enrollment-authority.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+      },
+      {
+        "id": "V12-S1-A3",
+        "assertion": "layered_config.ts emits non-fatal retired_key warnings (exit 0) for loop, decision_models, batch, and session_providers while keeping unknown keys and invalid permissions config_invalid (tests/layered-config.test.ts).",
+        "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/layered-config.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+      },
+      {
+        "id": "V12-S1-A4",
+        "assertion": "docs/adr/0044-v12-foreground-simplification.md exists amending ADRs 0019/0024/0032/0038/0041/0043, verification subprocess env strips credential tokens (#573), #593 -pgid cleanup and #572/#456 reviewer isolation pass focused tests, and derived Host checks pass.",
+        "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"test -f docs/adr/0044-v12-foreground-simplification.md && bun test tests/pi-canary-verification-descriptor.test.ts tests/pi-canary-review-bundle.test.ts && bun scripts/build-claude-plugin.ts --check && bun scripts/build-antigravity-plugin.ts --check && bun scripts/sync-dist-docs.ts --check\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+      }
+    ],
+    "scope_hint": [
+      ".imm/risk-floor.json",
+      ".imm/routine-classes.json",
+      "docs/adr/0044-v12-foreground-simplification.md",
+      "docs/plans/v12-foreground-simplification-s1.intent.json",
+      "docs/specs/v12-foreground-simplification.spec.md",
+      "plugins/immune-brain-antigravity",
+      "plugins/immune-brain/.pi-extension",
+      "plugins/immune-brain/dist",
+      "plugins/immune-brain/runtime/antigravity",
+      "plugins/immune-brain/runtime/assurance",
+      "plugins/immune-brain/runtime/claude",
+      "plugins/immune-brain/runtime/config/layered_config.ts",
+      "plugins/immune-brain/runtime/host-core/runtime.ts",
+      "plugins/immune-brain/runtime/kernel",
+      "plugins/immune-brain/runtime/workspace_scope.ts",
+      "tests"
+    ],
+    "risk": "critical",
+    "revision": 1,
+    "owner": "user"
+  },
+  "intent_ref": {
+    "path": "docs/plans/v12-foreground-simplification-s1.intent.json",
+    "content_hash": "sha256:aeeb13676af7a0e570a9b57865c687730ee28e3db52676e69d3a3586558b2e65"
+  },
+  "lifecycle": "done",
+  "artifact_state": "frozen",
+  "baseline": "sha256:aeeb13676af7a0e570a9b57865c687730ee28e3db52676e69d3a3586558b2e65",
+  "git_base_head": "333854f2647dcd3accd5a1f7ad76dd0eb85ab762",
+  "attestations": [
+    {
+      "id": "approval-qa-726ad15e",
+      "kind": "qa",
+      "authority_role": "qa",
+      "task_revision": 1,
+      "intent_content_hash": "sha256:aeeb13676af7a0e570a9b57865c687730ee28e3db52676e69d3a3586558b2e65",
+      "diff_hash": "sha256:c873421adcb44cc23831867cafa26798ad46aec4b80be8cdd1cd295ecd3fa444",
+      "actor_id": "deterministic-qa",
+      "summary": "all 5 project verification check(s) passed; execution=sha256:0b3ac4dc164053a4cc9bb4469b600b0a6c469bd3c1b6006af74502652c909ff0",
+      "acceptance_results": [
+        {
+          "acceptance_id": "V12-S1-A1",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:0b3ac4dc164053a4cc9bb4469b600b0a6c469bd3c1b6006af74502652c909ff0"
+        },
+        {
+          "acceptance_id": "V12-S1-A2",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:0b3ac4dc164053a4cc9bb4469b600b0a6c469bd3c1b6006af74502652c909ff0"
+        },
+        {
+          "acceptance_id": "V12-S1-A3",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:0b3ac4dc164053a4cc9bb4469b600b0a6c469bd3c1b6006af74502652c909ff0"
+        },
+        {
+          "acceptance_id": "V12-S1-A4",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:0b3ac4dc164053a4cc9bb4469b600b0a6c469bd3c1b6006af74502652c909ff0"
+        }
+      ]
+    },
+    {
+      "id": "approval-review-dc074608",
+      "kind": "review",
+      "authority_role": "reviewer",
+      "task_revision": 1,
+      "intent_content_hash": "sha256:aeeb13676af7a0e570a9b57865c687730ee28e3db52676e69d3a3586558b2e65",
+      "diff_hash": "sha256:c873421adcb44cc23831867cafa26798ad46aec4b80be8cdd1cd295ecd3fa444",
+      "actor_id": "cli:pi:3c8caa9d-13df-4b34-895f-9f2c269728cf",
+      "summary": "Blast radius tier high (load-bearing: .imm/risk-floor.json ring composition, runtime/workspace_scope.ts delivery/baseline discipline, runtime/config/layered_config.ts key validation, runtime/assurance coordinator+verification reviewer and QA boundaries, plus both generated bundles); all four acceptance assertions hold on the frozen snapshot, four file deletions cleared by whole-file deletion proof and the mirrored dist/runtime artifacts covered by declared derived-bundle proof (build-claude-plugin.ts --check, build-antigravity-plugin.ts --check, sync-dist-docs.ts --check passed in settled QA A4, no retired identifiers in either *.mjs).",
+      "acceptance_results": [],
+      "review_revision": {
+        "contract": "assurance_kernel/review_revision_identity/v2",
+        "base_head": "333854f2647dcd3accd5a1f7ad76dd0eb85ab762",
+        "review_commit": "fecad360628efd1c1d44ca05aa2e304d71eb6e88"
+      },
+      "advisory_findings": [
+        {
+          "id": "review-b8b994b1ad98-1-review-1",
+          "acceptance_id": "V12-S1-A2",
+          "summary": "Outer ring now reaches authority-bearing reviewer machinery (runtime/prompts/code-review.md, skills/**, runtime/workspace_scope.ts, runtime/role_prompt_bridge.ts), so such a change can settle routine without popup or Review; advisory against the boundary ADR 0044 explicitly draws, not rework.",
+          "anchor": "sha256:f7e208f9d34ee7bb4fd8c55da8bd9590a4b3f31770735a40c5cf9104e7ba9a2d",
+          "evidence": {
+            "trigger": "A TaskIntent declaring risk \"routine\" whose changed paths are only plugins/immune-brain/runtime/prompts/code-review.md (plus its regenerated plugins/immune-brain/dist/role-prompts/code-review.md and plugins/immune-brain-antigravity mirrors): changedPathRiskFloor matches no material/critical prefix, so resolveProjectedRisk returns routine, the two derived checks still pass, and the task settles after deterministic QA with no native popup and no Review, silently editing the reviewer contract that gates every later task.",
+            "caller_chain": [
+              ".imm/risk-floor.json",
+              "plugins/immune-brain/runtime/kernel/risk_floor.ts:changedPathRiskFloor",
+              "plugins/immune-brain/runtime/kernel/completion.ts:resolveProjectedRisk",
+              "plugins/immune-brain/runtime/assurance/coordinator.ts",
+              "plugins/immune-brain/runtime/prompts/code-review.md"
+            ],
+            "violated": {
+              "kind": "acceptance",
+              "ref": "V12-S1-A2"
+            }
+          }
+        }
+      ],
+      "reviewer_verdict_sha256": "sha256:c0b4754826bf8be242e2aae4f292e4389cf249bf1e08c423c7984555d7aeae90"
+    }
+  ],
+  "findings": [],
+  "history": [
+    {
+      "id": "freeze_artifacts:v12-foreground-simplification-s1:2026-12-02T07:51:25.706Z",
+      "at": "2026-12-02T07:51:25.706Z",
+      "type": "freeze_artifacts",
+      "from_state": "active:active",
+      "to_state": "active:frozen",
+      "reason": "TaskIntent frozen in place at docs/plans/v12-foreground-simplification-s1.intent.json"
+    },
+    {
+      "id": "record_approval:v12-foreground-simplification-s1:2026-12-02T07:52:15.275Z",
+      "at": "2026-12-02T07:52:15.275Z",
+      "type": "record_approval",
+      "from_state": "active:frozen",
+      "to_state": "active:frozen",
+      "reason": "approval-qa-726ad15e\naction_v2_sha256:fc726b0d83c237740416465d866afbb030e052d0440a77ce2825fd76e957dc7b",
+      "authority": {
+        "authority_kind": "qa",
+        "actor_id": "deterministic-qa",
+        "confirmation_ref": "antigravity:deterministic-qa",
+        "issued_at": "2026-12-02T07:52:15.275Z"
+      }
+    },
+    {
+      "id": "record_approval:v12-foreground-simplification-s1:2026-12-02T07:58:34.878Z",
+      "at": "2026-12-02T07:58:34.878Z",
+      "type": "record_approval",
+      "from_state": "active:frozen",
+      "to_state": "active:frozen",
+      "reason": "approval-review-dc074608\naction_v2_sha256:8623392ef64c36cb41cf63a3d6885afab811e9726577f928c26e91fb81c3149f",
+      "authority": {
+        "authority_kind": "review",
+        "actor_id": "cli:pi:3c8caa9d-13df-4b34-895f-9f2c269728cf",
+        "confirmation_ref": "antigravity:cli:pi:3c8caa9d-13df-4b34-895f-9f2c269728cf",
+        "issued_at": "2026-12-02T07:58:34.878Z"
+      },
+      "review_started_at": "2026-12-02T07:52:23.987Z",
+      "review_submitted_at": "2026-12-02T07:58:32.788Z",
+      "reviewer_model": "auto/deepseek-v4.1-flash"
+    },
+    {
+      "id": "complete:v12-foreground-simplification-s1:2026-12-02T07:58:41.009Z",
+      "at": "2026-12-02T07:58:41.009Z",
+      "type": "complete",
+      "from_state": "active:frozen",
+      "to_state": "done:frozen",
+      "reason": "action_v2_sha256:1343c1197a1c149b1385f3064eae11b0698e0b88cdd9eec297cd95b1681abfa4"
+    }
+  ]
+}

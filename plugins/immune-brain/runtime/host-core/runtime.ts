@@ -53,6 +53,7 @@ import {
 } from "../kernel/authority_port";
 import { createEnrollmentAuthorityRegistry, type EnrollmentCapabilityBinding } from "../kernel/enrollment_authority";
 import { enrollTask, EnrollmentRehearsalError, singleTaskEnrollmentDirt } from "../kernel/enrollment";
+import { applyScopeRiskFloor, readRiskFloor } from "../kernel/risk_floor";
 import { inspectSpecBinding } from "../kernel/spec_binding";
 import { preparePiCanary } from "../assurance/enrollment";
 import { reconcileKernelAuthority, repairKernelAuthority } from "../kernel/storage";
@@ -71,6 +72,7 @@ import {
 } from "../staged_intent";
 import {
 	enrollmentNonce,
+	entryTokenRequestId,
 	evaluateNativeGate,
 	isPrivilegedOperation,
 	NativeAuthorityError,
@@ -507,13 +509,30 @@ export class HostRuntime {
 		if (!binding.ok) throw new EnrollmentRehearsalError([binding.message]);
 		const dirt = singleTaskEnrollmentDirt(this.cwd, intent_ref.path, intent);
 		if (dirt.length > 0) throw new EnrollmentRehearsalError([`workspace_not_clean: ${dirt.join(", ")}`]);
-		const gate = await this.gate("enroll", { ...meta, taskId }, {
-			risk: intent.risk,
-			intentRevision: preparation.intent.revision,
-			intentContentHash: preparation.intent.content_hash,
-			bindingDigest: preparation.digest,
-			gitBaseNotice: `Goal: ${intent.goal}\nGit base: ${preparation.git_base_head} (implemented in this workspace)`,
-		});
+		const projectedRisk = applyScopeRiskFloor(intent, readRiskFloor(this.cwd)).risk;
+		let confirmationRef: string;
+		if (projectedRisk === "routine" && meta.entryToken) {
+			if (this.previewing) return null as never;
+			confirmationRef = this.profile.confirmationRef({
+				connectionId: meta.sessionId,
+				toolCallId: meta.toolCallId,
+				requestId: entryTokenRequestId(meta.entryToken),
+				operation: "enroll",
+				taskId,
+				intentRevision: preparation.intent.revision,
+				intentContentHash: preparation.intent.content_hash,
+				bindingDigest: preparation.digest,
+			});
+		} else {
+			const gate = await this.gate("enroll", { ...meta, taskId }, {
+				risk: intent.risk,
+				intentRevision: preparation.intent.revision,
+				intentContentHash: preparation.intent.content_hash,
+				bindingDigest: preparation.digest,
+				gitBaseNotice: `Goal: ${intent.goal}\nGit base: ${preparation.git_base_head} (implemented in this workspace)`,
+			});
+			confirmationRef = gate.confirmation_ref;
+		}
 		const capabilityBinding: EnrollmentCapabilityBinding = {
 			task_id: taskId,
 			intent_path: preparation.intent.path,
@@ -521,7 +540,7 @@ export class HostRuntime {
 			intent_content_hash: preparation.intent.content_hash,
 			preparation_digest: preparation.digest,
 			actor_id: LITERAL_USER_ACTOR_ID,
-			confirmation_ref: gate.confirmation_ref,
+			confirmation_ref: confirmationRef,
 			nonce: enrollmentNonce(),
 		};
 		const outcome = await enrollTask(this.cwd, this.enrollmentRegistry, {
@@ -838,7 +857,7 @@ export class HostRuntime {
 		return this.withTerminalTracker(taskId, committed);
 	}
 
-	private async executeOrdinary(ctx: HostContext, input: { taskId: string; operation: { op: string; actor_id: string; next_intent?: unknown; finding_id?: string; attestation_id?: string } }) {
+	private async executeOrdinary(ctx: HostContext, input: { taskId: string; operation: { op: string; actor_id: string; next_intent?: unknown; finding_id?: string; attestation_id?: string; finding?: { id: string; kind: "blocking" | "advisory" | "unresolved_user_decision"; acceptance_id: string | null; summary: string } } }) {
 		const { app } = await this.authority();
 		return executeOrdinaryKernelOperation({ root: ctx.cwd, taskId: input.taskId, operation: input.operation, app });
 	}

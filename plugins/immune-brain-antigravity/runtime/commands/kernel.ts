@@ -33,15 +33,10 @@ import {
 	floorMatchingScopeEntries,
 	floorScopePrefixes,
 	readRiskFloor,
-	type RiskFloor,
 } from "../kernel/risk_floor";
 
-/** The declared routine class ids (ADR 0038), or null when none are declared. */
-function routineClassIds(floor: RiskFloor): string[] | null {
-	return floor.routine ? floor.routine.map((item) => item.id) : null;
-}
 import { inspectSpecBinding } from "../kernel/spec_binding";
-import { projectTask, resolveProjectedRisk, routineAllowlistEscapes } from "../kernel/completion";
+import { projectTask, resolveProjectedRisk } from "../kernel/completion";
 import { deriveAssuranceAuthorization } from "../kernel/assurance_projection";
 import { taskDeliveryIdentity } from "../workspace_scope";
 import type { TaskIntentV1, TaskRisk } from "../kernel/types";
@@ -224,7 +219,7 @@ function runInspect(root: string, target: InspectTarget = { task_id: null, run_i
 			floor_invalid: floor.invalid,
 			floor_applied: false,
 			matching_scope_entries: [] as string[],
-			routine_classes: routineClassIds(floor),
+			routine_classes: null as string[] | null,
 			outside_routine_allowlist: [] as string[],
 		};
 		const ok = layout.layout === "ready" || layout.layout === "migration_uncommitted";
@@ -355,8 +350,8 @@ function runInspect(root: string, target: InspectTarget = { task_id: null, run_i
 					floor_invalid: floor.invalid,
 					floor_applied: RISK_ORDER[resolved] > RISK_ORDER[declared],
 					matching_scope_entries: floorMatchingScopeEntries(intent.scope_hint, floor),
-					routine_classes: routineClassIds(floor),
-					outside_routine_allowlist: routineAllowlistEscapes(intent, changedPaths, floor),
+					routine_classes: null as string[] | null,
+					outside_routine_allowlist: [] as string[],
 				},
 				unobservable: UNOBSERVABLE,
 				...(target.task_id !== null ? { audit: null } : {}),

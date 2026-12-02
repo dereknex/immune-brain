@@ -7,6 +7,7 @@
 // ANTHROPIC_API_KEY and installed Host binaries, so it is a maintainer action and never a QA descriptor.
 // Black box: no runtime imports; the journeys run as child `bun test` processes.
 
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -122,16 +123,34 @@ export function judgeBunTest(exitCode: number, log: string, timedOut = false): b
 
 /** The journey child: `bun test` of one journey file filtered to one Host, recording cassettes against the real API. */
 export const runJourneyProcess: JourneyRunner = async (plan, host, timeoutMs) => {
-	const child = Bun.spawn(["bun", "test", "--timeout", "600000", "--path-ignore-patterns", "node_modules/**", `./tests/e2e/${plan.file}.e2e.ts`, "--test-name-pattern", plan.hosts[host]], {
+	const child = spawn("bun", ["test", "--timeout", "600000", "--path-ignore-patterns", "node_modules/**", `./tests/e2e/${plan.file}.e2e.ts`, "--test-name-pattern", plan.hosts[host]], {
 		cwd: REPO,
-		stdout: "pipe",
-		stderr: "pipe",
+		detached: true,
+		stdio: ["ignore", "pipe", "pipe"],
 		env: { ...process.env, E2E: "1", E2E_RECORD: "1", E2E_LIVE: "1", E2E_LIVE_MODEL: process.env.E2E_LIVE_MODEL || LIVE_MODEL_TIER },
 	});
+	const stdoutChunks: Buffer[] = [];
+	const stderrChunks: Buffer[] = [];
+	child.stdout?.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+	child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
 	let timedOut = false;
-	const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, timeoutMs);
-	const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+	const killGroup = () => {
+		if (!child.pid) return;
+		try { process.kill(-child.pid, "SIGTERM"); } catch { /* already gone */ }
+		setTimeout(() => {
+			if (!child.pid) return;
+			try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
+		}, 250).unref();
+	};
+	const timer = setTimeout(() => { timedOut = true; killGroup(); }, timeoutMs);
+	const code = await new Promise<number>((resolveExit) => {
+		child.once("close", (status) => resolveExit(status ?? 1));
+		child.once("error", () => resolveExit(1));
+	});
 	clearTimeout(timer);
+	killGroup();
+	const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+	const stderr = Buffer.concat(stderrChunks).toString("utf8");
 	const log = `${stdout}${stderr}${timedOut ? "\nattempt_timeout" : ""}`;
 	return { passed: judgeBunTest(code, log, timedOut), log };
 };

@@ -26,6 +26,7 @@ import { createVerdictAuthority, type VerdictAuthority } from "./verdict_authori
 import type { ConfirmationReferenceSource } from "./host_port";
 import { buildRoleDelegationPacket, STATIC_REVIEW_RULES, currentReviewContractHash } from "../role_prompt_bridge";
 import { projectAssurance, type AssuranceProjectionResult } from "../kernel/assurance_projection";
+import { applyScopeRiskFloor, readRiskFloor } from "../kernel/risk_floor";
 import { taskStatusIdentity } from "../workspace_scope";
 import { pluginSourceSkewWarning, type PluginSourceSkewWarning } from "../plugin_source_skew";
 import type { TaskIntentIdentityToken } from "../kernel/intent_token_registry";
@@ -513,6 +514,7 @@ function withSessionStop<T extends { state: string }>(result: T, session: Review
 export type AssuranceAdvanceResult = AssuranceRecoveryFields & (
 	| ReviewIncompleteResult
 	| { state: "review_ready"; operation: "review"; operation_id: string; snapshot_digest: string; agent_params?: unknown; review_session?: ReviewSessionSpec; review_profile?: ReviewProfile; warnings?: StatusProjectionWarning[] }
+	| { state: "awaiting_user"; operation: "qa" | "review"; operation_id: string; decision_id: string; reason: string }
 	| VerificationReadyResult
 	| { state: "rework"; operation: "qa"; operation_id: string; summary: string }
 	| { state: "cancelled"; operation: "qa" | "review"; operation_id: string; reason: string }
@@ -613,7 +615,7 @@ export interface AssuranceCoordinatorPorts {
 	): Promise<AssuranceVerdict>;
 	/** Packets for an in-process verifier Host; defaults to a lazily created temporary directory. */
 	reviewPackets?: (root: string) => ReviewPacketWriter;
-	applyOrdinaryOperation(ctx: HostContext, input: { taskId: string; operation: { op: string; actor_id: string; snapshot?: AssuranceCorrelation & { workspace_revision: string }; turn_budget?: number; review_contract_hash?: string; inspected_paths?: string[]; reason?: string } }): Promise<unknown>;
+	applyOrdinaryOperation(ctx: HostContext, input: { taskId: string; operation: { op: string; actor_id: string; snapshot?: AssuranceCorrelation & { workspace_revision: string }; turn_budget?: number; review_contract_hash?: string; inspected_paths?: string[]; reason?: string; finding?: { id: string; kind: "blocking" | "advisory" | "unresolved_user_decision"; acceptance_id: string | null; summary: string } } }): Promise<unknown>;
 	advanceBeforeProjection?: () => Promise<void>;
 	qaBeforeProjection?: () => Promise<void>;
 	qaBeforeAuthorityCommit?: () => Promise<void>;
@@ -1524,6 +1526,36 @@ export class AssuranceCoordinator {
 				// read-only preparation failures are never a committed-authority mystery.
 				authorityBoundaryStarted = false;
 				boundaryBaseline = null;
+			}
+			if (projection.projection.next_obligation === "resolve_user_decision") {
+				const decisionId = projection.projection.unresolved_user_decision_ids[0] ?? "";
+				const openFinding = parked.record?.findings.find((finding) => finding.id === decisionId && finding.status === "open") as { summary?: string } | undefined;
+				return { state: "awaiting_user", operation: "qa", operation_id: operationId, decision_id: decisionId, reason: openFinding?.summary ?? "Waiting for literal-user decision before continuing assurance" };
+			}
+			const initialIntent = parked.record?.intent_snapshot;
+			if (initialIntent && projection.projection.risk === "critical") {
+				const initialRisk = applyScopeRiskFloor(initialIntent, readRiskFloor(ctx.cwd)).risk;
+				if (initialRisk !== "critical") {
+					const escalationId = `user-decision-critical-escalation-${projection.projection.diff_hash.slice(7, 19)}`;
+					const latest = await this.ports.readTaskRecord(ctx.cwd, taskId);
+					if (!latest.record?.findings.some((finding) => finding.id === escalationId)) {
+						const reason = "Staged delivery touched inner-ring critical path(s); confirm critical risk escalation";
+						await this.ports.applyOrdinaryOperation(ctx, {
+							taskId,
+							operation: {
+								op: "record_finding",
+								actor_id: "kernel-assurance",
+								finding: {
+									id: escalationId,
+									kind: "unresolved_user_decision",
+									acceptance_id: null,
+									summary: reason,
+								},
+							},
+						});
+						return { state: "awaiting_user", operation: "qa", operation_id: operationId, decision_id: escalationId, reason };
+					}
+				}
 			}
 			if (projection.projection.next_obligation === "complete") {
 				progress("completing", "Completing the routine task after deterministic QA");

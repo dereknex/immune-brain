@@ -153,7 +153,7 @@ Selected views:
 ## Retirement Completion Contract (`S1` & `S4`)
 
 - **Deleted in `S1`**:
-  - `.imm/routine-classes.json` and `plugins/immune-brain/runtime/kernel/routine_classes.ts`.
+  - `.imm/routine-classes.json`, `plugins/immune-brain/runtime/kernel/routine_classes.ts`, `plugins/immune-brain-antigravity/runtime/kernel/routine_classes.ts`, and `tests/routine-allowlist.test.ts` (routine risk verification superseded by three-ring `.imm/risk-floor.json` coverage in `tests/kernel-enrollment-authority.test.ts`).
   - `^imm-lane/` branch detection in `plugins/immune-brain/runtime/workspace_scope.ts`.
 - **Deleted in `S4`**:
   - Packaged & root-mirror skill directories: `authority-review`, `clarify`, `design-review`, `prune-docs`, `slim`, `prune-tests`, `revisit` under `plugins/immune-brain/skills/`, `skills/`, and `plugins/immune-brain-antigravity/skills/`, plus `plugins/immune-brain/dist/{clarify,design-review,prune-docs,slim,prune-tests,revisit}.md` and obsolete registry/manifest entries.

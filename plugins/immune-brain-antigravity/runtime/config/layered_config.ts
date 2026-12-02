@@ -28,11 +28,13 @@ const leaf = (value: unknown, source: string): ResolvedLeaf => ({ value, source 
 export const USER_CONFIG_CONTRACT = "immune_brain/user_config/v2";
 export const PROJECT_CONFIG_CONTRACT = "immune_brain/project_config/v2";
 
+export const RETIRED_TOP_LEVEL_KEYS = ["herdr", "loop", "decision_models", "batch", "session_providers"] as const;
+
 /** The top-level keys either file may set; `profiles` under agents stays user-only.
- * `herdr` is retired (warning only, never resolved). `loop` and `decision_models` retired with the
- * in-repo Loop daemon, and `batch` and `session_providers` with the unattended batch (ADR 0043): each
- * is an unknown key, `config_invalid`, until `imm-kernel config migrate --write` strips it. */
-const FILE_KEYS = ["contract", "agents", "herdr", "git_integration", "external_approval", "initiative_carrier", "review_verifier"];
+ * `RETIRED_TOP_LEVEL_KEYS` are accepted at file-key validation and emit non-blocking `retired_key`
+ * warnings without being resolved into `EffectiveConfig` or echoed (ADR 0044), until
+ * `imm-kernel config migrate --write` removes them. */
+const FILE_KEYS: readonly string[] = ["contract", "agents", ...RETIRED_TOP_LEVEL_KEYS, "git_integration", "external_approval", "initiative_carrier", "review_verifier"];
 
 export function defaultUserConfigPath(): string {
 	return join(process.env.XDG_CONFIG_HOME && isAbsolute(process.env.XDG_CONFIG_HOME) ? process.env.XDG_CONFIG_HOME : join(homedir(), ".config"), "immune-brain/config.json");
@@ -107,9 +109,12 @@ export function resolveConfig(root: string, options: { userConfigPath?: string; 
 	const agentLayers = resolveAgents({ user: user ? (user.agents ?? null) : null, project: project ? (project.agents ?? null) : null, files: { user: userPath, project: projectPath } });
 	for (const error of agentLayers.errors) diag(error.code, "error", error.file, error.key_path, error.message);
 	const agents = agentLayers.agents;
-	// Retired top-level `herdr` switch: ignored, warned once per layer that sets it, never resolved.
-	for (const [, o, file] of layers) if (o && Object.hasOwn(o, "herdr"))
-		diag("retired_key", "warning", file, "herdr", "herdr is retired and ignored; remove it (imm-kernel config migrate --write deletes it)");
+	// Retired top-level switches (`herdr`, `loop`, `decision_models`, `batch`, `session_providers`):
+	// ignored, warned once per layer that sets each key, never resolved or echoed.
+	for (const key of RETIRED_TOP_LEVEL_KEYS) {
+		for (const [, o, file] of layers) if (o && Object.hasOwn(o, key))
+			diag("retired_key", "warning", file, key, `${key} is retired and ignored; remove it (imm-kernel config migrate --write deletes it)`);
+	}
 	// plain keys
 	const reviewVerifier = pick((o) => o.review_verifier, "review_verifier", oneOf(["off", "on"]), "expected off or on", "off");
 	const carrier = pick((o) => o.initiative_carrier, "initiative_carrier", oneOf(["github", "local"]), "expected github or local");

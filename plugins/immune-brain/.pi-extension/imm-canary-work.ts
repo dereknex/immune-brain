@@ -917,7 +917,6 @@ export default function (
 				const startGen = runtime.coordinator.sessionGenerationValue();
 				activeAuthorizeCalls.set(toolCallId, { ctx, startGen });
 				try {
-					// Enrollment always opens its own native gate: no entry token stands in for it (ADR 0025).
 					const enrolled = await runtime.enroll(taskId, {
 						sessionId: piSessionId(ctx),
 						toolCallId,
@@ -925,6 +924,7 @@ export default function (
 						taskId,
 						interactive: true,
 						signal: effectiveSignal,
+						...(piEntryToken(ctx) ? { entryToken: piEntryToken(ctx)! } : {}),
 					});
 					const result = { ...enrolled, operation: action.op, result: `Enrolled ${taskId} in this workspace`, next_action: "implement in this workspace, then advance_assurance" };
 					presentTaskRailResult(ctx, taskId, result);

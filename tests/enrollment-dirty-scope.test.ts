@@ -18,6 +18,7 @@ import {
 	captureGitTaskSnapshot,
 	dirtyScopePaths,
 	taskRevisionDiffHash,
+	usesBranchDelivery,
 	writeEnrollmentBaseline,
 } from "../plugins/immune-brain/runtime/workspace_scope";
 
@@ -143,21 +144,76 @@ describe("Enrollment refuses in-scope dirt", () => {
 
 });
 
-// D23: dirt outside the planning artifacts refuses, in scope or not.
-describe("single-task clean workspace guard", () => {
+// ADR 0044 (V12-S1-A1): out-of-scope unstaged/untracked baseline dirt coexists
+// safely across Enrollment, Freeze, QA, and Settlement while staged or touched
+// baseline dirt fails closed.
+describe("ADR 0044 baseline dirt coexistence (V12-S1-A1)", () => {
 	for (const path of ["outside.ts", "scratch.txt", ".imm/audit/other-task/terminal-proof.json"]) {
-		test(`rejects dirt outside the estimate: ${path}`, () => {
+		test(`allows out-of-scope unstaged/untracked dirt at Enrollment and snapshots: ${path}`, () => {
 			const root = repo();
 			try {
+				const baseHead = git(root, ["rev-parse", "HEAD"]);
 				mkdirSync(join(root, path, ".."), { recursive: true });
 				writeFileSync(join(root, path), "dirty\n");
 				const { registry, capability, input } = enroll(root);
-				expect(() => enrollCanaryTask(root, input, registry)).toThrow("workspace_not_clean");
-				expect(registry.isConsumed(capability)).toBe(false);
-				expect(readBackendClaim(root)).toBeNull();
+				const rehearsal = runEnrollmentRehearsal(root, input, capability, registry);
+				expect(rehearsal.evidence.outcome).toBe("ready");
+
+				const enrolled = enrollCanaryTask(root, input, registry);
+				expect(enrolled.record.lifecycle).toBe("active");
+				expect(registry.isConsumed(capability)).toBe(true);
+
+				writeFileSync(join(root, "src", "task.ts"), "export const task = 'work';\n");
+				git(root, ["add", "src/task.ts"]);
+				expect(Object.keys(captureGitTaskSnapshot(root, SCOPE, TASK).staged_files)).toEqual(["src/task.ts"]);
+				expect(Object.keys(captureGitTaskRevisionSnapshot(root, SCOPE, baseHead, TASK).changed_paths)).toEqual(["src/task.ts"]);
+				expect(readFileSync(join(root, path), "utf8")).toBe("dirty\n");
 			} finally { rmSync(root, { recursive: true, force: true }); }
 		});
 	}
+
+	test("refuses pre-existing staged dirt outside scope_hint at Enrollment", () => {
+		const root = repo();
+		try {
+			writeFileSync(join(root, "outside.ts"), "export const outside = 'staged';\n");
+			git(root, ["add", "outside.ts"]);
+			const { registry, capability, input } = enroll(root);
+			expect(() => enrollCanaryTask(root, input, registry)).toThrow(/workspace_not_clean: .*outside\.ts/);
+			expect(registry.isConsumed(capability)).toBe(false);
+			expect(readBackendClaim(root)).toBeNull();
+		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
+
+	test("fails closed with baseline_dirt_modified when baseline dirt is modified, deleted, or staged mid-task", () => {
+		const root = repo();
+		try {
+			const baseHead = git(root, ["rev-parse", "HEAD"]);
+			writeFileSync(join(root, "outside.ts"), "export const outside = 'before';\n");
+			writeFileSync(join(root, "scratch.txt"), "keep\n");
+			const { registry, input } = enroll(root);
+			enrollCanaryTask(root, input, registry);
+
+			writeFileSync(join(root, "outside.ts"), "export const outside = 'mutated';\n");
+			expect(() => captureGitTaskSnapshot(root, SCOPE, TASK)).toThrow(/baseline_dirt_modified: .*outside\.ts/);
+			expect(() => captureGitTaskRevisionSnapshot(root, SCOPE, baseHead, TASK)).toThrow(/baseline_dirt_modified: .*outside\.ts/);
+
+			writeFileSync(join(root, "outside.ts"), "export const outside = 'before';\n");
+			rmSync(join(root, "scratch.txt"));
+			expect(() => captureGitTaskRevisionSnapshot(root, SCOPE, baseHead, TASK)).toThrow(/baseline_dirt_modified: .*scratch\.txt/);
+
+			writeFileSync(join(root, "scratch.txt"), "keep\n");
+			git(root, ["add", "scratch.txt"]);
+			expect(() => captureGitTaskRevisionSnapshot(root, SCOPE, baseHead, TASK)).toThrow(/baseline_dirt_modified: .*scratch\.txt/);
+		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
+
+	test("usesBranchDelivery ignores retired imm-lane/* branch names without a baseline", () => {
+		const root = repo();
+		try {
+			git(root, ["checkout", "-qb", "imm-lane/init/dirty-scope-task"]);
+			expect(usesBranchDelivery(root, TASK)).toBe(false);
+		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
 });
 
 describe("task-path derivation fails closed on pre-Enrollment scope changes", () => {

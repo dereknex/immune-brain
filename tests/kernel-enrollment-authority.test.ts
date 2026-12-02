@@ -15,6 +15,11 @@ import { enrollTaskForTest } from "./helpers/kernel-enroll";
 import { createTestEnrollmentCapability } from "./fixtures/enrollment-capability-test-seam";
 import { inspectSpecBinding } from "../plugins/immune-brain/runtime/kernel/spec_binding";
 import { parseTaskIntentV1 } from "../plugins/immune-brain/runtime/kernel/intent";
+import { AntigravityRuntime } from "../plugins/immune-brain/runtime/antigravity/kernel_ports";
+import { antigravityPreToolUseHookAsync } from "../plugins/immune-brain/runtime/antigravity/lane_guard";
+import { resolveProjectedRisk } from "../plugins/immune-brain/runtime/kernel/completion";
+import { readRiskFloor } from "../plugins/immune-brain/runtime/kernel/risk_floor";
+import { assertNoTouch } from "../plugins/immune-brain/runtime/no_touch";
 
 const binding: EnrollmentCapabilityBinding = {
 	task_id: "task-001",
@@ -279,6 +284,138 @@ describe("enrollment confirmation membrane", () => {
 			expect(readTaskRecordRaw(disabled, "disabled-task").record).toBeNull();
 		} finally {
 			for (const root of roots) rmSync(root, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("ADR 0044 three-ring risk floor & zero-popup outer routine (V12-S1-A2)", () => {
+	function threeRingRepo(taskId: string, scopeHint: string[], risk: "routine" | "material" | "critical" = "routine") {
+		const root = mkdtempSync(join(tmpdir(), "imm-three-ring-"));
+		mkdirSync(join(root, ".imm/state"), { recursive: true });
+		mkdirSync(join(root, "docs/plans"), { recursive: true });
+		mkdirSync(join(root, "src"), { recursive: true });
+		mkdirSync(join(root, "plugins/immune-brain/runtime/host-core"), { recursive: true });
+		mkdirSync(join(root, "plugins/immune-brain/runtime/kernel"), { recursive: true });
+		writeFileSync(join(root, ".gitignore"), ".imm/state/\n");
+		writeFileSync(join(root, ".imm/risk-floor.json"), `${JSON.stringify({
+			contract: "assurance_kernel/risk_floor/v1",
+			material: { paths: ["plugins/immune-brain/runtime/host-core"], changed_only: [] },
+			critical: { paths: ["plugins/immune-brain/runtime/kernel", ".imm/risk-floor.json"], changed_only: [] },
+		}, null, 2)}\n`);
+		writeFileSync(join(root, "src/app.ts"), "export const x = 1;\n");
+		writeFileSync(join(root, "plugins/immune-brain/runtime/host-core/adapter.ts"), "export const a = 1;\n");
+		writeFileSync(join(root, "plugins/immune-brain/runtime/kernel/core.ts"), "export const k = 1;\n");
+		writeFileSync(join(root, `docs/plans/${taskId}.intent.json`), `${JSON.stringify({
+			contract: "assurance_kernel/task_intent/v1",
+			task_id: taskId,
+			owner: "user",
+			goal: `goal for ${taskId}`,
+			acceptance: [{
+				id: "acc-1",
+				assertion: "check passes",
+				verification: JSON.stringify({
+					contract: "assurance_kernel/verification_descriptor/v2",
+					command: { executable: "sh", argv: ["-c", "exit 0"], cwd: ".", timeout_ms: 10000, max_output_bytes: 4096 },
+					environment: { prepare: null, writable_paths: [] },
+				}),
+			}],
+			scope_hint: scopeHint,
+			risk,
+			revision: 1,
+		}, null, 2)}\n`);
+		const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
+		git("init", "-q");
+		git("config", "user.email", "t@t");
+		git("config", "user.name", "t");
+		git("config", "core.hooksPath", "/dev/null");
+		git("add", "-A");
+		git("commit", "-qm", "fixture");
+		return root;
+	}
+
+	test("outer-ring routine enrolls with zero native gate when backed by a live drive entryToken, while middle/inner rings open native confirmation", async () => {
+		const roots: string[] = [];
+		try {
+			const outer = threeRingRepo("outer-task", ["src"]);
+			roots.push(outer);
+			let outerGateCalls = 0;
+			const outerRt = new AntigravityRuntime({
+				cwd: outer,
+				env: {},
+				interactive: true,
+				probeHost: () => ({ ok: true, version: "1.0.0", platform: process.platform }),
+				requestConfirmation: async () => { outerGateCalls += 1; return { decision: "accept", requestId: "req-1" }; },
+			});
+			try {
+				expect(await outerRt.previewEnrollment("outer-task", { sessionId: "s", toolCallId: "c1", taskId: "outer-task", interactive: true, entryToken: "tok-1" })).toBeNull();
+				const res = await outerRt.authorize("outer-task", "enroll", { sessionId: "s", toolCallId: "c2", taskId: "outer-task", interactive: true, entryToken: "tok-1" });
+				expect(res.state).toBe("enrolled");
+				expect(outerGateCalls).toBe(0);
+			} finally { await outerRt.shutdown(); }
+
+			// Negative: missing literal-user drive entry token denies enroll at phase-entry guard.
+			const denied = await antigravityPreToolUseHookAsync({
+				conversationId: "conv-no-drive",
+				workspacePaths: [outer],
+				stepIdx: 1,
+				toolCall: { name: "enroll", args: { task_id: "outer-task" } },
+			}, { root: outer });
+			expect(denied).toMatchObject({ decision: "deny" });
+			expect((denied as { reason: string }).reason).toContain("run_entry_required");
+
+			// Middle ring raises to material and still requires native gate.
+			const mid = threeRingRepo("mid-task", ["plugins/immune-brain/runtime/host-core"], "routine");
+			roots.push(mid);
+			let midGateCalls = 0;
+			const midRt = new AntigravityRuntime({
+				cwd: mid,
+				env: {},
+				interactive: true,
+				probeHost: () => ({ ok: true, version: "1.0.0", platform: process.platform }),
+				requestConfirmation: async () => { midGateCalls += 1; return { decision: "accept", requestId: "req-mid" }; },
+			});
+			try {
+				const preview = await midRt.previewEnrollment("mid-task", { sessionId: "s", toolCallId: "c1", taskId: "mid-task", interactive: true, entryToken: "tok-2" });
+				expect(preview).not.toBeNull();
+				await midRt.authorize("mid-task", "enroll", { sessionId: "s", toolCallId: "c2", taskId: "mid-task", interactive: true, entryToken: "tok-2" });
+				expect(midGateCalls).toBe(1);
+			} finally { await midRt.shutdown(); }
+		} finally {
+			for (const root of roots) rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("dynamic diff touching middle ring requires review, touching inner ring triggers awaiting_user escalation gate, and .imm/state refuses", async () => {
+		const root = threeRingRepo("dyn-task", ["src"], "routine");
+		try {
+			const floor = readRiskFloor(root);
+			const intent = parseTaskIntentV1(JSON.parse(require("node:fs").readFileSync(join(root, "docs/plans/dyn-task.intent.json"), "utf8")));
+			expect(resolveProjectedRisk(intent, ["src/app.ts"], floor)).toBe("routine");
+			expect(resolveProjectedRisk(intent, ["plugins/immune-brain/runtime/host-core/adapter.ts"], floor)).toBe("material");
+			expect(resolveProjectedRisk(intent, ["plugins/immune-brain/runtime/kernel/core.ts"], floor)).toBe("critical");
+			expect(() => assertNoTouch([".imm/state/kernel.sqlite"])).toThrow(/no_touch_path_changed/);
+
+			// Enroll zero-popup as routine, then stage an inner-ring kernel path.
+			const rt = new AntigravityRuntime({
+				cwd: root,
+				env: {},
+				interactive: true,
+				probeHost: () => ({ ok: true, version: "1.0.0", platform: process.platform }),
+				requestConfirmation: async () => ({ decision: "accept", requestId: "req-esc" }),
+			});
+			try {
+				await rt.authorize("dyn-task", "enroll", { sessionId: "s", toolCallId: "c1", taskId: "dyn-task", interactive: true, entryToken: "tok-dyn" });
+				writeFileSync(join(root, "plugins/immune-brain/runtime/kernel/core.ts"), "export const k = 2;\n");
+				execFileSync("git", ["add", "plugins/immune-brain/runtime/kernel/core.ts"], { cwd: root });
+				const adv = await rt.advance("dyn-task");
+				expect(adv).toMatchObject({ state: "awaiting_user" });
+				const auth = await rt.authorize("dyn-task", "request_authorization", { sessionId: "s", toolCallId: "c2", taskId: "dyn-task", interactive: true });
+				expect(auth).toMatchObject({ record: { artifact_state: "frozen", findings: [{ status: "resolved" }] } });
+				const st = await rt.status("dyn-task");
+				expect(st).toMatchObject({ projection: { next_obligation: "run_qa", risk: "critical" } });
+			} finally { await rt.shutdown(); }
+		} finally {
+			rmSync(root, { recursive: true, force: true });
 		}
 	});
 });

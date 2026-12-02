@@ -53,7 +53,7 @@ export interface EnrollCanaryInput {
  */
 export function singleTaskEnrollmentDirt(root: string, intentPath: string, intent: TaskIntentV1): string[] {
 	const binding = inspectSpecBinding(intent);
-	return dirtyWorkspacePaths(root, [intentPath, ...(binding.ok && binding.binding ? [binding.binding.active] : [])]);
+	return dirtyWorkspacePaths(root, [intentPath, ...(binding.ok && binding.binding ? [binding.binding.active] : [])], intent.scope_hint);
 }
 
 /**

@@ -77,20 +77,28 @@ test("an unknown top-level key is still a config_invalid error", () => {
 	expect(errorAt(c, "unknown_top_key")).toMatchObject({ code: "config_invalid", file: f.userPath });
 });
 
-// ADR 0043 Slice 3 retired the unattended batch: a stored `batch` or `session_providers` key
-// is never silently ignored; it is config_invalid in either file until `config migrate --write` strips it.
+// ADR 0044: retired v10 top-level keys (`batch`, `session_providers`, `loop`, `decision_models`, `herdr`)
+// warn cleanly (`retired_key`, severity `warning`, exit `0`) and are ignored until `config migrate --write` strips them.
 test.each([
 	["user", { batch: { max_parallel: 2 } }, "batch"],
 	["project", { batch: { final_verification: ["bun test"] } }, "batch"],
 	["user", { session_providers: ["herdr"] }, "session_providers"],
 	["project", { session_providers: ["herdr-core"] }, "session_providers"],
-] as const)("a retired %s %p key is config_invalid and never resolved", (layer, data, key) => {
+	["user", { decision_models: {} }, "decision_models"],
+	["project", { loop: { mode: "off" } }, "loop"],
+] as const)("a retired %s %p key warns once as retired_key without blocking or resolving", (layer, data, key) => {
 	const f = fixture();
 	if (layer === "user") f.user(data); else f.project(data);
 	const c = f.read();
-	expect(errorAt(c, key)).toMatchObject({ code: "config_invalid", file: layer === "user" ? f.userPath : f.projectPath });
+	const file = layer === "user" ? f.userPath : f.projectPath;
+	const warnings = c.diagnostics.filter((d) => d.key_path === key);
+	expect(warnings).toHaveLength(1);
+	expect(warnings[0]).toMatchObject({ code: "retired_key", severity: "warning", file, key_path: key });
+	expect(errors(c)).toEqual([]);
 	expect(c).not.toHaveProperty("batch");
 	expect(c).not.toHaveProperty("session_providers");
+	expect(c).not.toHaveProperty("loop");
+	expect(c).not.toHaveProperty("decision_models");
 });
 
 test.each([
@@ -111,14 +119,24 @@ test.each([
 	["retired projects key", JSON.stringify({ contract: USER, projects: { "github.com/O/R": { initiative_carrier: "local" } } }), "projects"],
 	["retired lanes key", JSON.stringify({ contract: USER, lanes: { active: "x" } }), "lanes"],
 	["unknown nested key", JSON.stringify({ contract: USER, agents: { mystery: true } }), "agents.mystery"],
-	["retired batch key", JSON.stringify({ contract: USER, batch: { max_parallel: 2 } }), "batch"],
-	// ADR 0043: the retired Loop keys are unknown, and a pasted token inside one is never echoed.
-	["retired decision_models key", JSON.stringify({ contract: USER, decision_models: { profiles: { x: { kind: "clef", token_env: "sk-live-123" } } } }), "decision_models"],
-	["retired loop key", JSON.stringify({ contract: USER, loop: { mode: "off" } }), "loop"],
 ])("refuses a user file with %s through a redacted named diagnostic", (_name, content, path) => {
 	const f = fixture(); f.project({ initiative_carrier: "github" }); writeFileSync(f.userPath, content);
 	const c = f.read(true);
 	expect(c.diagnostics).toContainEqual(expect.objectContaining({ severity: "error", file: f.userPath, key_path: path }));
+	expect(c.initiative_carrier).toEqual({ value: "github", source: "project" });
+});
+
+test.each([
+	["retired batch key", JSON.stringify({ contract: USER, batch: { max_parallel: 2 } }), "batch"],
+	// ADR 0044: retired Loop keys emit non-blocking `retired_key` warnings, and any pasted token inside stays redacted.
+	["retired decision_models key", JSON.stringify({ contract: USER, decision_models: { profiles: { x: { kind: "clef", token_env: "sk-live-123" } } } }), "decision_models"],
+	["retired loop key", JSON.stringify({ contract: USER, loop: { mode: "off" } }), "loop"],
+	["retired session_providers key", JSON.stringify({ contract: USER, session_providers: ["herdr"] }), "session_providers"],
+])("warns on a user file with %s through a redacted named diagnostic", (_name, content, path) => {
+	const f = fixture(); f.project({ initiative_carrier: "github" }); writeFileSync(f.userPath, content);
+	const c = f.read(true);
+	expect(c.diagnostics).toContainEqual(expect.objectContaining({ code: "retired_key", severity: "warning", file: f.userPath, key_path: path }));
+	expect(errors(c)).toEqual([]);
 	expect(JSON.stringify(c)).not.toContain("sk-live-123");
 	expect(c.initiative_carrier).toEqual({ value: "github", source: "project" });
 });
@@ -166,16 +184,15 @@ test("external_approval defaults to false and takes the stricter value across la
 	expect(errorAt(broken, "$")).toMatchObject({ code: "config_invalid", file: f.userPath });
 });
 
-// ADR 0043 retired the Loop daemon: a top-level `loop` or `decision_models` key in either file is
-// config_invalid, and the effective configuration carries neither.
-test("a retired loop or decision_models key is config_invalid in either file", () => {
+// ADR 0044: top-level `loop` or `decision_models` keys warn non-fatally across either layer, and the effective configuration carries neither.
+test("a retired loop or decision_models key emits retired_key warnings across either file", () => {
 	const f = fixture();
 	f.user({ decision_models: {} });
 	f.project({ loop: { mode: "off" } });
 	const c = f.read();
-	expect(errorAt(c, "decision_models")).toMatchObject({ code: "config_invalid", file: f.userPath });
-	expect(errorAt(c, "loop")).toMatchObject({ code: "config_invalid", file: f.projectPath });
-	expect(errors(c).map((d) => d.key_path).sort()).toEqual(["decision_models", "loop"]);
+	expect(c.diagnostics).toContainEqual(expect.objectContaining({ code: "retired_key", severity: "warning", key_path: "decision_models", file: f.userPath }));
+	expect(c.diagnostics).toContainEqual(expect.objectContaining({ code: "retired_key", severity: "warning", key_path: "loop", file: f.projectPath }));
+	expect(errors(c)).toEqual([]);
 	expect(c).not.toHaveProperty("loop");
 	expect(c).not.toHaveProperty("decision_models");
 	f.user({});
@@ -232,18 +249,21 @@ test("CLI config --json prints the v2 effective configuration and exits on error
 	expect(parsed).not.toHaveProperty("project_key");
 	expect(parsed).not.toHaveProperty("lanes");
 	f.project({ batch: { max_parallel: 2 } });
-	result = run(); expect(result.status).toBe(1);
-	expect(JSON.parse(result.stdout).diagnostics).toContainEqual(expect.objectContaining({ code: "config_invalid", key_path: "batch" }));
+	result = run(); expect(result.status).toBe(0);
+	expect(JSON.parse(result.stdout).diagnostics).toContainEqual(expect.objectContaining({ code: "retired_key", severity: "warning", key_path: "batch" }));
 	f.project({});
 	writeFileSync(userPath, JSON.stringify({ contract: USER, agents: { executor: "constructor" } }));
 	result = run(); expect(result.status).toBe(1); expect(JSON.parse(result.stdout).diagnostics.some((d: { code: string }) => d.code === "unknown_profile")).toBe(true);
 	writeFileSync(userPath, JSON.stringify({ contract: USER, decision_models: { profiles: { x: { kind: "clef", model: "clef", account_id_env: "A", token_env: "sk-live-123" } } } }));
-	result = run(); expect(result.status).toBe(1); expect(result.stdout).not.toContain("sk-live-123");
-	expect(JSON.parse(result.stdout).diagnostics).toContainEqual(expect.objectContaining({ code: "config_invalid", key_path: "decision_models" }));
+	result = run(); expect(result.status).toBe(0); expect(result.stdout).not.toContain("sk-live-123");
+	expect(JSON.parse(result.stdout).diagnostics).toContainEqual(expect.objectContaining({ code: "retired_key", severity: "warning", key_path: "decision_models" }));
 	writeFileSync(userPath, JSON.stringify({ contract: USER }));
 	f.project({ loop: { mode: "off" } });
+	result = run(); expect(result.status).toBe(0);
+	expect(JSON.parse(result.stdout).diagnostics).toContainEqual(expect.objectContaining({ code: "retired_key", severity: "warning", key_path: "loop" }));
+	f.project({ unknown_top_key: 1 });
 	result = run(); expect(result.status).toBe(1);
-	expect(JSON.parse(result.stdout).diagnostics).toContainEqual(expect.objectContaining({ code: "config_invalid", key_path: "loop" }));
+	expect(JSON.parse(result.stdout).diagnostics).toContainEqual(expect.objectContaining({ code: "config_invalid", key_path: "unknown_top_key" }));
 	f.project({});
 	writeFileSync(userPath, "{"); result = run(); expect(result.status).toBe(1);
 	writeFileSync(userPath, JSON.stringify({ contract: USER, external_approval: "yes" }));

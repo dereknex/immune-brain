@@ -15,7 +15,7 @@
 import { execFileSync } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveConfig, type ReviewProfile } from "../config/layered_config";
 import { agentRole, type AgentsSection } from "../config/agent_roles";
@@ -271,17 +271,36 @@ function receiptInstruction(host: ReviewProfile["host"], slotId: string, output:
 }
 
 /**
+ * Resolves the explicit absolute path to authority-review SKILL.md so isolated Pi
+ * reviewer sessions (`--no-skills`) still load the authoritative review contract (#572).
+ */
+export function resolveAuthorityReviewSkillPath(moduleDir: string = dirname(fileURLToPath(import.meta.url))): string {
+	const candidates = [
+		resolve(moduleDir, "../../skills/authority-review/SKILL.md"),
+		resolve(moduleDir, "../skills/authority-review/SKILL.md"),
+		resolve(moduleDir, "skills/authority-review/SKILL.md"),
+	];
+	for (const candidate of candidates) {
+		if (existsSync(candidate)) return candidate;
+	}
+	throw new Error(`authority-review skill not found from ${moduleDir}`);
+}
+
+/**
  * The Host arguments one supervised session starts with: the profile's model and
  * effort and the reviewer tool boundary. The slot lives in the session cwd, so no
  * extra directory is added and no trust dialog opens (#565).
  * On Claude Code that is the read-only tool set, the git allowlist, the one receipt
  * tool and `dontAsk`, with user hooks off so no rewrite escapes the allowlist
- * (D5, #426 F11). Pi gets its read-only tools plus `write`; the D6 tree guard still
- * backs every Host.
+ * (D5, #426 F11). Pi disables ambient extensions, discovered skills, and MCP
+ * (`--no-extensions --no-skills --no-mcp`, #572) while explicitly loading `authority-review`
+ * via `--skill` and allowing read-only tools plus `write`. Antigravity carries no CLI tool
+ * restriction flag (`review_host: antigravity` is read-only by post-hoc tree guard, #456);
+ * the D6 tree guard still backs every Host.
  */
 export function sessionHostArguments(
 	profile: ReviewProfile,
-	options: { model?: string; pluginDir?: string | null },
+	options: { model?: string; pluginDir?: string | null; skillPath?: string } = {},
 ): string[] {
 	const model = options.model ?? profile.model;
 	// The sentinel is not a model name; never pass it as one.
@@ -297,8 +316,20 @@ export function sessionHostArguments(
 			...modelFlag,
 			...(profile.effort ? ["--effort", profile.effort] : []),
 		];
-	if (profile.host === "pi")
-		return ["--tools", "read,grep,find,ls,bash,write", ...modelFlag, ...(profile.effort ? ["--thinking", profile.effort] : [])];
+	if (profile.host === "pi") {
+		const explicitSkill = options.skillPath ?? resolveAuthorityReviewSkillPath();
+		return [
+			"--no-extensions",
+			"--no-skills",
+			"--no-mcp",
+			"--skill",
+			explicitSkill,
+			"--tools",
+			"read,grep,find,ls,bash,write",
+			...modelFlag,
+			...(profile.effort ? ["--thinking", profile.effort] : []),
+		];
+	}
 	return [...modelFlag, ...(profile.effort ? ["--effort", profile.effort] : [])];
 }
 

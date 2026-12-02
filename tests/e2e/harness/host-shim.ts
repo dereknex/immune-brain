@@ -46,7 +46,51 @@ if (!printMode) {
 
 // The prompt goes straight after -p: several Host options are variadic and would swallow a later positional.
 const command = printMode ? [real, ...args] : [real, "-p", prompt as string, ...args, ...(name === "claude" ? ["--output-format", "stream-json", "--verbose", ...(args.includes("--permission-mode") ? [] : ["--dangerously-skip-permissions"])] : [])];
-// Pi's Kernel mutations require its TUI, so Pi runs interactively under a pty with the prompt as its initial message; the pane's supervisor stops it.
-const piCommand = ["sh", "-c", "sleep 86400 | python3 -I -c 'import pty,sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' \"$@\"", "sh", real, prompt as string, ...args];
+// Pi's Kernel mutations require its TUI, so Pi runs interactively under a pty with the prompt as its initial message;
+// the python pty.fork() wrapper forwards termination signals to the slave process group so no orphan survives teardown (#593).
+const piPtyScript = [
+	"import os, pty, select, signal, sys, time",
+	"pid, fd = pty.fork()",
+	"if pid == 0:",
+	"    os.execvp(sys.argv[1], sys.argv[1:])",
+	"def terminate(sig=signal.SIGTERM):",
+	"    for target in (-pid, pid):",
+	"        try: os.kill(target, sig)",
+	"        except ProcessLookupError: pass",
+	"def on_signal(signum, _frame):",
+	"    terminate(signal.SIGTERM)",
+	"    deadline = time.monotonic() + 0.3",
+	"    while time.monotonic() < deadline:",
+	"        wpid, _ = os.waitpid(pid, os.WNOHANG)",
+	"        if wpid != 0: break",
+	"        time.sleep(0.02)",
+	"    terminate(signal.SIGKILL)",
+	"for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):",
+	"    signal.signal(sig, on_signal)",
+	"try:",
+	"    while True:",
+	"        r, _, _ = select.select([fd], [], [], 0.25)",
+	"        if fd in r:",
+	"            try:",
+	"                data = os.read(fd, 4096)",
+	"                if not data: break",
+	"                os.write(sys.stdout.fileno(), data)",
+	"            except OSError: break",
+	"        wpid, status = os.waitpid(pid, os.WNOHANG)",
+	"        if wpid != 0:",
+	"            sys.exit(os.waitstatus_to_exitcode(status))",
+	"finally:",
+	"    try: os.close(fd)",
+	"    except OSError: pass",
+	"    terminate(signal.SIGKILL)",
+	"_, status = os.waitpid(pid, 0)",
+	"sys.exit(os.waitstatus_to_exitcode(status))",
+].join("\n");
+const piCommand = ["python3", "-I", "-c", piPtyScript, real, prompt as string, ...args];
 const child = Bun.spawn(name === "pi" && !printMode ? piCommand : command, { stdin: "ignore", stdout: "inherit", stderr: "inherit", env: process.env });
+for (const sig of ["SIGTERM", "SIGINT"] as const) {
+	process.on(sig, () => {
+		try { child.kill(sig); } catch { /* already exited */ }
+	});
+}
 process.exit(await child.exited);

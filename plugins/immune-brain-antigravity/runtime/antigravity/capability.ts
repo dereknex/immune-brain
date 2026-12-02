@@ -70,7 +70,7 @@ export const ANTIGRAVITY_CAPABILITY: HostCapabilityDeclaration = validateHostCap
 		P5: {
 			port: "P5",
 			level: "guard-only",
-			evidence: "Tree guard only; agy --print lacks CLI restriction flags, shell-less native roles cannot perform git checks, and untracked files are uncovered (ADR 0037, D9)",
+			evidence: "Read-only by post-hoc tree guard, not prevented (#456): agy --print lacks CLI restriction flags, shell-less native roles cannot perform git checks, and untracked files are uncovered (ADR 0037, D9)",
 		},
 		P6: {
 			port: "P6",

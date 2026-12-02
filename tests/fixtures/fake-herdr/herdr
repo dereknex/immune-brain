@@ -64,11 +64,13 @@ save(state);
 const [group, verb, ...args] = argv;
 state.tabs ??= {};
 const pane = (paneId) => { const value = state.panes[paneId]; if (!value || value.closed) { emit(state.event_log, "pane_not_found", { pane: paneId }); fail("pane_not_found", `pane ${paneId} not found`); } return value; };
-// Stops a spawned pane's child (its whole process group) and records the stop.
+// Stops a spawned pane's child (its whole process group via SIGTERM -> SIGKILL, #593) and records the stop.
 const stopPane = (paneId, reason) => {
 	const value = state.panes[paneId];
 	if (value?.supervisor_pid && !existsSync(`${file}.${paneId}.exit`)) {
-		try { process.kill(-value.supervisor_pid, "SIGKILL"); } catch {}
+		for (const sig of ["SIGTERM", "SIGKILL"]) {
+			try { process.kill(-value.supervisor_pid, sig); } catch {}
+		}
 		writeFileSync(`${file}.${paneId}.exit`, JSON.stringify({ code: null, signal: "SIGKILL" }));
 		emit(state.event_log, "exit", { pane: paneId, code: null, signal: "SIGKILL" });
 	}

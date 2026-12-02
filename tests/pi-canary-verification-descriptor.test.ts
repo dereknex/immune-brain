@@ -6,7 +6,7 @@ import { delimiter, join } from "node:path";
 import { assertDeliveryClean, DeliveryWorkspaceError, materializeDeliveryWorkspace, removeTaskOwnedTree, writeDeliveryTree } from "../plugins/immune-brain/runtime/assurance/delivery_workspace";
 import { captureGitTaskRevisionSnapshot } from "../plugins/immune-brain/runtime/workspace_scope";
 import { parseVerificationDescriptor, canonicalDescriptorBytes, resolveVerificationCommand, assertCommandIdentity, runFixedVerification, findingsDigest, VERIFICATION_DESCRIPTOR_BOUNDS } from "../plugins/immune-brain/.pi-extension/pi-canary-verification";
-import { VerificationCleanupError, verificationPath } from "../plugins/immune-brain/runtime/assurance/verification";
+import { VerificationCleanupError, reapProcessGroup, verificationPath } from "../plugins/immune-brain/runtime/assurance/verification";
 
 const command = (overrides = {}) => ({ executable: "bun", argv: ["-e", "1"], cwd: ".", timeout_ms: 30000, max_output_bytes: 8192, ...overrides });
 const good = (overrides = {}) => parseVerificationDescriptor(JSON.stringify({ contract: "assurance_kernel/verification_descriptor/v2", command: command(overrides) }));
@@ -538,12 +538,40 @@ describe("delivery workspace materialization", () => {
 				remove(root);
 			}
 		}
-		test("a command sees the host environment and the per-run process token", async () => {
-			const { env } = await childEnv({ HOME: "/imm-host-home", IMM_QA_HOST_MARKER: "kept" });
+		test("an allowlisted host environment plus the per-run process token reach the child while credentials stay out (#573)", async () => {
+			const { env } = await childEnv({
+				HOME: "/imm-host-home",
+				GH_TOKEN: "ghp_secret",
+				GITHUB_TOKEN: "ghs_secret",
+				NPM_TOKEN: "npm_secret",
+				OPENAI_API_KEY: "sk-openai",
+				ANTHROPIC_API_KEY: "sk-ant",
+				IMM_QA_CANARY_SECRET: "canary",
+			});
 			expect(env.HOME).toBe("/imm-host-home");
-			expect(env.IMM_QA_HOST_MARKER).toBe("kept");
 			expect(env.TMPDIR).toBe(process.env.TMPDIR);
 			expect(env.IMM_VERIFICATION_PROCESS_TOKEN).toMatch(/^[0-9a-f]{48}$/);
+			expect(env.GH_TOKEN).toBeUndefined();
+			expect(env.GITHUB_TOKEN).toBeUndefined();
+			expect(env.NPM_TOKEN).toBeUndefined();
+			expect(env.OPENAI_API_KEY).toBeUndefined();
+			expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+			expect(env.IMM_QA_CANARY_SECRET).toBeUndefined();
+		});
+		test("reapProcessGroup terminates both the leader and detached group children via -pgid (#593)", async () => {
+			const root = temp();
+			try {
+				const marker = join(root, "group-child.pid");
+				const leader = spawn("sh", ["-c", `sleep 60 &\necho $! > ${JSON.stringify(marker)}\nwait`], { detached: true, stdio: "ignore" });
+				const deadline = Date.now() + 3000;
+				while (!existsSync(marker) && Date.now() < deadline) await Bun.sleep(20);
+				const childPid = Number(readFileSync(marker, "utf8").trim());
+				expect(Number.isInteger(childPid) && childPid > 1).toBe(true);
+				expect(() => process.kill(childPid, 0)).not.toThrow();
+				await reapProcessGroup(leader.pid!, 150);
+				expect(() => process.kill(leader.pid!, 0)).toThrow();
+				expect(() => process.kill(childPid, 0)).toThrow();
+			} finally { remove(root); }
 		});
 		test("Git repository-binding variables stay out while other GIT_ variables arrive", async () => {
 			const { env } = await childEnv({ ...Object.fromEntries(BINDINGS.map(name => [name, "/imm-host-repository"])), GIT_AUTHOR_NAME: "Host User" });

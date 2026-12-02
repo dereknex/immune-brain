@@ -1,0 +1,9 @@
+{
+  "contract": "assurance_kernel/task_tombstone/v2",
+  "task_id": "v12-foreground-simplification-s1",
+  "lifecycle_status": "terminal",
+  "terminal_lifecycle": "done",
+  "terminal_event_id": "complete:v12-foreground-simplification-s1:2026-12-02T07:58:41.009Z",
+  "final_record_hash": "sha256:446eb0f9479cd31a68daa4f44bbc2b50c3b94539fd20f4492e33e8fe8fef6449",
+  "terminalized_at": "2026-12-02T07:58:41.009Z"
+}

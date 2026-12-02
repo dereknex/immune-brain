@@ -15,7 +15,7 @@ import { ClaudeRuntime } from "../plugins/immune-brain/runtime/claude/kernel_por
 import { AntigravityRuntime } from "../plugins/immune-brain/runtime/antigravity/kernel_ports";
 import { PiRuntime } from "../plugins/immune-brain/.pi-extension/pi-host-runtime";
 import { runtimeClaudePluginDir } from "../plugins/immune-brain/runtime/plugin_source_skew";
-import { CLAUDE_REVIEW_SETTINGS, CliReviewHost, REVIEW_GIT_ALLOWED_TOOLS, SESSION_RESULT_ALLOWED_TOOL, resolveReviewProfile, sessionHostArguments } from "../plugins/immune-brain/runtime/assurance/cli_review";
+import { CLAUDE_REVIEW_SETTINGS, CliReviewHost, REVIEW_GIT_ALLOWED_TOOLS, SESSION_RESULT_ALLOWED_TOOL, resolveAuthorityReviewSkillPath, resolveReviewProfile, sessionHostArguments } from "../plugins/immune-brain/runtime/assurance/cli_review";
 import type { AssuranceHostPort, HostReviewReservation, ReviewRequest, ReviewSessionSpec, VerificationRequest } from "../plugins/immune-brain/runtime/assurance/host_port";
 import { submitMediatedReview } from "../plugins/immune-brain/runtime/assurance/review_mediation";
 import { digestOfReviewerBytes } from "../plugins/immune-brain/runtime/assurance/review_mediation";
@@ -1017,15 +1017,18 @@ describe("explicit session launch arguments", () => {
 		expect(argv).not.toContain("--print");
 	});
 
-	test("pi runs its read-only tools plus write, and antigravity carries only the profile's model and effort", () => {
+	test("pi isolates extensions, ambient skills, and MCP with explicit authority-review skill (#572), and antigravity carries only the profile's model and effort (#456)", () => {
+		const skillPath = resolveAuthorityReviewSkillPath();
+		expect(existsSync(skillPath)).toBe(true);
 		expect(sessionHostArguments({ host: "pi", model: "m", effort: "high" }, {}))
-			.toEqual(["--tools", "read,grep,find,ls,bash,write", "--model", "m", "--thinking", "high"]);
+			.toEqual(["--no-extensions", "--no-skills", "--no-mcp", "--skill", skillPath, "--tools", "read,grep,find,ls,bash,write", "--model", "m", "--thinking", "high"]);
 		expect(sessionHostArguments({ host: "antigravity", model: "m", effort: "high" }, {}))
 			.toEqual(["--model", "m", "--effort", "high"]);
 		expect(sessionHostArguments({ host: "pi" }, { model: "verifier-m" }))
-			.toEqual(["--tools", "read,grep,find,ls,bash,write", "--model", "verifier-m"]);
+			.toEqual(["--no-extensions", "--no-skills", "--no-mcp", "--skill", skillPath, "--tools", "read,grep,find,ls,bash,write", "--model", "verifier-m"]);
 		// A host with no configured model keeps its own default; the sentinel is never a model flag.
-		expect(sessionHostArguments({ host: "pi" }, { model: "host-default" })).toEqual(["--tools", "read,grep,find,ls,bash,write"]);
+		expect(sessionHostArguments({ host: "pi" }, { model: "host-default", skillPath: "/custom/SKILL.md" }))
+			.toEqual(["--no-extensions", "--no-skills", "--no-mcp", "--skill", "/custom/SKILL.md", "--tools", "read,grep,find,ls,bash,write"]);
 		expect(sessionHostArguments({ host: "claude-code" }, { model: "host-default" })).not.toContain("--model");
 		expect(sessionHostArguments({ host: "claude-code" }, { pluginDir: "/plugin" })).toContain("--plugin-dir");
 	});

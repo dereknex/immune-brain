@@ -50,25 +50,17 @@ file:
 }
 ```
 
-- The top-level keys are `contract`, `agents`, `git_integration`, `external_approval`, `initiative_carrier` and
+- The active top-level keys are `contract`, `agents`, `git_integration`, `external_approval`, `initiative_carrier`, and
   `review_verifier`. Every key is
-  optional except `contract`. An unknown key at any level is invalid. The
-  retired `herdr` key is still accepted so existing files warn instead of
-  failing, but it is never resolved (see below).
-- The `loop`, `decision_models`, `batch` and `session_providers` keys are
-  retired (ADR 0043). Each is an unknown key: it reports `config_invalid` at
-  that key path, and `imm-kernel config --json` exits 1, until
-  `imm-kernel config migrate --write` removes it. That command removes a stored
-  `herdr`, `loop`, `decision_models`, `batch` or `session_providers` key
-  and preserves every other key.
+  optional except `contract`. An unknown key at any level is invalid (`config_invalid`, exit `1`).
+- The retired top-level keys `herdr`, `loop`, `decision_models`, `batch`, and `session_providers` (ADR 0043 / ADR 0044) are accepted
+  without failing: setting any of them in either file produces one non-blocking
+  `retired_key` warning diagnostic at that key path (`imm-kernel config --json` exits `0`), is ignored by the
+  resolver, and is omitted from the effective configuration until `imm-kernel config migrate --write` removes it.
 - `agents.profiles` exists only in the user file. The project file refers to a
   user profile by name.
-- `herdr` is retired: setting it in either file produces one non-blocking
-  `retired_key` warning diagnostic at key path `herdr`, is ignored by the
-  resolver, and is omitted from the effective configuration. Authority Review
-  and its findings verification always run in a Herdr session.
-- `.imm/risk-floor.json` and `.imm/routine-classes.json` stay separate, tracked
-  files (see [Risk Floor](#risk-floor)).
+- Authority Review and its findings verification always run in a Herdr session.
+- `.imm/risk-floor.json` stays a separate, tracked file (see [Risk Floor](#risk-floor)).
 
 A file whose `contract` is a `v1` contract is invalid as a whole. Convert it
 with `imm-kernel config migrate`, which prints the converted files, and
@@ -216,39 +208,20 @@ The reader fails closed:
 the declaration does not re-grade a task that is already enrolled. ADR 0023
 records the decision.
 
-## Routine Allowlist
+## Three-Ring Risk Classification
 
-A TaskIntent that declares `risk: "routine"` settles after deterministic QA,
-without Review. The project can make that declaration checkable by listing, in
-one tracked file `.imm/routine-classes.json`, the paths where it may stand:
+ADR 0044 retired `.imm/routine-classes.json` (`assurance_kernel/routine_classes/v1`).
+Routine classification now derives directly from the project's three-ring
+`.imm/risk-floor.json` declaration:
 
-```json
-{
-  "contract": "assurance_kernel/routine_classes/v1",
-  "classes": [{ "id": "docs-only", "paths": ["README.md", "docs/solutions"] }]
-}
-```
-
-- Each class has a kebab-case `id` and literal, normalized, project-relative
-  path prefixes with forward slashes and no wildcard.
-- The check runs on the actual diff, not on `scope_hint`. When any changed path
-  of a `routine` task (its own TaskIntent and bound Spec excluded) lies outside
-  every class, the task is raised to `material`, so it needs Review. Nothing is
-  refused and no gate opens.
-- The list only raises. It never lowers a risk and leaves `material` and
-  `critical` declarations and the risk floor as they are. An empty `classes`
-  list lets no `routine` declaration stand on a change.
-- The Planner may use the list to suggest `routine`; only the settlement check
-  decides.
-
-The reader fails closed the same way the risk floor reader does: no file means
-no allowlist, an untrusted file makes every task `critical`, and
-`.imm/routine-classes.json` itself is always `critical`.
-
-`imm-kernel inspect --json` reports the declared class ids as
-`risk.routine_classes` and the paths that raised a `routine` task as
-`risk.outside_routine_allowlist`; the Review brief lists the same paths as `outside_routine_allowlist` next to
-`beyond_estimate` when there are any. ADR 0038 records the decision.
+- Paths outside `material` and `critical` remain `routine` and enroll with zero
+  native confirmation popup when backed by a live literal-user `drive` entry
+  token.
+- Paths touching `material` require isolated Herdr Review.
+- Paths touching `critical` require literal-user confirmation and isolated Herdr
+  Review.
+- `imm-kernel inspect --json` preserves `risk.routine_classes: null` and
+  `risk.outside_routine_allowlist: []` for schema compatibility.
 
 ## Git Integration
 

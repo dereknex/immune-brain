@@ -61,10 +61,57 @@ function isOtherTaskSidecar(path: string, taskId?: string): boolean {
  * Uncommitted work that blocks a snapshot. Under branch delivery another task's
  * unstaged planning draft is not this task's work, as the envelope tolerated it
  * before (Spec branch-boundary-r2 D23); staging it makes it delivered.
+ * Unchanged baseline unstaged/untracked dirt outside scope is tolerated under
+ * ADR 0044 (`whole_workspace_delivery`).
  */
-function blocksAsUncommitted(path: string, scope: string[], branchDelivery: boolean, taskId?: string): boolean {
+function isUnchangedBaselineDirt(
+	root: string,
+	path: string,
+	staged: ReadonlySet<string>,
+	baseline: GitWorkspaceSnapshot | null,
+): boolean {
+	if (!baseline?.whole_workspace_delivery || staged.has(path)) return false;
+	const expected = baseline.dirty_files[path];
+	return expected !== undefined && fileFingerprint(root, path) === expected;
+}
+
+function assertBaselineDirtUntouched(
+	root: string,
+	stagedPaths: readonly string[],
+	taskId?: string,
+	outOfScope?: string[],
+): void {
+	const baseline = readEnrollmentBaseline(root);
+	if (!baseline?.whole_workspace_delivery) return;
+	const staged = new Set(stagedPaths);
+	const modified = Object.keys(baseline.dirty_files)
+		.filter((path) => !isNonDeliveryPath(path) && !isOwnPlanningSidecar(path, taskId) && !isPlanningNoise(path, taskId))
+		.filter((path) => staged.has(path) || fileFingerprint(root, path) !== baseline.dirty_files[path])
+		.sort(comparePaths);
+	if (modified.length === 0) return;
+	if (outOfScope) {
+		outOfScope.splice(0, outOfScope.length, ...[...new Set([...outOfScope, ...modified])].sort(comparePaths));
+		return;
+	}
+	throw new Error(`baseline_dirt_modified: ${modified.join(", ")}`);
+}
+
+function blocksAsUncommitted(
+	path: string,
+	scope: string[],
+	branchDelivery: boolean,
+	taskId?: string,
+	root?: string,
+	staged?: ReadonlySet<string>,
+	baseline?: GitWorkspaceSnapshot | null,
+): boolean {
 	if (isNonDeliveryPath(path)) return false;
-	return branchDelivery ? !isOtherTaskSidecar(path, taskId) : taskPathMatchesScope(path, scope);
+	if (branchDelivery) {
+		if (isOtherTaskSidecar(path, taskId)) return false;
+		if (root && staged && isUnchangedBaselineDirt(root, path, staged, baseline ?? null)) return false;
+		return true;
+	}
+	return taskPathMatchesScope(path, scope);
 }
 
 function isPlanningNoise(path: string, taskId?: string): boolean {
@@ -101,12 +148,9 @@ function readEnrollmentBaseline(root: string): GitWorkspaceSnapshot | null {
 	}
 }
 
-/** Lanes and clean-start single tasks deliver their entire Enrollment delta. */
-export function usesBranchDelivery(root: string, taskId?: string): boolean {
-	if (readEnrollmentBaseline(root)?.whole_workspace_delivery) return true;
-	const branch = git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])?.trim();
-	if (!branch || !/^imm-lane\/[^/]+\/[^/]+$/.test(branch)) return false;
-	return taskId === undefined || branch.endsWith(`/${taskId}`);
+/** Clean-start single tasks deliver their entire Enrollment delta (retired imm-lane/* removed per ADR 0044). */
+export function usesBranchDelivery(root: string, _taskId?: string): boolean {
+	return Boolean(readEnrollmentBaseline(root)?.whole_workspace_delivery);
 }
 
 function assertNoEnvelopeEscape(
@@ -446,17 +490,20 @@ function assertNoPreEnrollmentScopeChanges(root: string, scopedStagedPaths: read
 		);
 }
 
-/** Refuse pre-existing single-task work except the exact planning paths. */
-export function dirtyWorkspacePaths(root: string, planningPaths: readonly string[]): string[] {
+/** Refuse pre-existing staged dirt outside planning paths and unstaged/untracked dirt inside scope_hint (ADR 0044). */
+export function dirtyWorkspacePaths(root: string, planningPaths: readonly string[], scopeHint: readonly string[] = []): string[] {
 	const tracked = git(root, ["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"]);
 	const staged = git(root, ["diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD", "--"]);
 	const untracked = git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--"]);
 	if (tracked === null || staged === null || untracked === null)
 		throw new Error("cannot inspect Enrollment workspace");
+	const scope = [...scopeHint];
+	const stagedBlocking = splitNull(staged).filter((path) => !planningPaths.includes(path));
+	const worktreeBlocking = [...splitNull(tracked), ...splitNull(untracked).filter((path) => !path.startsWith(".imm/state/"))]
+		.filter((path) => !planningPaths.includes(path) && (scope.length === 0 || taskPathMatchesScope(path, scope)));
 	// Enrollment creates its own store before this check, even in repositories
 	// that have not ignored it yet. Tracked authority changes still refuse.
-	return [...new Set([...splitNull(tracked), ...splitNull(staged), ...splitNull(untracked).filter(path => !path.startsWith(".imm/state/"))])]
-		.filter(path => !planningPaths.includes(path)).sort(comparePaths);
+	return [...new Set([...stagedBlocking, ...worktreeBlocking])].sort(comparePaths);
 }
 
 /** Batch disclosure keeps its scope-bound claim of pre-existing changes. */
@@ -505,8 +552,11 @@ function taskSnapshotOnce(root: string, scope: string[], taskId?: string, tolera
 	);
 	assertNoCaseFoldCollisions([...stagedPaths, ...unstagedPaths, ...untrackedPaths], "Git task paths");
 	assertNoEnvelopeEscape(root, stagedPaths, scope, taskId, outOfScope);
+	assertBaselineDirtUntouched(root, stagedPaths, taskId, outOfScope);
+	const baseline = branchDelivery ? readEnrollmentBaseline(root) : null;
+	const stagedSet = new Set(stagedPaths);
 	const uncommittedInScope = [...new Set([...unstagedPaths, ...untrackedPaths])]
-		.filter((path) => blocksAsUncommitted(path, scope, branchDelivery, taskId))
+		.filter((path) => blocksAsUncommitted(path, scope, branchDelivery, taskId, root, stagedSet, baseline))
 		.sort(comparePaths);
 	if (uncommittedInScope.length > 0) {
 		if (!tolerated) throw new Error(`task scope contains unstaged or untracked changes: ${uncommittedInScope.join(", ")}`);
@@ -665,10 +715,13 @@ function taskRevisionSnapshotOnce(
 		"untracked task revision paths",
 	);
 	assertNoEnvelopeEscape(root, stagedPaths, scope, taskId, outOfScope);
+	assertBaselineDirtUntouched(root, stagedPaths, taskId, outOfScope);
+	const baseline = branchDelivery ? readEnrollmentBaseline(root) : null;
+	const stagedSet = new Set(stagedPaths);
 	const scopedStagedPaths = stagedPaths.filter(delivered);
 	assertNoPreEnrollmentScopeChanges(root, scopedStagedPaths, taskId);
-	const scopedUnstagedPaths = unstagedPaths.filter((path) => blocksAsUncommitted(path, scope, branchDelivery, taskId));
-	const scopedUntrackedPaths = untrackedPaths.filter((path) => blocksAsUncommitted(path, scope, branchDelivery, taskId));
+	const scopedUnstagedPaths = unstagedPaths.filter((path) => blocksAsUncommitted(path, scope, branchDelivery, taskId, root, stagedSet, baseline));
+	const scopedUntrackedPaths = untrackedPaths.filter((path) => blocksAsUncommitted(path, scope, branchDelivery, taskId, root, stagedSet, baseline));
 	assertNoCaseFoldCollisions(
 		[...scopedStagedPaths, ...scopedUnstagedPaths, ...scopedUntrackedPaths],
 		"Git task revision paths",

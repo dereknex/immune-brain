@@ -1,6 +1,6 @@
 import { classifyTaskRisk } from "./intent";
 import { assertNoTouch } from "../no_touch";
-import { NO_RISK_FLOOR, outsideRoutineAllowlist, raiseRisk, scopeRiskFloor, type RiskFloor } from "./risk_floor";
+import { NO_RISK_FLOOR, raiseRisk, scopeRiskFloor, type RiskFloor } from "./risk_floor";
 import { archivePath, boundSpecPath, inspectSpecBinding } from "./spec_binding";
 import type {
 	ApprovalKind,
@@ -63,20 +63,6 @@ export function resolveProjectedRisk(
 ): TaskIntentV1["risk"] {
 	const risk = raiseRisk(intent.risk, scopeRiskFloor(intent.scope_hint, floor));
 	return classifyTaskRisk(riskBearingPaths(intent, changedPaths), risk, floor);
-}
-
-/**
- * The changed paths that keep a `routine` declaration from standing (ADR 0038):
- * those outside the project's routine allowlist. Empty unless the task is still
- * `routine` after its scope floor and an allowlist is declared.
- */
-export function routineAllowlistEscapes(
-	intent: TaskIntentV1,
-	changedPaths: readonly string[] = [],
-	floor: RiskFloor = NO_RISK_FLOOR,
-): string[] {
-	if (raiseRisk(intent.risk, scopeRiskFloor(intent.scope_hint, floor)) !== "routine") return [];
-	return outsideRoutineAllowlist(riskBearingPaths(intent, changedPaths), floor);
 }
 
 function hasDistinctAuthorityAssignment(

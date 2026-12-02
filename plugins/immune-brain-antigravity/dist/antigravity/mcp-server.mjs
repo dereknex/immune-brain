@@ -196,6 +196,9 @@ function evaluateNativeGate(input) {
   return { ok: true };
 }
 var ENTRY_TOKEN_REQUEST_PREFIX = "entry-token:";
+function entryTokenRequestId(token) {
+  return `${ENTRY_TOKEN_REQUEST_PREFIX}${token}`;
+}
 var ALLOW_RULE_REQUEST_PREFIX = "allow-rule:";
 function hostConfirmationRef(host, input) {
   const kind = input.requestId.startsWith(ENTRY_TOKEN_REQUEST_PREFIX) ? "entry" : input.requestId.startsWith(ALLOW_RULE_REQUEST_PREFIX) ? "allow-rule" : "confirm";
@@ -321,7 +324,8 @@ var object = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 var leaf = (value, source) => ({ value, source });
 var USER_CONFIG_CONTRACT = "immune_brain/user_config/v2";
 var PROJECT_CONFIG_CONTRACT = "immune_brain/project_config/v2";
-var FILE_KEYS = ["contract", "agents", "herdr", "git_integration", "external_approval", "initiative_carrier", "review_verifier"];
+var RETIRED_TOP_LEVEL_KEYS = ["herdr", "loop", "decision_models", "batch", "session_providers"];
+var FILE_KEYS = ["contract", "agents", ...RETIRED_TOP_LEVEL_KEYS, "git_integration", "external_approval", "initiative_carrier", "review_verifier"];
 function defaultUserConfigPath() {
   return join(process.env.XDG_CONFIG_HOME && isAbsolute(process.env.XDG_CONFIG_HOME) ? process.env.XDG_CONFIG_HOME : join(homedir(), ".config"), "immune-brain/config.json");
 }
@@ -398,9 +402,11 @@ function resolveConfig(root, options = {}) {
   for (const error of agentLayers.errors)
     diag(error.code, "error", error.file, error.key_path, error.message);
   const agents = agentLayers.agents;
-  for (const [, o, file] of layers)
-    if (o && Object.hasOwn(o, "herdr"))
-      diag("retired_key", "warning", file, "herdr", "herdr is retired and ignored; remove it (imm-kernel config migrate --write deletes it)");
+  for (const key of RETIRED_TOP_LEVEL_KEYS) {
+    for (const [, o, file] of layers)
+      if (o && Object.hasOwn(o, key))
+        diag("retired_key", "warning", file, key, `${key} is retired and ignored; remove it (imm-kernel config migrate --write deletes it)`);
+  }
   const reviewVerifier = pick((o) => o.review_verifier, "review_verifier", oneOf(["off", "on"]), "expected off or on", "off");
   const carrier = pick((o) => o.initiative_carrier, "initiative_carrier", oneOf(["github", "local"]), "expected github or local");
   const git = valid((o) => o.git_integration, "git_integration", oneOf(["manual", "auto"]), "expected manual or auto");
@@ -535,79 +541,13 @@ function readTrackedDeclaration(root, path, maxBytes) {
   }
 }
 
-// plugins/immune-brain/runtime/kernel/routine_classes.ts
-var ROUTINE_CLASSES_DECLARATION_PATH = ".imm/routine-classes.json";
-var ROUTINE_CLASSES_CONTRACT = "assurance_kernel/routine_classes/v1";
-var ROUTINE_CLASSES_MAX_BYTES = 64 * 1024;
-var CLASS_ID = /^[a-z][a-z0-9-]{0,63}$/;
-var NO_ROUTINE_ALLOWLIST = { classes: null, invalid: null };
-function parsePaths(value, label) {
-  if (!Array.isArray(value))
-    throw new Error(`${label} must be an array of path prefixes`);
-  return value.map((entry, index) => {
-    if (typeof entry !== "string" || entry.length === 0 || entry.length > 512)
-      throw new Error(`${label}[${index}] must be a non-empty string of at most 512 characters`);
-    if (/[\0-\x1f\x7f\\*?]/.test(entry))
-      throw new Error(`${label}[${index}] must be a literal forward-slash path prefix`);
-    if (entry.startsWith("/") || entry.split("/").some((segment) => segment === "" || segment === "." || segment === ".."))
-      throw new Error(`${label}[${index}] must be a normalized project-relative path`);
-    return entry;
-  });
-}
-function parseRoutineClasses(raw) {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
-    throw new Error("routine classes declaration must be a JSON object");
-  const value = raw;
-  if (value.contract !== ROUTINE_CLASSES_CONTRACT)
-    throw new Error(`routine classes declaration contract must equal ${ROUTINE_CLASSES_CONTRACT}`);
-  for (const key of Object.keys(value))
-    if (key !== "contract" && key !== "classes")
-      throw new Error(`routine classes declaration field ${key} is not known`);
-  if (!Array.isArray(value.classes))
-    throw new Error("classes must be an array");
-  const seen = new Set;
-  return value.classes.map((entry, index) => {
-    const label = `classes[${index}]`;
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry))
-      throw new Error(`${label} must be an object`);
-    const item = entry;
-    for (const key of Object.keys(item))
-      if (key !== "id" && key !== "paths")
-        throw new Error(`${label}.${key} is not a known field`);
-    if (typeof item.id !== "string" || !CLASS_ID.test(item.id))
-      throw new Error(`${label}.id must be a lowercase kebab-case identifier`);
-    if (seen.has(item.id))
-      throw new Error(`${label}.id ${item.id} is repeated`);
-    seen.add(item.id);
-    return { id: item.id, paths: parsePaths(item.paths, `${label}.paths`) };
-  });
-}
-function readRoutineAllowlist(root) {
-  const read = readTrackedDeclaration(root, ROUTINE_CLASSES_DECLARATION_PATH, ROUTINE_CLASSES_MAX_BYTES);
-  if (read.kind === "absent")
-    return NO_ROUTINE_ALLOWLIST;
-  if (read.kind === "invalid")
-    return { classes: null, invalid: read.reason };
-  try {
-    return { classes: parseRoutineClasses(read.value), invalid: null };
-  } catch (error) {
-    return { classes: null, invalid: error instanceof Error ? error.message : String(error) };
-  }
-}
-function pathsOutsideRoutineClasses(changedPaths, classes) {
-  if (classes === null)
-    return [];
-  const prefixes = classes.flatMap((item) => item.paths);
-  return changedPaths.filter((path) => !prefixes.some((prefix) => path === prefix || path.startsWith(`${prefix}/`)));
-}
-
 // plugins/immune-brain/runtime/kernel/risk_floor.ts
 var RISK_FLOOR_DECLARATION_PATH = ".imm/risk-floor.json";
 var RISK_FLOOR_CONTRACT = "assurance_kernel/risk_floor/v1";
 var RISK_FLOOR_MAX_BYTES = 64 * 1024;
 var RISK_RANK = { routine: 0, material: 1, critical: 2 };
 var FLOORED_TIERS = ["material", "critical"];
-var SELF_CRITICAL_DECLARATIONS = [RISK_FLOOR_DECLARATION_PATH, ROUTINE_CLASSES_DECLARATION_PATH];
+var SELF_CRITICAL_DECLARATIONS = [RISK_FLOOR_DECLARATION_PATH];
 var EMPTY_TIER = { paths: [], changed_only: [] };
 var NO_RISK_FLOOR = { material: EMPTY_TIER, critical: EMPTY_TIER, invalid: null };
 function invalidFloor(reason) {
@@ -659,22 +599,15 @@ function parseRiskFloor(raw) {
 }
 function readRiskFloor(root) {
   const read = readTrackedDeclaration(root, RISK_FLOOR_DECLARATION_PATH, RISK_FLOOR_MAX_BYTES);
-  let floor;
   if (read.kind === "absent")
-    floor = NO_RISK_FLOOR;
-  else if (read.kind === "invalid")
+    return NO_RISK_FLOOR;
+  if (read.kind === "invalid")
     return invalidFloor(read.reason);
-  else {
-    try {
-      floor = parseRiskFloor(read.value);
-    } catch (error) {
-      return invalidFloor(error instanceof Error ? error.message : String(error));
-    }
+  try {
+    return parseRiskFloor(read.value);
+  } catch (error) {
+    return invalidFloor(error instanceof Error ? error.message : String(error));
   }
-  const routine = readRoutineAllowlist(root);
-  if (routine.invalid !== null)
-    return invalidFloor(`${ROUTINE_CLASSES_DECLARATION_PATH}: ${routine.invalid}`);
-  return routine.classes === null ? floor : { ...floor, routine: routine.classes };
 }
 function segmentMatches(e, s) {
   if (e === "*")
@@ -774,12 +707,7 @@ function changedPathRiskFloor(changedPaths, floor) {
     return "critical";
   if (changedPaths.some((path) => pathBeneath(path, [...floor.material.paths, ...floor.material.changed_only])))
     return "material";
-  if (outsideRoutineAllowlist(changedPaths, floor).length > 0)
-    return "material";
   return null;
-}
-function outsideRoutineAllowlist(changedPaths, floor) {
-  return pathsOutsideRoutineClasses(changedPaths, floor.routine ?? null);
 }
 function raiseRisk(declared, floor) {
   return floor !== null && RISK_RANK[declared] < RISK_RANK[floor] ? floor : declared;
@@ -4465,11 +4393,6 @@ function resolveProjectedRisk(intent, changedPaths = [], floor = NO_RISK_FLOOR) 
   const risk = raiseRisk(intent.risk, scopeRiskFloor(intent.scope_hint, floor));
   return classifyTaskRisk(riskBearingPaths(intent, changedPaths), risk, floor);
 }
-function routineAllowlistEscapes(intent, changedPaths = [], floor = NO_RISK_FLOOR) {
-  if (raiseRisk(intent.risk, scopeRiskFloor(intent.scope_hint, floor)) !== "routine")
-    return [];
-  return outsideRoutineAllowlist(riskBearingPaths(intent, changedPaths), floor);
-}
 function hasDistinctAuthorityAssignment(required, candidates, index = 0, usedActors = new Set) {
   if (index >= required.length)
     return true;
@@ -5418,11 +5341,39 @@ var GIT_REPOSITORY_BINDINGS = new Set([
   "GIT_NAMESPACE",
   "GIT_PREFIX"
 ]);
+var VERIFICATION_ALLOWED_ENV = [
+  "HOME",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "USER",
+  "LOGNAME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TZ",
+  "TERM",
+  "CI",
+  "NO_COLOR",
+  "FORCE_COLOR",
+  "BUN_INSTALL",
+  "GOPATH",
+  "CARGO_HOME",
+  "RUSTUP_HOME",
+  "GIT_AUTHOR_NAME",
+  "GIT_AUTHOR_EMAIL",
+  "GIT_COMMITTER_NAME",
+  "GIT_COMMITTER_EMAIL",
+  "GIT_CONFIG_NOSYSTEM",
+  "SYSTEMROOT"
+];
 function verificationEnvironment(path, processToken) {
   const env = {};
-  for (const [name, value] of Object.entries(process.env))
-    if (value !== undefined && !GIT_REPOSITORY_BINDINGS.has(name))
+  for (const name of VERIFICATION_ALLOWED_ENV) {
+    const value = process.env[name];
+    if (value !== undefined)
       env[name] = value;
+  }
   return { ...env, PATH: path, IMM_VERIFICATION_PROCESS_TOKEN: processToken };
 }
 function toolPath(name, path) {
@@ -5811,10 +5762,37 @@ function isOwnPlanningSidecar(path, taskId) {
 function isOtherTaskSidecar(path, taskId) {
   return /^docs\/plans\/(?:archive\/)?[^/]+\.intent\.json$/.test(path) && !isOwnPlanningSidecar(path, taskId);
 }
-function blocksAsUncommitted(path, scope, branchDelivery, taskId) {
+function isUnchangedBaselineDirt(root, path, staged, baseline) {
+  if (!baseline?.whole_workspace_delivery || staged.has(path))
+    return false;
+  const expected = baseline.dirty_files[path];
+  return expected !== undefined && fileFingerprint(root, path) === expected;
+}
+function assertBaselineDirtUntouched(root, stagedPaths, taskId, outOfScope) {
+  const baseline = readEnrollmentBaseline(root);
+  if (!baseline?.whole_workspace_delivery)
+    return;
+  const staged = new Set(stagedPaths);
+  const modified = Object.keys(baseline.dirty_files).filter((path) => !isNonDeliveryPath(path) && !isOwnPlanningSidecar(path, taskId) && !isPlanningNoise(path, taskId)).filter((path) => staged.has(path) || fileFingerprint(root, path) !== baseline.dirty_files[path]).sort(comparePaths);
+  if (modified.length === 0)
+    return;
+  if (outOfScope) {
+    outOfScope.splice(0, outOfScope.length, ...[...new Set([...outOfScope, ...modified])].sort(comparePaths));
+    return;
+  }
+  throw new Error(`baseline_dirt_modified: ${modified.join(", ")}`);
+}
+function blocksAsUncommitted(path, scope, branchDelivery, taskId, root, staged, baseline) {
   if (isNonDeliveryPath(path))
     return false;
-  return branchDelivery ? !isOtherTaskSidecar(path, taskId) : taskPathMatchesScope(path, scope);
+  if (branchDelivery) {
+    if (isOtherTaskSidecar(path, taskId))
+      return false;
+    if (root && staged && isUnchangedBaselineDirt(root, path, staged, baseline ?? null))
+      return false;
+    return true;
+  }
+  return taskPathMatchesScope(path, scope);
 }
 function isPlanningNoise(path, taskId) {
   return path.startsWith("docs/plans/") && !isOtherTaskSidecar(path, taskId) && !isOwnPlanningSidecar(path, taskId);
@@ -5846,13 +5824,8 @@ function readEnrollmentBaseline(root) {
     throw new Error("enrollment baseline is unreadable");
   }
 }
-function usesBranchDelivery(root, taskId) {
-  if (readEnrollmentBaseline(root)?.whole_workspace_delivery)
-    return true;
-  const branch = git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])?.trim();
-  if (!branch || !/^imm-lane\/[^/]+\/[^/]+$/.test(branch))
-    return false;
-  return taskId === undefined || branch.endsWith(`/${taskId}`);
+function usesBranchDelivery(root, _taskId) {
+  return Boolean(readEnrollmentBaseline(root)?.whole_workspace_delivery);
 }
 function assertNoEnvelopeEscape(root, stagedPaths, scope, taskId, outOfScope) {
   if (usesBranchDelivery(root, taskId))
@@ -6081,13 +6054,16 @@ function assertNoPreEnrollmentScopeChanges(root, scopedStagedPaths, taskId) {
   if (withheld.length > 0)
     throw new Error(`task scope contains staged changes that predate Enrollment and cannot become task work: ${withheld.join(", ")}; stop the task and enroll again so the Enrollment gate lists them, or from a clean scope`);
 }
-function dirtyWorkspacePaths(root, planningPaths) {
+function dirtyWorkspacePaths(root, planningPaths, scopeHint = []) {
   const tracked = git(root, ["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"]);
   const staged = git(root, ["diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD", "--"]);
   const untracked = git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--"]);
   if (tracked === null || staged === null || untracked === null)
     throw new Error("cannot inspect Enrollment workspace");
-  return [...new Set([...splitNull(tracked), ...splitNull(staged), ...splitNull(untracked).filter((path) => !path.startsWith(".imm/state/"))])].filter((path) => !planningPaths.includes(path)).sort(comparePaths);
+  const scope = [...scopeHint];
+  const stagedBlocking = splitNull(staged).filter((path) => !planningPaths.includes(path));
+  const worktreeBlocking = [...splitNull(tracked), ...splitNull(untracked).filter((path) => !path.startsWith(".imm/state/"))].filter((path) => !planningPaths.includes(path) && (scope.length === 0 || taskPathMatchesScope(path, scope)));
+  return [...new Set([...stagedBlocking, ...worktreeBlocking])].sort(comparePaths);
 }
 function taskSnapshotOnce(root, scope, taskId, tolerated, outOfScope) {
   const mergedRevParse = git(root, ["rev-parse", "--show-toplevel", "HEAD^{commit}"]);
@@ -6113,7 +6089,10 @@ function taskSnapshotOnce(root, scope, taskId, tolerated, outOfScope) {
   const untrackedPaths = decodeNullPaths(gitBytes(root, ["ls-files", "--others", "--exclude-standard", "-z", "--"]), "untracked task paths");
   assertNoCaseFoldCollisions([...stagedPaths, ...unstagedPaths, ...untrackedPaths], "Git task paths");
   assertNoEnvelopeEscape(root, stagedPaths, scope, taskId, outOfScope);
-  const uncommittedInScope = [...new Set([...unstagedPaths, ...untrackedPaths])].filter((path) => blocksAsUncommitted(path, scope, branchDelivery, taskId)).sort(comparePaths);
+  assertBaselineDirtUntouched(root, stagedPaths, taskId, outOfScope);
+  const baseline = branchDelivery ? readEnrollmentBaseline(root) : null;
+  const stagedSet = new Set(stagedPaths);
+  const uncommittedInScope = [...new Set([...unstagedPaths, ...untrackedPaths])].filter((path) => blocksAsUncommitted(path, scope, branchDelivery, taskId, root, stagedSet, baseline)).sort(comparePaths);
   if (uncommittedInScope.length > 0) {
     if (!tolerated)
       throw new Error(`task scope contains unstaged or untracked changes: ${uncommittedInScope.join(", ")}`);
@@ -6210,10 +6189,13 @@ function taskRevisionSnapshotOnce(root, scope, baseHead, taskId, tolerated, outO
   const unstagedPaths = decodeNullPaths(gitBytes(root, ["diff", "--no-renames", "--name-only", "-z", "--"]), "unstaged task revision paths");
   const untrackedPaths = decodeNullPaths(gitBytes(root, ["ls-files", "--others", "--exclude-standard", "-z", "--"]), "untracked task revision paths");
   assertNoEnvelopeEscape(root, stagedPaths, scope, taskId, outOfScope);
+  assertBaselineDirtUntouched(root, stagedPaths, taskId, outOfScope);
+  const baseline = branchDelivery ? readEnrollmentBaseline(root) : null;
+  const stagedSet = new Set(stagedPaths);
   const scopedStagedPaths = stagedPaths.filter(delivered);
   assertNoPreEnrollmentScopeChanges(root, scopedStagedPaths, taskId);
-  const scopedUnstagedPaths = unstagedPaths.filter((path) => blocksAsUncommitted(path, scope, branchDelivery, taskId));
-  const scopedUntrackedPaths = untrackedPaths.filter((path) => blocksAsUncommitted(path, scope, branchDelivery, taskId));
+  const scopedUnstagedPaths = unstagedPaths.filter((path) => blocksAsUncommitted(path, scope, branchDelivery, taskId, root, stagedSet, baseline));
+  const scopedUntrackedPaths = untrackedPaths.filter((path) => blocksAsUncommitted(path, scope, branchDelivery, taskId, root, stagedSet, baseline));
   assertNoCaseFoldCollisions([...scopedStagedPaths, ...scopedUnstagedPaths, ...scopedUntrackedPaths], "Git task revision paths");
   const drift = [...new Set([...scopedUnstagedPaths, ...scopedUntrackedPaths])].sort(comparePaths);
   if (drift.length > 0) {
@@ -7865,7 +7847,7 @@ function captureReviewFacts(root, input) {
     revision,
     changed_paths: changed,
     beyond_estimate: changed.filter((path) => !snapshot.scope.some((entry) => pathMatchesScope(path, entry))),
-    outside_routine_allowlist: input.intent ? routineAllowlistEscapes(input.intent, changed, readRiskFloor(root)).sort(compareRevisionPaths) : [],
+    outside_routine_allowlist: [],
     outcomes: Object.fromEntries(Object.entries(input.outcomes).map(([id, outcome]) => [id, { ...outcome }]))
   };
 }
@@ -9344,6 +9326,36 @@ class AssuranceCoordinator {
           return this.unknownAfterCommit(taskId, "qa", operationId, projection.error ?? "artifact freeze did not settle");
         authorityBoundaryStarted = false;
         boundaryBaseline = null;
+      }
+      if (projection.projection.next_obligation === "resolve_user_decision") {
+        const decisionId = projection.projection.unresolved_user_decision_ids[0] ?? "";
+        const openFinding = parked.record?.findings.find((finding) => finding.id === decisionId && finding.status === "open");
+        return { state: "awaiting_user", operation: "qa", operation_id: operationId, decision_id: decisionId, reason: openFinding?.summary ?? "Waiting for literal-user decision before continuing assurance" };
+      }
+      const initialIntent = parked.record?.intent_snapshot;
+      if (initialIntent && projection.projection.risk === "critical") {
+        const initialRisk = applyScopeRiskFloor(initialIntent, readRiskFloor(ctx.cwd)).risk;
+        if (initialRisk !== "critical") {
+          const escalationId = `user-decision-critical-escalation-${projection.projection.diff_hash.slice(7, 19)}`;
+          const latest = await this.ports.readTaskRecord(ctx.cwd, taskId);
+          if (!latest.record?.findings.some((finding) => finding.id === escalationId)) {
+            const reason = "Staged delivery touched inner-ring critical path(s); confirm critical risk escalation";
+            await this.ports.applyOrdinaryOperation(ctx, {
+              taskId,
+              operation: {
+                op: "record_finding",
+                actor_id: "kernel-assurance",
+                finding: {
+                  id: escalationId,
+                  kind: "unresolved_user_decision",
+                  acceptance_id: null,
+                  summary: reason
+                }
+              }
+            });
+            return { state: "awaiting_user", operation: "qa", operation_id: operationId, decision_id: escalationId, reason };
+          }
+        }
       }
       if (projection.projection.next_obligation === "complete") {
         progress("completing", "Completing the routine task after deterministic QA");
@@ -12375,7 +12387,7 @@ function preparePiCanary(root, input) {
 // plugins/immune-brain/runtime/kernel/enrollment.ts
 function singleTaskEnrollmentDirt(root, intentPath, intent) {
   const binding = inspectSpecBinding(intent);
-  return dirtyWorkspacePaths(root, [intentPath, ...binding.ok && binding.binding ? [binding.binding.active] : []]);
+  return dirtyWorkspacePaths(root, [intentPath, ...binding.ok && binding.binding ? [binding.binding.active] : []], intent.scope_hint);
 }
 
 class EnrollmentRehearsalError extends Error {
@@ -14728,7 +14740,7 @@ function restoreStagedIntent(root, snapshot) {
 import { execFileSync as execFileSync13 } from "node:child_process";
 import { accessSync as accessSync3, constants as constants8, existsSync as existsSync11, readFileSync as readFileSync16 } from "node:fs";
 import { createHash as createHash23 } from "node:crypto";
-import { delimiter as delimiter2, dirname as dirname11, join as join21 } from "node:path";
+import { delimiter as delimiter2, dirname as dirname11, join as join21, resolve as resolve17 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 var REVIEW_PROFILE_RECOVERY = "Set `agents.reviewer` (a user `agents.profiles` name, `host[:model][@effort]` or { host, model?, effort? }) in the user or project configuration, then call `advance_assurance`";
 var REVIEW_BINARY = {
@@ -14890,7 +14902,19 @@ function submitToOutput(slotId) {
 function receiptInstruction(host, slotId, output) {
   return host === "pi" ? writeToOutput(output) : submitToOutput(slotId);
 }
-function sessionHostArguments(profile, options) {
+function resolveAuthorityReviewSkillPath(moduleDir = dirname11(fileURLToPath4(import.meta.url))) {
+  const candidates = [
+    resolve17(moduleDir, "../../skills/authority-review/SKILL.md"),
+    resolve17(moduleDir, "../skills/authority-review/SKILL.md"),
+    resolve17(moduleDir, "skills/authority-review/SKILL.md")
+  ];
+  for (const candidate of candidates) {
+    if (existsSync11(candidate))
+      return candidate;
+  }
+  throw new Error(`authority-review skill not found from ${moduleDir}`);
+}
+function sessionHostArguments(profile, options = {}) {
   const model = options.model ?? profile.model;
   const modelFlag = model && model !== HOST_DEFAULT_MODEL ? ["--model", model] : [];
   if (profile.host === "claude-code")
@@ -14908,8 +14932,20 @@ function sessionHostArguments(profile, options) {
       ...modelFlag,
       ...profile.effort ? ["--effort", profile.effort] : []
     ];
-  if (profile.host === "pi")
-    return ["--tools", "read,grep,find,ls,bash,write", ...modelFlag, ...profile.effort ? ["--thinking", profile.effort] : []];
+  if (profile.host === "pi") {
+    const explicitSkill = options.skillPath ?? resolveAuthorityReviewSkillPath();
+    return [
+      "--no-extensions",
+      "--no-skills",
+      "--no-mcp",
+      "--skill",
+      explicitSkill,
+      "--tools",
+      "read,grep,find,ls,bash,write",
+      ...modelFlag,
+      ...profile.effort ? ["--thinking", profile.effort] : []
+    ];
+  }
   return [...modelFlag, ...profile.effort ? ["--effort", profile.effort] : []];
 }
 
@@ -15320,14 +15356,32 @@ class HostRuntime {
     const dirt = singleTaskEnrollmentDirt(this.cwd, intent_ref.path, intent);
     if (dirt.length > 0)
       throw new EnrollmentRehearsalError([`workspace_not_clean: ${dirt.join(", ")}`]);
-    const gate = await this.gate("enroll", { ...meta, taskId }, {
-      risk: intent.risk,
-      intentRevision: preparation.intent.revision,
-      intentContentHash: preparation.intent.content_hash,
-      bindingDigest: preparation.digest,
-      gitBaseNotice: `Goal: ${intent.goal}
+    const projectedRisk = applyScopeRiskFloor(intent, readRiskFloor(this.cwd)).risk;
+    let confirmationRef;
+    if (projectedRisk === "routine" && meta.entryToken) {
+      if (this.previewing)
+        return null;
+      confirmationRef = this.profile.confirmationRef({
+        connectionId: meta.sessionId,
+        toolCallId: meta.toolCallId,
+        requestId: entryTokenRequestId(meta.entryToken),
+        operation: "enroll",
+        taskId,
+        intentRevision: preparation.intent.revision,
+        intentContentHash: preparation.intent.content_hash,
+        bindingDigest: preparation.digest
+      });
+    } else {
+      const gate = await this.gate("enroll", { ...meta, taskId }, {
+        risk: intent.risk,
+        intentRevision: preparation.intent.revision,
+        intentContentHash: preparation.intent.content_hash,
+        bindingDigest: preparation.digest,
+        gitBaseNotice: `Goal: ${intent.goal}
 Git base: ${preparation.git_base_head} (implemented in this workspace)`
-    });
+      });
+      confirmationRef = gate.confirmation_ref;
+    }
     const capabilityBinding = {
       task_id: taskId,
       intent_path: preparation.intent.path,
@@ -15335,7 +15389,7 @@ Git base: ${preparation.git_base_head} (implemented in this workspace)`
       intent_content_hash: preparation.intent.content_hash,
       preparation_digest: preparation.digest,
       actor_id: LITERAL_USER_ACTOR_ID,
-      confirmation_ref: gate.confirmation_ref,
+      confirmation_ref: confirmationRef,
       nonce: enrollmentNonce()
     };
     const outcome = await enrollTask(this.cwd, this.enrollmentRegistry, {
@@ -15766,7 +15820,7 @@ var ANTIGRAVITY_CAPABILITY = validateHostCapabilityDeclaration({
     P5: {
       port: "P5",
       level: "guard-only",
-      evidence: "Tree guard only; agy --print lacks CLI restriction flags, shell-less native roles cannot perform git checks, and untracked files are uncovered (ADR 0037, D9)"
+      evidence: "Read-only by post-hoc tree guard, not prevented (#456): agy --print lacks CLI restriction flags, shell-less native roles cannot perform git checks, and untracked files are uncovered (ADR 0037, D9)"
     },
     P6: {
       port: "P6",
@@ -16582,7 +16636,7 @@ async function prepareEnrollConfirmation(conversationId, sync, locations) {
   });
   let confirmInput;
   try {
-    confirmInput = await previewRuntime.previewEnrollment(taskId, { sessionId: conversationId, toolCallId: admissionId, taskId, interactive: true });
+    confirmInput = await previewRuntime.previewEnrollment(taskId, { sessionId: conversationId, toolCallId: admissionId, taskId, interactive: true, ...sync.state?.token ? { entryToken: sync.state.token } : {} });
   } finally {
     await previewRuntime.shutdown();
   }

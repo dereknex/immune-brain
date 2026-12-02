@@ -415,11 +415,10 @@ describe("settle commit under the Git integration preference (ADR 0024, SCN-4)",
 		const auditStatus = git(root, "status", "--short", "--", `.imm/audit/${taskId}`).split("\n").filter(Boolean);
 		expect(auditStatus).toEqual(auditPaths.map((path) => `A  ${path}`));
 		expect([observed(root, "other/staged.ts"), observed(root, "other/loose.ts")]).toEqual(outside);
-		// Committing the staged task delivery + audit pair leaves subsequent single-task enrollment clean.
+		// Committing the staged task delivery + audit pair leaves subsequent single-task enrollment refusing only remaining staged dirt (ADR 0044 allows out-of-scope unstaged dirt).
 		git(root, "commit", "-qm", "user commit", "--", "src/a.ts", ...auditPaths);
-		expect(singleTaskEnrollmentDirt(root, intentPath, intent)).toEqual(["other/loose.ts", "other/staged.ts"]);
+		expect(singleTaskEnrollmentDirt(root, intentPath, intent)).toEqual(["other/staged.ts"]);
 		git(root, "reset", "--quiet", "HEAD", "--", "other/staged.ts");
-		git(root, "checkout", "--", "other/staged.ts", "other/loose.ts");
 		expect(singleTaskEnrollmentDirt(root, intentPath, intent)).toEqual([]);
 	});
 

@@ -177,10 +177,10 @@ hold:
    explicitly names it, or a directory removed whole that contains it, for
    removal. A floor path is one under any `paths` or `changed_only` prefix of
    `.imm/risk-floor.json`, read with `git --no-pager show` at both
-   `<base_head>` and `<review_commit>`; that file and
-   `.imm/routine-classes.json` are floor paths too. When a present declaration
-   cannot be read or parsed, every path is a floor path. An unnamed floor path
-   stays ineligible: read it with `git --no-pager show <base_head>:<path>`.
+   `<base_head>` and `<review_commit>`; that file is a floor path too. When a
+   present declaration cannot be read or parsed, every path is a floor path.
+   An unnamed floor path stays ineligible: read it with
+   `git --no-pager show <base_head>:<path>`.
 5. `git --no-pager grep -n -F -e <identifier> <review_commit>`, covering the
    file name, the module specifier and every name the file exported or
    registered, together with passing settled QA outcomes, shows no dangling

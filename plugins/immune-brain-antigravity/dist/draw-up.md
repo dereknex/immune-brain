@@ -110,16 +110,15 @@ blocking layout conditions.
   planning authority with `routing_policy_invalid`;
 - no Planner path grants execution authority or falls back to v3 after retirement.
 
-**Routine allowlist**
+**Three-ring risk floor**
 
-When the project declares `.imm/routine-classes.json`, declare
-`risk: "routine"` only for an outcome whose expected changed paths all lie
-under a listed class; otherwise declare at least `material`. This choice is
-advice, never classification: the Kernel checks the actual diff at settlement
-and raises a `routine` task with any changed path outside the list to
-`material`, which requires Review and opens no gate. Never edit the allowlist
-to fit a task; its own path is always `critical`. Without the file, declare
-risk as before.
+When the project declares `.imm/risk-floor.json`, declare `risk` matching
+its rings: outer-ring changes may declare `routine`, middle-ring changes
+require at least `material`, and inner-ring changes require `critical`. This
+choice is advice, never classification: the Kernel checks the actual diff at
+assurance and raises a `routine` task that touches middle or inner rings to
+`material` or `critical`. Never edit `.imm/risk-floor.json` to fit a task; its
+own path is always `critical`. Without the file, declare risk as before.
 
 Current owner, phase, completion, and authority facts are authoritative only
 when read from the Assurance projection and TaskRecord. `CONTEXT.md` is

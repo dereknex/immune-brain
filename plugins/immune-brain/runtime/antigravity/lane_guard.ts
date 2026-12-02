@@ -703,7 +703,7 @@ async function prepareEnrollConfirmation(
 	let confirmInput: NativeConfirmationInput | null;
 	try {
 		confirmInput = await previewRuntime.previewEnrollment(taskId,
-			{ sessionId: conversationId, toolCallId: admissionId, taskId, interactive: true });
+			{ sessionId: conversationId, toolCallId: admissionId, taskId, interactive: true, ...(sync.state?.token ? { entryToken: sync.state.token } : {}) });
 	} finally {
 		await previewRuntime.shutdown();
 	}

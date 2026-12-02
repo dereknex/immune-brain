@@ -9,8 +9,6 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import type { ReviewPacketWriter } from "./host_port";
-import { routineAllowlistEscapes } from "../kernel/completion";
-import { readRiskFloor } from "../kernel/risk_floor";
 import type { TaskIntentV1 } from "../kernel/types";
 import { packetDigest } from "./review_packet";
 import { tmpdir } from "node:os";
@@ -268,9 +266,7 @@ export function captureReviewFacts(
 		revision,
 		changed_paths: changed,
 		beyond_estimate: changed.filter(path => !snapshot.scope.some(entry => pathMatchesScope(path, entry))),
-		outside_routine_allowlist: input.intent
-			? routineAllowlistEscapes(input.intent, changed, readRiskFloor(root)).sort(compareRevisionPaths)
-			: [],
+		outside_routine_allowlist: [],
 		outcomes: Object.fromEntries(Object.entries(input.outcomes).map(([id, outcome]) => [id, { ...outcome }])),
 	};
 }

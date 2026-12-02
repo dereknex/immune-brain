@@ -53,18 +53,75 @@ export function verificationPath(): string {
 }
 
 // A hosting process that carries one of these would point a command's Git calls
-// at its own repository instead of the delivery materialization. Every other
-// variable, including Git identity and transport settings, is user environment.
+// at its own repository instead of the delivery materialization.
 const GIT_REPOSITORY_BINDINGS: ReadonlySet<string> = new Set([
 	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
 	"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX",
 ]);
 
+/** Explicit environment allowlist forwarded to frozen verification subprocesses (#573).
+ * Ambient credentials such as GH_TOKEN, GITHUB_TOKEN, NPM_TOKEN, OPENAI_API_KEY,
+ * and ANTHROPIC_API_KEY stay outside the allowlist so verification commands never inherit them. */
+export const VERIFICATION_ALLOWED_ENV = [
+	"HOME",
+	"TMPDIR",
+	"TMP",
+	"TEMP",
+	"USER",
+	"LOGNAME",
+	"LANG",
+	"LC_ALL",
+	"LC_CTYPE",
+	"TZ",
+	"TERM",
+	"CI",
+	"NO_COLOR",
+	"FORCE_COLOR",
+	"BUN_INSTALL",
+	"GOPATH",
+	"CARGO_HOME",
+	"RUSTUP_HOME",
+	"GIT_AUTHOR_NAME",
+	"GIT_AUTHOR_EMAIL",
+	"GIT_COMMITTER_NAME",
+	"GIT_COMMITTER_EMAIL",
+	"GIT_CONFIG_NOSYSTEM",
+	"SYSTEMROOT",
+] as const;
+
 function verificationEnvironment(path: string, processToken: string): Record<string, string> {
 	const env: Record<string, string> = {};
-	for (const [name, value] of Object.entries(process.env))
-		if (value !== undefined && !GIT_REPOSITORY_BINDINGS.has(name)) env[name] = value;
+	for (const name of VERIFICATION_ALLOWED_ENV) {
+		const value = process.env[name];
+		if (value !== undefined) env[name] = value;
+	}
 	return { ...env, PATH: path, IMM_VERIFICATION_PROCESS_TOKEN: processToken };
+}
+
+/** Terminates a spawned process and its entire process group (-pgid) using bounded SIGTERM -> SIGKILL (#593). */
+export async function reapProcessGroup(pid: number, graceMs = 500): Promise<void> {
+	if (!Number.isSafeInteger(pid) || pid <= 1) return;
+	const send = (target: number, signal: NodeJS.Signals): void => {
+		try { process.kill(target, signal); } catch { /* Already exited or ESRCH. */ }
+	};
+	const aliveTarget = (target: number): boolean => {
+		try { process.kill(target, 0); return true; }
+		catch (error) { return (error as NodeJS.ErrnoException | undefined)?.code !== "ESRCH"; }
+	};
+	const anyAlive = (): boolean => aliveTarget(-pid) || aliveTarget(pid);
+	send(-pid, "SIGTERM");
+	send(pid, "SIGTERM");
+	const softDeadline = Date.now() + Math.max(0, graceMs);
+	while (anyAlive() && Date.now() < softDeadline) {
+		await new Promise((wake) => setTimeout(wake, CLEANUP_CONFIRM_POLL_MS));
+	}
+	if (!anyAlive()) return;
+	send(-pid, "SIGKILL");
+	send(pid, "SIGKILL");
+	const hardDeadline = Date.now() + CLEANUP_CONFIRM_TIMEOUT_MS;
+	while (anyAlive() && Date.now() < hardDeadline) {
+		await new Promise((wake) => setTimeout(wake, CLEANUP_CONFIRM_POLL_MS));
+	}
 }
 
 function toolPath(name: string, path: string): string {

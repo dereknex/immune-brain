@@ -1,10 +1,12 @@
 ---
-status: accepted
+status: superseded by ADR-0044
 ---
 
 # A Project-Declared Allowlist Verifies The Routine Risk Declaration
 
-Accepted on 2026-11-10 by the repository owner, for Issue #420 (revised
+**Status:** superseded by [ADR 0044](0044-v12-foreground-simplification.md),
+which retired `.imm/routine-classes.json` in favor of three-ring `.imm/risk-floor.json`.
+The text below is the historical record. Accepted on 2026-11-10 by the repository owner, for Issue #420 (revised
 proposal). It extends [ADR 0023](0023-project-declared-risk-floor.md) and
 applies decision 3 of [ADR 0028](0028-scope-as-estimate.md).
 

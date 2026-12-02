@@ -176,14 +176,19 @@ export class FakeHerdr {
 		return readFileSync(this.eventLog, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
 	}
 
-	/** Kills every Host child (whole process group) and removes the state. */
+	/** Kills every Host child (whole process group via SIGTERM -> SIGKILL, #593) and removes the state. */
 	teardown(): void {
 		try {
 			const state = JSON.parse(readFileSync(this.stateFile, "utf8"));
+			const pids: number[] = [];
 			for (const pane of Object.values<any>(state.panes ?? {})) {
 				if (pane.supervisor_pid) {
-					try { process.kill(-pane.supervisor_pid, "SIGKILL"); } catch { /* already gone */ }
+					pids.push(pane.supervisor_pid);
+					try { process.kill(-pane.supervisor_pid, "SIGTERM"); } catch { /* already gone */ }
 				}
+			}
+			for (const pid of pids) {
+				try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ }
 			}
 		} catch { /* state already removed */ }
 		rmSync(this.dir, { recursive: true, force: true });

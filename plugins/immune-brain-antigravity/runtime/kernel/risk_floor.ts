@@ -1,10 +1,9 @@
-// Project-declared risk floor (ADR 0023) and routine allowlist (ADR 0038).
+// Project-declared risk floor (ADR 0023, three-ring ADR 0044).
 // The paths that force a higher task risk are data the project owns, read from
 // tracked files. This module owns the floor declaration format, the composed
 // fail-closed reader and the path policies. It must not import
 // intent/storage/reducer.
 
-import { pathsOutsideRoutineClasses, readRoutineAllowlist, ROUTINE_CLASSES_DECLARATION_PATH, type RoutineClass } from "./routine_classes";
 import { readTrackedDeclaration } from "./tracked_declaration";
 import type { TaskIntentV1, TaskRisk } from "./types";
 
@@ -29,18 +28,16 @@ export interface RiskFloorTier {
 
 /**
  * `invalid` carries the reason a declaration could not be trusted; a floor
- * with a reason raises every task to `critical`. `routine` is the project's
- * routine allowlist (ADR 0038); absent or null means none is declared.
+ * with a reason raises every task to `critical`.
  */
 export interface RiskFloor {
 	material: RiskFloorTier;
 	critical: RiskFloorTier;
 	invalid: string | null;
-	routine?: readonly RoutineClass[] | null;
 }
 
 /** Declaration files whose own path is always `critical`. */
-const SELF_CRITICAL_DECLARATIONS = [RISK_FLOOR_DECLARATION_PATH, ROUTINE_CLASSES_DECLARATION_PATH] as const;
+const SELF_CRITICAL_DECLARATIONS = [RISK_FLOOR_DECLARATION_PATH] as const;
 
 const EMPTY_TIER: RiskFloorTier = { paths: [], changed_only: [] };
 
@@ -96,27 +93,20 @@ export function parseRiskFloor(raw: unknown): RiskFloor {
 }
 
 /**
- * Read the project's declarations: the floor itself and the routine allowlist
- * (ADR 0038). Never throws: a missing file is no floor, and a file that is not
- * a tracked, committed, regular, valid document is an invalid floor. An
- * uncommitted declaration is not trusted, so an edit made beside a task cannot
- * lower that task's floor. An untrusted allowlist invalidates the whole floor.
+ * Read the project's risk floor declaration. Never throws: a missing file is
+ * no floor, and a file that is not a tracked, committed, regular, valid
+ * document is an invalid floor. An uncommitted declaration is not trusted, so
+ * an edit made beside a task cannot lower that task's floor.
  */
 export function readRiskFloor(root: string): RiskFloor {
 	const read = readTrackedDeclaration(root, RISK_FLOOR_DECLARATION_PATH, RISK_FLOOR_MAX_BYTES);
-	let floor: RiskFloor;
-	if (read.kind === "absent") floor = NO_RISK_FLOOR;
-	else if (read.kind === "invalid") return invalidFloor(read.reason);
-	else {
-		try {
-			floor = parseRiskFloor(read.value);
-		} catch (error) {
-			return invalidFloor(error instanceof Error ? error.message : String(error));
-		}
+	if (read.kind === "absent") return NO_RISK_FLOOR;
+	if (read.kind === "invalid") return invalidFloor(read.reason);
+	try {
+		return parseRiskFloor(read.value);
+	} catch (error) {
+		return invalidFloor(error instanceof Error ? error.message : String(error));
 	}
-	const routine = readRoutineAllowlist(root);
-	if (routine.invalid !== null) return invalidFloor(`${ROUTINE_CLASSES_DECLARATION_PATH}: ${routine.invalid}`);
-	return routine.classes === null ? floor : { ...floor, routine: routine.classes };
 }
 
 function segmentMatches(e: string, s: string): boolean {
@@ -214,9 +204,8 @@ export function scopeRiskFloor(scopeHint: readonly string[], floor: RiskFloor): 
 }
 
 /**
- * The tier a set of concrete changed paths is raised to, or null. A changed
- * path outside a declared routine allowlist raises to `material` (ADR 0038);
- * raising never lowers, so this only bites a task still declared `routine`.
+ * The tier a set of concrete changed paths is raised to, or null. Raising
+ * never lowers.
  */
 export function changedPathRiskFloor(changedPaths: readonly string[], floor: RiskFloor): TaskRisk | null {
 	if (floor.invalid !== null) return "critical";
@@ -225,13 +214,7 @@ export function changedPathRiskFloor(changedPaths: readonly string[], floor: Ris
 		return "critical";
 	if (changedPaths.some((path) => pathBeneath(path, [...floor.material.paths, ...floor.material.changed_only])))
 		return "material";
-	if (outsideRoutineAllowlist(changedPaths, floor).length > 0) return "material";
 	return null;
-}
-
-/** The changed paths no declared routine class covers; empty when none is declared. */
-export function outsideRoutineAllowlist(changedPaths: readonly string[], floor: RiskFloor): string[] {
-	return pathsOutsideRoutineClasses(changedPaths, floor.routine ?? null);
 }
 
 export function raiseRisk(declared: TaskRisk, floor: TaskRisk | null): TaskRisk {
