@@ -48,9 +48,6 @@ describe("managed task routing policy projection", () => {
 			const projection = inspectRoutingPolicy(root);
 			expect(projection.policy_status).toBe("legacy_v3");
 			expect(projection.route).toBeNull();
-			expect(projection.v3_new_plan_sync).toBe("allowed");
-			expect(projection.legacy_v3_mode).toBeNull();
-			expect(projection.terminal_import).toBeNull();
 			expect(projection.worktree_sha256).toBeNull();
 			expect(projection.index_sha256).toBeNull();
 			expect(projection.ownership).toBe("absent");
@@ -66,9 +63,6 @@ describe("managed task routing policy projection", () => {
 			const projection = inspectRoutingPolicy(root);
 			expect(projection.policy_status).toBe("active");
 			expect(projection.route).toBe("kernel_task_intent");
-			expect(projection.v3_new_plan_sync).toBe("retired");
-			expect(projection.legacy_v3_mode).toBe("drain_read_only");
-			expect(projection.terminal_import).toBe("disabled");
 			expect(projection.worktree_sha256).toBe(
 				MANAGED_TASK_ROUTING_POLICY_V1_SHA256,
 			);

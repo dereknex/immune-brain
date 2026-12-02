@@ -4,7 +4,7 @@
 
 Immune-Brain 是一套 **Skill-explicit Managed Path** 的 Pi 与 Claude Code 工作流。
 
-普通 host input 保持 host-native，不执行自然语言 Managed 路由。只有显式进入 `clarify`、`draw-up` 或 `drive` 才启动新的 Managed workflow；已有 Assurance owner 始终通过 `drive` 恢复。
+普通 host input 保持 host-native，不执行自然语言 Managed 路由。只有显式进入 `draw-up` 或 `drive` 才启动新的 Managed workflow；已有 Assurance owner 始终通过 `drive` 恢复。
 
 核心目标有两个：
 
@@ -13,9 +13,9 @@ Immune-Brain 是一套 **Skill-explicit Managed Path** 的 Pi 与 Claude Code �
 
 ## Public Skill surface
 
-用户可发现的 Skill 有九个：`clarify`、`draw-up`、`drive`、`fix-pr`、`prune-docs`、`slim`、`prune-tests`、`revisit` 和 `design-review`。
+用户可发现的包内 Skill 有三个：`draw-up`、`drive` 和 `fix-pr`（其余六个可选维护/诊断条目已移至 `examples/standalone-skills/`，不随运行包发布）。
 执行、QA、Review、repair 和 learning 都由 `drive` 与 runtime
-内部 roles/tools 完成；它们没有独立的 public Skill 或兼容 alias。`fix-pr`、`prune-docs`、`slim`、`prune-tests`、`revisit` 和 `design-review` 是 host-native 独立入口，不进入 Managed Path。`design-review` 对代码、diff、截图、在线页面和 `DESIGN.md` 做只读 UI/UX 与设计契约审查，只在对话中输出报告。
+内部 roles/tools 完成；它们没有独立的 public Skill 或兼容 alias。`fix-pr` 是 host-native 独立修复入口，不进入 Managed Path。
 `executor`、`code-review`、`fix-pr` 和 `test-fixer` 使用 Code Quality Guard 的正确性约束；
 QA 仍只消费验收 evidence，不执行 Clean Code 风格门禁。
 
@@ -27,11 +27,11 @@ Host 不再按自然语言请求自动选择 Managed phase。用户显式调用 
 
 1. 已有 Assurance projection、TaskIntent、TaskRecord 或 reviewer follow-up：保持现有 owner，用户显式进入 `drive` 后继续。
 2. 普通 host input：保持 host-native，不扫描 `.imm`，不创建 task authority。
-3. 显式 `clarify`：澄清实质歧义；显式 `draw-up`：创建候选 Spec/TaskIntent。
+3. 显式 `draw-up`：内联澄清实质歧义并创建候选 Spec/TaskIntent。
 4. 显式 `drive`：消费已验证 Plan 或恢复 active task；literal-user Enrollment 由当前 Host 的原生 gate 承担。
 5. Fast-Track 只压缩 Managed Path，不绕过 TaskIntent scope、Enrollment、QA、Review、authorization 或 completion。
 
-显式 Skill 直接使用项目现有结构，只创建当前 Spec、TaskIntent 或执行结果需要的目录和文件；不会安装、覆盖或校验项目级 `AGENTS.md`、`IMMUNE.md`、`CONTEXT.md` 契约。
+显式 Skill 直接使用项目现有结构，并只创建当前 Spec、TaskIntent 或执行结果需要的目录和文件；不会安装、覆盖或校验项目级 `AGENTS.md` 或 `CONTEXT.md` 契约。
 
 ### Host-native Path：非变更请求
 
@@ -52,14 +52,13 @@ Host 不再按自然语言请求自动选择 Managed phase。用户显式调用 
 
 ### 1. 显式进入 Skill
 
-用户显式调用 `clarify`、`draw-up` 或 `drive`。普通 host input
+用户显式调用 `draw-up` 或 `drive`。普通 host input
 不会扫描 `.imm`、不会安装项目契约，也不会因为包含 mutation 词而自动改写为 Skill 调用。
 
 ### 2. 继续当前 owner
 
 - 只读、解释、review-only、Plan-only、明确 no-modification：host-native，不 Enrollment；
-- 有实质歧义的 mutation：`clarify`；
-- 清晰的新 mutation：`draw-up`；
+- 有实质歧义或清晰的新 mutation：`draw-up`；
 - 已有 Assurance owner：`drive`。
 
 ### 3. 执行非变更请求
@@ -103,9 +102,9 @@ v3 mutating commands 已退出生产路径。历史 v3 State Ledger 只能通过
 
 | 入口 | 用途 |
 | --- | --- |
-| `clarify` | 澄清关键需求、约束和风险；不写计划或代码 |
-| `draw-up` | 为清晰的仓库变更创建或修订候选 Spec/TaskIntent；不自动 Enrollment |
+| `draw-up` | 内联澄清歧义并为仓库变更创建或修订候选 Spec/TaskIntent；不自动 Enrollment |
 | `drive` | 消费已验证计划并协调执行、QA、Review、repair 与 settlement；不绕过 Planner 或 authority gate |
+| `fix-pr` | 直接修复 GitHub PR 阻塞项（host-native，不修改 Managed authority） |
 
 ### Internal runtime operations
 

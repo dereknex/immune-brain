@@ -57,11 +57,11 @@ describe("Roadmap Plan boundary authoring contract", () => {
 		]);
 	});
 
-	it("retires unfollowable Roadmap-backed prose Plan instructions: v3 mutation retired, imm-plan is read-only, roadmap-slice is historical", () => {
+	it("retires unfollowable Roadmap-backed prose Plan instructions: v3 mutation and imm-plan retired, roadmap-slice historical", () => {
 		// Retirement markers must be present
 		expectAll(PLANNER, [
-			"v3 prose Plan mutation is retired",
-			"read-only validator",
+			"v3 prose Plan and `imm-plan` mutation/validation are retired",
+			"Historical prose Plans are read-only artifacts",
 			"create no new Roadmap, Phase, successor Plan, or State Ledger",
 		]);
 

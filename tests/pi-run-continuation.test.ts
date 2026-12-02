@@ -121,7 +121,7 @@ describe("Pi run continuation boundary", () => {
 		} finally { h.dispose(); }
 	});
 
-	test.each(["取消任务", "/draw-up", "/clarify"])("%s releases continuation without mutating authority", async (prompt) => {
+	test.each(["取消任务", "/draw-up"])("%s releases continuation without mutating authority", async (prompt) => {
 		const h = fixture(); try {
 			await h.enter(); await h.emit("input", { text: prompt, source: "interactive" });
 			expect(await h.settle()).toBeUndefined();

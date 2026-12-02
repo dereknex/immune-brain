@@ -53,7 +53,7 @@ import {
 	withKernelTransaction,
 } from "../plugins/immune-brain/runtime/kernel/sqlite_store";
 import { runKernelCommand } from "../plugins/immune-brain/runtime/commands/kernel";
-import { readCommittedAudit } from "../plugins/immune-brain/skills/revisit/scripts/audit_reader";
+import { readCommittedAudit } from "../plugins/immune-brain/runtime/audit_stats";
 
 const TASK = "canary-terminal-task";
 const INTENT = {

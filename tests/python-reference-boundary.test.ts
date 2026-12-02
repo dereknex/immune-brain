@@ -96,21 +96,22 @@ describe("python reference boundary", () => {
 		expect(solution).toContain("python3");
 	});
 
-	it("the production runtime still validates plans end-to-end via bun", () => {
-		const result = spawnSync(
+	it("the production runtime validates routing status end-to-end via bun (imm-plan retired)", () => {
+		const retired = spawnSync(
 			"bun",
 			[TS_RUNTIME, "cli", "imm-plan", RETIREMENT_PLAN, "--json"],
 			{ encoding: "utf-8", cwd: REPO_ROOT },
 		);
+		expect(retired.status).not.toBe(0);
+		const result = spawnSync(
+			"bun",
+			[TS_RUNTIME, "cli", "imm-kernel", "routing-status", "--json"],
+			{ encoding: "utf-8", cwd: REPO_ROOT },
+		);
 		expect(result.status).toBe(0);
 		const json = JSON.parse(result.stdout);
-		expect(json.summary).toContain("Python reference runtime");
-		expect(json.steps.map((s: any) => s.step_id)).toEqual([
-			"U1",
-			"U2",
-			"U3",
-			"U4",
-		]);
+		expect(json).toHaveProperty("policy_status");
+		expect(json).toHaveProperty("ownership");
 	});
 
 	it("canonical Bun checks cover removed v3 command names", () => {
@@ -156,7 +157,7 @@ describe("python reference boundary", () => {
 		expect(result.status).toBe(0);
 		const manifest = JSON.parse(result.stdout);
 		const commands = manifest.commands.map((command: any) => command.name).sort();
-		expect(commands).toEqual(["imm-kernel", "imm-plan", "imm-session", "imm-tracker"]);
+		expect(commands).toEqual(["imm-kernel"]);
 		// The removed command names are no longer advertised in any form.
 		expect(manifest.retired).toBeUndefined();
 	});

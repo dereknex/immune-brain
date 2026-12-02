@@ -7,9 +7,8 @@ const read = (path: string) =>
 	readFileSync(join(ROOT, path), "utf8").replace(/\s+/g, " ");
 
 const brainstormContracts = [
-	"plugins/immune-brain/dist/clarify.md",
+	"examples/standalone-skills/clarify/SKILL.md",
 ];
-const brainstormLoader = "plugins/immune-brain/skills/clarify/SKILL.md";
 const plannerContracts = [
 	"plugins/immune-brain/dist/draw-up.md",
 ];
@@ -26,16 +25,12 @@ const expectAll = (paths: string[], phrases: string[]) => {
 };
 
 describe("Brainstorm-owned clarification contract", () => {
-	test("the loader resolves the canonical contract and section routes", () => {
-		const loader = read(brainstormLoader);
-		expect(loader).toContain("../../dist/clarify.md");
-		expect(loader).toContain("Default clarification");
-		expect(loader).toContain("roundtable");
-		expect(loader).toContain("adversarial");
-		expect(loader).not.toContain("Seed the fixed framing roots");
-		// the common entry must not require every reference or mode
-		expect(loader).not.toContain("brainstorm_ensemble");
-		expect(loader).toContain("load a section's instructions only when its branch applies");
+	test("standalone clarify keeps default clarification and explicit lenses self-contained", () => {
+		const standalone = read(brainstormContracts[0]);
+		expect(standalone).toContain("Default clarification");
+		expect(standalone).toContain("roundtable");
+		expect(standalone).toContain("adversarial");
+		expect(standalone).not.toContain("../../dist/clarify.md");
 	});
 
 	test("Brainstorm defaults to proportionate evidence-backed clarification", () => {
@@ -75,33 +70,27 @@ describe("Brainstorm-owned clarification contract", () => {
 	});
 
 	test("exhaustive interrogation carries the seventh inventive catalyst lens", () => {
-		const source = "plugins/immune-brain/dist/clarify.md";
-		const antigravity = "plugins/immune-brain-antigravity/dist/clarify.md";
-		for (const path of [source, antigravity]) {
-			const text = readFileSync(join(ROOT, path), "utf8");
-			expect(text, `${path} must not keep six lenses`).not.toContain("six lenses");
-			const optIn = read(path)
-				.split("## Explicit exhaustive interrogation ")[1]
-				.split(" ## ")[0];
-			for (const phrase of [
-				"seven lenses",
-				"inventive catalyst",
-				"secondary cost",
-				"No false compromise detected",
-				"authority invariants",
-				"6a8001e",
-				"Segmentation","Extraction","Preliminary Action","Beforehand Cushioning","Inversion","Dynamics","Blessing in Disguise","Intermediary","Self-Service","Cheap Dispensables",
-			]) {
-				expect(optIn, `${path} must contain ${phrase}`).toContain(phrase);
-			}
-			const defaultSection = read(path)
-				.split("## Default clarification ")[1]
-				.split(" ## ")[0];
-			expect(defaultSection).not.toContain("inventive catalyst");
+		const path = brainstormContracts[0];
+		const text = readFileSync(join(ROOT, path), "utf8");
+		expect(text, `${path} must not keep six lenses`).not.toContain("six lenses");
+		const optIn = read(path)
+			.split("## Explicit exhaustive interrogation ")[1]
+			.split(" ## ")[0];
+		for (const phrase of [
+			"seven lenses",
+			"inventive catalyst",
+			"secondary cost",
+			"No false compromise detected",
+			"authority invariants",
+			"6a8001e",
+			"Segmentation","Extraction","Preliminary Action","Beforehand Cushioning","Inversion","Dynamics","Blessing in Disguise","Intermediary","Self-Service","Cheap Dispensables",
+		]) {
+			expect(optIn, `${path} must contain ${phrase}`).toContain(phrase);
 		}
-		expect(readFileSync(join(ROOT, antigravity), "utf8")).toBe(
-			readFileSync(join(ROOT, source), "utf8"),
-		);
+		const defaultSection = read(path)
+			.split("## Default clarification ")[1]
+			.split(" ## ")[0];
+		expect(defaultSection).not.toContain("inventive catalyst");
 	});
 
 	test("exhaustive interrogation and analysis lenses require explicit selection", () => {
@@ -128,20 +117,19 @@ describe("Brainstorm-owned clarification contract", () => {
 		);
 	});
 
-	test("Planner supplements Brainstorm without repeating its interview", () => {
+	test("Planner owns inline clarification and consumes optional upstream Brainstorm manifests", () => {
 		expectAll(plannerContracts, [
 			"Clarification supplement",
 			"omission, repository conflict, or invalidated assumption",
 			"focused decision delta",
-			"reopens multiple product branches",
-			"Direct Planner entry",
-			"ordinary technical choices",
-			"return to `clarify`",
+			"Resolve both local deltas and multi-branch goal or Scope changes inline with the user before writing or freezing candidates",
+			"ordinary delegated technical choices",
 			"TaskIntent",
 		]);
 		for (const path of plannerContracts) {
 			const contract = read(path);
 			expect(contract).not.toContain("## Default exhaustive decision tree");
+			expect(contract).not.toContain("return to `clarify`");
 			expect(contract).not.toContain(
 				"Ask the complete currently unblocked frontier",
 			);
@@ -150,9 +138,9 @@ describe("Brainstorm-owned clarification contract", () => {
 
 	test("Planner preserves upstream decisions and focused verification authority", () => {
 		expectAll(plannerContracts, [
-			"must not repeat, reopen, or rewrite confirmed decisions",
+			"do not repeat, reopen, or rewrite confirmed decisions",
 			"Consult relevant ADRs and rejected Learnings only when an architectural decision, known historical constraint, or conflict with the existing design makes them relevant",
-			"absent relevant history is not a planning blocker",
+			"absent history is not a planning blocker",
 			"Prefer the highest existing observable behavioral test seam and the fewest sufficient seams",
 			"Cite relevant test prior art and explain how the selected seam catches the intended regression",
 			"must not weaken acceptance-specific focused verification descriptors or add a mandatory user confirmation",
@@ -164,7 +152,7 @@ describe("Brainstorm-owned clarification contract", () => {
 
 	test("an independent local draft can continue while a dependent product decision is unanswered", () => {
 		expectAll(plannerContracts, [
-			"Finalization and dependent commitments are blocked until required `BR-Q-*` items are answered",
+			"Finalization and dependent commitments are blocked until unresolved material user questions are answered inline",
 			"Independent investigation and explicitly unapproved alternative drafts may continue",
 			"silence is not consent",
 		]);
@@ -178,15 +166,14 @@ describe("Brainstorm-owned clarification contract", () => {
 		const agents = read("AGENTS.md");
 		expect(agents).toContain("规则优先级");
 		expect(agents).toContain("## Skill 使用");
+		expect(agents).toContain("## 工作流与治理边界");
+		expect(agents).toContain("## 代码质量与审查标准");
 		expect(agents).not.toContain("Initiative carrier default");
-		expect(agents).not.toContain("普通输入保持 host-native");
-		expect(agents).not.toContain("Managed owner");
-		expect(agents).not.toContain("TaskIntent");
-		expect(agents).not.toContain("Kernel QA/Review");
-		expect(agents).not.toContain(".imm");
 		expect(agents).not.toContain("<!-- IMMUNE-BRAIN:START -->");
 		expect(lstatSync(join(ROOT, "CLAUDE.md")).isSymbolicLink()).toBe(true);
 		expect(readlinkSync(join(ROOT, "CLAUDE.md"))).toBe("AGENTS.md");
+		expect(existsSync(join(ROOT, "IMMUNE.md"))).toBe(false);
+		expect(existsSync(join(ROOT, "CODING_STANDARDS.md"))).toBe(false);
 		const changeset = ".changeset/trim-agent-instruction-immune-rules.md";
 		if (existsSync(join(ROOT, changeset))) {
 			expect(read(changeset)).toContain(

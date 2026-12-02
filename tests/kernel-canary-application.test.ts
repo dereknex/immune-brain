@@ -387,4 +387,72 @@ describe("Spec binding at freeze", () => {
 		});
 		expect(overridden.record.attestations.some((a) => a.id === "ap-qa-diff")).toBe(true);
 	});
+
+	test("C1 characterization: capabilityActionFor preserves digest across all 10 privileged ops", () => {
+		const at = "2026-08-12T10:00:05.000Z";
+		const dummyIntent = parseTaskIntentV1({ ...INTENT, revision: 2 });
+		const inputs = [
+			{ op: "authorize_review_retry", actor_id: "user", intent_content_hash: INTENT_HASH, review_contract_hash: DIFF },
+			{ op: "record_approval", actor_id: "qa-1", approval: { id: "a1", kind: "qa" } },
+			{
+				op: "record_verification",
+				actor_id: "ver-1",
+				verification: {
+					snapshot_digest: DIFF,
+					intent_content_hash: INTENT_HASH,
+					diff_hash: DIFF,
+					verdict_sha256: DIFF,
+					dispatched_at: at,
+					submitted_at: at,
+					result_sha256: DIFF,
+					verifier_actor: "ver-1",
+					reviewer_model: "m",
+					verifier_model: "m",
+					model_relation: "independent",
+					checked: [],
+					verifier_refutations: [],
+				},
+			},
+			{
+				op: "record_review_verifier_dispute",
+				actor_id: "user",
+				dispute: {
+					decision_id: "d1",
+					finding: {
+						id: "f1",
+						acceptance_id: "A1",
+						summary: "s",
+						anchor: DIFF,
+						evidence: { trigger: "t", caller_chain: ["a.ts"], violated: { kind: "acceptance", ref: "A1" } },
+					},
+					counter_path: "a.ts",
+					verdict_sha256: DIFF,
+					intent_content_hash: INTENT_HASH,
+					diff_hash: DIFF,
+				},
+			},
+			{ op: "request_rework", actor_id: "rev-1", findings: [] },
+			{ op: "authorize_rework", actor_id: "user", rounds: 2 },
+			{ op: "accept_residual_risk", actor_id: "user", reason: "accepted" },
+			{ op: "stop", actor_id: "user", reason: "stopped" },
+			{
+				op: "approve_breaking_intent_revision",
+				actor_id: "user",
+				next_intent: dummyIntent,
+				next_intent_ref: { path: `docs/plans/${TASK}.intent.json`, content_hash: canonicalIntentHash(dummyIntent) },
+			},
+			{ op: "resolve_user_decision", actor_id: "user", finding_id: "f1", resolution: "proceed" },
+		] as const;
+
+		for (const item of inputs) {
+			const built = capabilityActionFor({ ...item, task_id: TASK, at });
+			const overlaid = {
+				...built,
+				expected_record_hash: DIFF,
+				expected_workspace_hash: DIFF,
+				diff_hash: DIFF,
+			};
+			expect(digestOfAction(overlaid)).toBe(digestOfAction(built));
+		}
+	});
 });

@@ -62,14 +62,6 @@ describe("QA prepare diagnostics", () => {
 		} });
 	});
 
-	test("the batch integration recheck reports the materialized copy as its conditions", async () => {
-		const error = await failure(runDeterministicQa(snapshot(), new Map([["A1", descriptor(true)]]), {
-			delivery: "materialized", _frozenTree: { tree: "tree" }, _materializeDeliveryWorkspace: fakeDelivery,
-			_resolveVerificationCommand: () => ({}) as never, _runFixedVerification: async () => outcomes.nonzero_exit("x"),
-		}));
-		expect(error?.prepare_observation?.conditions).toEqual({ delivery: "isolated_materialization", worktree_node_modules: "absent" });
-	});
-
 	test("a failing check returns neither the conditions nor any output text", async () => {
 		const secret = "check-stderr-canary-S1";
 		const verdict = await qa(snapshot(), true, stage => stage === "check" ? outcomes.nonzero_exit(secret) : PASS);

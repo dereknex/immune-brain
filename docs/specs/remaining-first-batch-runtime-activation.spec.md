@@ -2,7 +2,7 @@
 
 **任务 ID**: IMM-BATCH-002
 **负责人**: Planner
-**状态**: Superseded（当前事实：`security-reviewer` 与 `api-contract-reviewer` 独立 skill surface 已删除；条件风险审查通过 `imm-advisory-reviewer` 的 `security` / `api_contract` lenses 触发）
+**Status**: Retired — unattended batch/lane subsystem retired (ADR 0043 / v12); kept in place to preserve historical links.
 
 ## 1. 目标
 

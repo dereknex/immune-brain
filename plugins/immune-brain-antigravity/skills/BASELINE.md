@@ -68,12 +68,12 @@ framing does not load that execution guidance.
 ## Workflow Activation
 
 Ordinary host input stays host-native and does not run natural-language Managed
-routing. A new Managed workflow starts only from explicit `clarify`,
-`draw-up`, or `drive` Skill entry. For `draw-up` and `clarify`
-the user's request for that planning or clarification, by slash command or in
-natural language, is such an entry; a request that asks for neither stays
-host-native. `drive` starts only from a literal-user entry. A model-entered
-Planner or Brainstorm leaves the session's run entry unchanged.
+routing. A new Managed workflow starts only from explicit `draw-up` or
+`drive` Skill entry. For `draw-up`, the user's request for planning or
+clarification, by slash command or in natural language, is such an entry; a
+request that asks for neither stays host-native. `drive` starts only from a
+literal-user entry. A model-entered Planner leaves the session's run entry
+unchanged.
 
 1. **Continue an existing Managed owner explicitly**: an active Assurance
    projection, TaskIntent, TaskRecord, reviewer `follow_up`, or other nonterminal
@@ -99,8 +99,7 @@ read-only advisors, and unrelated dirty files do not change these boundaries.
 
 Read-only and explicit no-modification requests stay with the ordinary host
 agent. This path creates no Spec, Plan, TaskIntent, TaskRecord, State Ledger,
-acceptance evidence, QA job, mandatory Review job, HANDOFF update, or
-Compounder state. It may explain, inspect, or review without Enrollment.
+acceptance evidence, QA job, mandatory Review job, or Compounder state. It may explain, inspect, or review without Enrollment.
 
 ### Managed Execution And Completion
 
@@ -135,7 +134,7 @@ Parent, or Agent session never invokes `imm-kernel approve`, in any mode, and
 never sets `external_approval` to reach it; its gates use the current Host's
 native interaction. Read-only `imm-kernel inspect --json` stays available.
 
-Routine Managed enrollment is the first step of an explicit `drive` entry and uses one current-Host native confirmation bound to the TaskIntent content hash after Planner validation. Planner and Brainstorm stop with candidate artifacts and never invoke Enrollment, whether or not the request also asks for execution; explicit Plan-only requests stop the same way. `drive` opens the native gate directly without chat pre-confirmation. Enrollment validates intent, Git ownership, scope, workspace claim, and final authority preconditions without executing acceptance descriptors; deterministic QA executes them after implementation. Once the user has entered `drive`, the routine task proceeds from that single confirmation through enrollment, execution, and QA with no further confirmation. Do not request confirmation for local in-scope edits, local verification, ordinary Direct rework, scoped diff review, or completion reporting. Managed evidence, QA, Review, and completion authority remain governed by their Managed contracts; R2 does not weaken them. Managed native-authority failures fail closed with one stable reason and exactly one same-Host recovery action; never offer a Pi, Direct Path, cross-Host/worktree, or unmanaged fallback.
+Routine Managed enrollment is the first step of an explicit `drive` entry and uses one current-Host native confirmation bound to the TaskIntent content hash after Planner validation. Planner stops with candidate artifacts and never invokes Enrollment, whether or not the request also asks for execution; explicit Plan-only requests stop the same way. `drive` opens the native gate directly without chat pre-confirmation. Enrollment validates intent, Git ownership, scope, workspace claim, and final authority preconditions without executing acceptance descriptors; deterministic QA executes them after implementation. Once the user has entered `drive`, the routine task proceeds from that single confirmation through enrollment, execution, and QA with no further confirmation. Do not request confirmation for local in-scope edits, local verification, ordinary Direct rework, scoped diff review, or completion reporting. Managed evidence, QA, Review, and completion authority remain governed by their Managed contracts; R2 does not weaken them. Managed native-authority failures fail closed with one stable reason and exactly one same-Host recovery action; never offer a Pi, Direct Path, cross-Host/worktree, or unmanaged fallback.
 
 Run entry decision hosting (ADR 0025): a literal-user `drive` entry needs no chat confirmation, while Enrollment keeps one native gate. Within that entry, only a side-effect-free rejection is retried, at most twice, and preflight is rerun before each retry; `plan_changed`, `head_moved` and a claim conflict are never retried. When preflight names a deterministic fix, apply it, commit the fixed files alone in one commit even under `Git integration: manual`, list that commit in the manifest, then retry. Push, PR, credentials, breaking intent revision and rework exits still stop for the user.
 
@@ -155,16 +154,15 @@ Do not assume multiple foreground Agents run as a concurrent batch.
 Parallel dispatch is restricted by capability, not by a closed Skill list. Every
 child delegation packet must enforce read-only advisory behavior: no file edits,
 Plan writes, workflow-state mutation, or QA closure. Eligible examples include
-Brainstorm and Planner research children, Domain Mappers and architecture
-explorers, advisory reviewers, and provider-native read-only explorers such as
-Pi `Explore`. Executor, QA, Compounder, owning Planner, and test-fixer children
+Planner research children, Domain Mappers and architecture explorers, advisory
+reviewers, and provider-native read-only explorers such as Pi `Explore`. Executor, QA, Compounder, owning Planner, and test-fixer children
 always run sequentially.
 
 ## Output Language Policy
 
 - Honor the configured language for user-facing replies and short summaries.
-- Persisted Immune-Brain documents default to English, including `HANDOFF.md`,
-  `docs/brainstorms/`, `docs/specs/`, `docs/plans/`, and `docs/solutions/`.
+- Persisted Immune-Brain documents default to English, including `docs/specs/`,
+  `docs/plans/`, and `docs/solutions/`.
 - A reply-language instruction such as "use Chinese when replying" does not
   change document language. Change persisted document language only when the
   current user request, project instructions such as `AGENTS.md`, or host/user
@@ -222,12 +220,12 @@ An absence test is transitional scaffolding proving an in-progress deletion rath
 
 ## Hub skill anatomy
 
-The public Skills `clarify`, `draw-up`, and `drive` carry the
-repo's user-facing workflow authority. Execution, QA, review, repair,
-exploration, and learning are internal runtime roles dispatched by Loop through
-packaged role prompts; they are not additional public Skills. Keep explicit
-`Rationalizations`, `Red Flags`, and Verification guidance grounded in
-Immune-Brain commands and `.imm` state.
+The public Skills `draw-up` and `drive` carry the repo's user-facing Managed
+workflow authority, alongside the standalone `fix-pr` repair entry. Execution,
+QA, review, repair, exploration, and learning are internal runtime roles
+dispatched by Loop through packaged role prompts; they are not additional public
+Skills. Keep explicit `Rationalizations`, `Red Flags`, and Verification guidance
+grounded in Immune-Brain commands and `.imm` state.
 
 ## Shallow Discovery
 

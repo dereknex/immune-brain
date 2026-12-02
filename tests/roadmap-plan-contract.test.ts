@@ -143,6 +143,7 @@ describe("Roadmap fresh-process linear acceptance", () => {
 		const root = createE2ERoot();
 		try {
 			for (const [cmd, args] of [
+				["imm-plan", [PRED, "--sync"]],
 				["imm-work", ["activate", PRED, "1"]],
 				["imm-review", ["pass", "--evidence", "fixture"]],
 				["imm-finish", ["closed", "next"]],
@@ -153,13 +154,8 @@ describe("Roadmap fresh-process linear acceptance", () => {
 					`Unknown Immune-Brain v4 command: ${cmd}`,
 				);
 			}
-			// imm-plan --sync is retired (v3 mutation); read-only validation
-			// without --sync stays allowed and reports legacy_validation.
-			const planResult = runPlugin(root, "imm-plan", [PRED, "--sync"]);
-			expect(planResult.status).toBe(1);
-			expect(planResult.stderr).toMatch(/v3_storage_retired|drain_required/);
-			const planReadOnly = runPlugin(root, "imm-plan", [PRED, "--json"]);
-			expect([0, 1]).toContain(planReadOnly.status);
+			const routing = runPlugin(root, "imm-kernel", ["routing-status", "--json"]);
+			expect([0, 1]).toContain(routing.status);
 		} finally {
 			cleanupE2ERoot(root);
 		}

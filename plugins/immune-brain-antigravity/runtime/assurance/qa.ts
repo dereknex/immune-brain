@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { snapshotDigest, QaPreparationError, qaPrepareObservation, type AssuranceVerdict, type SnapshotDescriptor, type QaCheckDiagnostic, type QaPreparationReason, type QaVerificationProgressInput } from "./coordinator";
 export { QaPreparationError, type QaCheckDiagnostic, type QaPreparationReason, type QaVerificationProgressInput } from "./coordinator";
-import { assertDeliveryClean, materializeDeliveryWorkspace, writeDeliveryTree } from "./delivery_workspace";
+import { materializeDeliveryWorkspace, writeDeliveryTree } from "./delivery_workspace";
 import { runFixedVerification, resolveVerificationCommand, assertCommandIdentity, verificationPath, readQaBaseline, VerificationAbortedError, VerificationCleanupError, VerificationLaunchError, type FrozenCommand, type VerificationDescriptor, type VerificationCommand, type QaBaseline } from "./verification";
 import { qaFindingId, qaBaselineFindingId, PRE_EXISTING_BASELINE_PREFIX } from "./qa_findings";
 import { captureGitTaskRevisionSnapshot, inScopeTrackedDrift, usesBranchDelivery } from "../workspace_scope";
@@ -44,13 +44,7 @@ export async function runDeterministicQa(
 	options: {
 		signal?: AbortSignal;
 		onProgress?: (progress: QaVerificationProgressInput) => void;
-		/**
-		 * Task QA runs in the task's working directory. Only the Lane batch
-		 * integration recheck asks for a copy: its merge candidate is never
-		 * checked out, so there is no working directory to run in.
-		 */
-		delivery?: "materialized";
-		/** Directory the materialized delivery is created in; defaults to the OS temp dir. */
+		/** Directory the materialized base copy is created in; defaults to the OS temp dir. */
 		delivery_parent?: string;
 		// Coordination tests inject a fake executor without a real repository.
 		_runFixedVerification?: typeof runFixedVerification;
@@ -75,11 +69,9 @@ export async function runDeterministicQa(
 		group.push({ id: item.id, index, descriptor });
 		groups.set(key, group);
 	}
-	const materialized = options.delivery === "materialized";
 	// The project baseline comes from the Enrollment base_head tree, never the
-	// delivery. Only task QA in the working directory carries it: the Lane batch
-	// integration recheck reruns acceptance descriptors on a merge candidate.
-	const baselineHead = materialized ? undefined : options._baseHead
+	// delivery.
+	const baselineHead = options._baseHead
 		?? (options._frozenTree ? undefined : recordForSnapshot(snapshot).git_base_head);
 	const baseline: QaBaseline | null = baselineHead ? readQaBaseline(snapshot.root, baselineHead) : null;
 	const totalChecks = snapshot.acceptance.length + (baseline?.checks.length ?? 0);
@@ -93,7 +85,7 @@ export async function runDeterministicQa(
 		groups.set(key, group);
 	}
 	const tree = options._frozenTree?.tree ?? deliveryTreeForSnapshot(snapshot);
-	const drift = materialized ? null : options._frozenTree
+	const drift = options._frozenTree
 		? options._frozenTree.drift ?? (() => [])
 		: (() => {
 			const record = recordForSnapshot(snapshot);
@@ -153,27 +145,11 @@ export async function runDeterministicQa(
 				descriptor_digest: `sha256:${createHash("sha256").update(JSON.stringify(item.descriptor)).digest("hex")}`,
 				stage, outcome, elapsed_ms: elapsed, exit_code: result?.exit_code ?? null,
 				stdout_bytes: result ? Buffer.byteLength(result.stdout) : null, stderr_bytes: result ? Buffer.byteLength(result.stderr) : null }));
-		const delivery = (() => {
-			if (!materialized) return { root: snapshot.root, seal: undefined, cleanup: () => {} };
-			let copy: ReturnType<typeof materializeDeliveryWorkspace> | undefined;
-			try {
-				copy = (options._materializeDeliveryWorkspace ?? materializeDeliveryWorkspace)(snapshot.root, tree, options.delivery_parent);
-				return { root: copy.root, seal: copy.seal as string | undefined, cleanup: copy.cleanup };
-			} catch {
-				let reason: QaPreparationReason = "delivery_unavailable";
-				try { copy?.cleanup(); }
-				catch { reason = "delivery_cleanup_failed"; }
-				throw new QaPreparationError("prepare", ids, reason, diagnostics("prepare", reason));
-			}
-		})();
 		const clean = () => {
 			let paths: string[] | undefined;
 			try {
-				if (drift) { paths = drift(); if (!paths.length) return; }
-				else {
-					if (!options._materializeDeliveryWorkspace) assertDeliveryClean(delivery.root, tree, delivery.seal, environment.writable_paths);
-					return;
-				}
+				paths = drift();
+				if (!paths.length) return;
 			} catch { paths = undefined; }
 			throw new QaPreparationError("integrity", ids, "protected_input_or_output_drift", diagnostics("integrity", "protected_input_or_output_drift"),
 				paths ? qaPrepareObservation(0, "", "working_directory", paths) : undefined);
@@ -185,10 +161,10 @@ export async function runDeterministicQa(
 				new QaPreparationError(errorStage, affected.map(item => item.id), reason, diagnostics(errorStage, reason, affected, stage, Math.round(performance.now() - started)));
 			live(); clean();
 			let frozen: FrozenCommand;
-			try { frozen = (options._resolveVerificationCommand ?? resolveVerificationCommand)(delivery.root, command, path); }
+			try { frozen = (options._resolveVerificationCommand ?? resolveVerificationCommand)(snapshot.root, command, path); }
 			catch { throw fail("resolution", "executable_or_cwd_unavailable"); }
 			let result;
-			try { result = await (options._runFixedVerification ?? runFixedVerification)(delivery.root, command, frozen, { signal: options.signal, path }); }
+			try { result = await (options._runFixedVerification ?? runFixedVerification)(snapshot.root, command, frozen, { signal: options.signal, path }); }
 			catch (error) {
 				if (error instanceof VerificationAbortedError) throw error;
 				if (error instanceof VerificationLaunchError) throw fail("resolution", "process_launch_failed");
@@ -209,42 +185,36 @@ export async function runDeterministicQa(
 				throw fail("prepare", "execution_metadata_limit_exceeded");
 			return result;
 		};
-		try {
-			clean();
-			if (environment.prepare) {
-				const prepareStarted = performance.now();
-				const result = await execute(environment.prepare, "prepare");
-				if (result.exit_code !== 0 || result.timed_out || result.output_limited)
-					throw new QaPreparationError("prepare", ids, result.timed_out ? "timeout" : result.output_limited ? "output_limit" : "nonzero_exit",
-						diagnostics("prepare", result.timed_out ? "timeout" : result.output_limited ? "output_limit" : "nonzero_exit", group, "prepare", Math.round(performance.now() - prepareStarted), result),
-						qaPrepareObservation(environment.prepare.timeout_ms, result.stderr, materialized ? "isolated_materialization" : "working_directory"));
-			}
-			for (const item of group) {
-				const started = performance.now();
-				const progress = (phase: QaVerificationProgressInput["phase"], outcome: QaCheckDiagnostic["outcome"], result?: { exit_code: number; stdout: string; stderr: string }) => options.onProgress?.({
-					index: item.index + 1, total: totalChecks, acceptance_id: item.id, phase, elapsed_ms: Math.round(performance.now() - started),
-					diagnostic: diagnostics("check", outcome, [item], "check", Math.round(performance.now() - started), result)[0],
-				});
-				progress("running", "running");
-				const result = await execute(item.descriptor.command, "check", [item]);
-				const failed = result.exit_code !== 0 || result.timed_out || result.output_limited;
-				progress(failed ? "failed" : "passed", result.timed_out ? "timeout" : result.output_limited ? "output_limit" : failed ? "nonzero_exit" : "passed", result);
-				if (failed) {
-					const finding = { id: item.baseline ? qaBaselineFindingId(item.baseline, snapshotDigest(snapshot)) : qaFindingId(item.id, snapshotDigest(snapshot)),
-						kind: "blocking" as const, acceptance_id: item.baseline ? null : item.id,
-						summary: `${item.baseline ? `baseline check ${item.baseline} ` : ""}verification failed (exit ${result.exit_code}${result.timed_out ? ", timed out" : ""}${result.output_limited ? ", output limit" : ""}) stdout=${Buffer.byteLength(result.stdout)}B stderr=${Buffer.byteLength(result.stderr)}B`, findings_digest: "" };
-					findings.push(finding);
-					if (item.baseline) baselineFailures.push({ item, finding, observed: { exit_code: result.exit_code, timed_out: result.timed_out, output_limited: result.output_limited } });
-				}
-			}
-			// Recheck while a materialized copy still exists; its cleanup removes project entries.
-			try {
-				for (const frozen of groupCommands) if (frozen?.entry) assertCommandIdentity(frozen);
-			} catch { throw new QaPreparationError("integrity", ids, "command_identity_changed", diagnostics("integrity", "command_identity_changed")); }
-		} finally {
-			try { delivery.cleanup(); }
-			catch { throw new QaPreparationError("integrity", ids, "delivery_cleanup_failed", diagnostics("integrity", "delivery_cleanup_failed")); }
+		clean();
+		if (environment.prepare) {
+			const prepareStarted = performance.now();
+			const result = await execute(environment.prepare, "prepare");
+			if (result.exit_code !== 0 || result.timed_out || result.output_limited)
+				throw new QaPreparationError("prepare", ids, result.timed_out ? "timeout" : result.output_limited ? "output_limit" : "nonzero_exit",
+					diagnostics("prepare", result.timed_out ? "timeout" : result.output_limited ? "output_limit" : "nonzero_exit", group, "prepare", Math.round(performance.now() - prepareStarted), result),
+					qaPrepareObservation(environment.prepare.timeout_ms, result.stderr, "working_directory"));
 		}
+		for (const item of group) {
+			const started = performance.now();
+			const progress = (phase: QaVerificationProgressInput["phase"], outcome: QaCheckDiagnostic["outcome"], result?: { exit_code: number; stdout: string; stderr: string }) => options.onProgress?.({
+				index: item.index + 1, total: totalChecks, acceptance_id: item.id, phase, elapsed_ms: Math.round(performance.now() - started),
+				diagnostic: diagnostics("check", outcome, [item], "check", Math.round(performance.now() - started), result)[0],
+			});
+			progress("running", "running");
+			const result = await execute(item.descriptor.command, "check", [item]);
+			const failed = result.exit_code !== 0 || result.timed_out || result.output_limited;
+			progress(failed ? "failed" : "passed", result.timed_out ? "timeout" : result.output_limited ? "output_limit" : failed ? "nonzero_exit" : "passed", result);
+			if (failed) {
+				const finding = { id: item.baseline ? qaBaselineFindingId(item.baseline, snapshotDigest(snapshot)) : qaFindingId(item.id, snapshotDigest(snapshot)),
+					kind: "blocking" as const, acceptance_id: item.baseline ? null : item.id,
+					summary: `${item.baseline ? `baseline check ${item.baseline} ` : ""}verification failed (exit ${result.exit_code}${result.timed_out ? ", timed out" : ""}${result.output_limited ? ", output limit" : ""}) stdout=${Buffer.byteLength(result.stdout)}B stderr=${Buffer.byteLength(result.stderr)}B`, findings_digest: "" };
+				findings.push(finding);
+				if (item.baseline) baselineFailures.push({ item, finding, observed: { exit_code: result.exit_code, timed_out: result.timed_out, output_limited: result.output_limited } });
+			}
+		}
+		try {
+			for (const frozen of groupCommands) if (frozen?.entry) assertCommandIdentity(frozen);
+		} catch { throw new QaPreparationError("integrity", ids, "command_identity_changed", diagnostics("integrity", "command_identity_changed")); }
 	}
 	live();
 	// A baseline failure also present at base_head is disclosed, not blocking. Only

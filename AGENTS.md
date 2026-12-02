@@ -38,3 +38,17 @@
 - 仅在用户选定的启动目录工作。
 - 涉及 GitHub Issue 时，使用 `gh` 与 `dereknex/immune-brain`，读取 docs/agents/issue-tracker.md。
 - 涉及领域词汇或架构决策时，参考 CONTEXT.md、相关 docs/adr/ 和 docs/agents/domain.md。
+
+## 工作流与治理边界
+
+- **Skill-explicit Managed Path**：普通 host input 保持 host-native，不创建或修改 `.imm/` 工作流状态；只有显式 Immune-Brain Skill（`draw-up` 或 `drive`）才启动或恢复 Managed workflow。`draw-up` 仅产出候选 Spec / TaskIntent（并在其中内联完成实质歧义澄清），从不无条件执行 literal-user Enrollment；只有用户显式进入 `drive` 时才在当前 worktree 原地触发宿主原生确认并推进执行、QA、Review 与 settlement。
+- **运行态与审计边界**：`.imm/state/kernel.sqlite` 为工作区隔离的唯一 authority store（Git-ignored）；terminal audit evidence 默认写入 SQLite（`audit_export: "local"`），仅在配置 `audit_export: "git"` 时写入 `.imm/audit/<task-id>/`；旧 `.imm/memory/` 与批次状态已退役。
+- **外部审批与澄清约束**：`imm-kernel approve` 仅作用户 opt-in 外部审批入口（需显式配置 `external_approval: true`），任何会话内 Agent 不得调用 `imm-kernel approve` 或修改 `external_approval`。未回复的澄清只阻断依赖它的计划承诺或执行，独立只读调查与备选草稿可继续。
+
+## 代码质量与审查标准
+
+The single source of review and coding rules for this repository is [Code Quality Guard](docs/reference/code-quality-guard.md). Generic review tools apply it instead of their own default smell baseline.
+
+A code smell or maintainability heuristic is reported only when it creates a concrete correctness, regression, security, or significant maintenance risk in the reviewed change.
+
+A review `pass` may carry advisory notes, which are archived and never require action; a `rework` contains only blocking findings.

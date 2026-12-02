@@ -32,10 +32,6 @@ const IMM_KERNEL_WRAPPER = resolve(
 	REPO_ROOT,
 	"plugins/immune-brain/bin/imm-kernel",
 );
-const IMM_TRACKER_WRAPPER = resolve(
-	REPO_ROOT,
-	"plugins/immune-brain/bin/imm-tracker",
-);
 
 const PLAN = `---
 title: "plugin runtime review gate fixture"
@@ -538,7 +534,7 @@ async function withPublishedParent(fn: (root: string, gh: FakeGh) => Promise<voi
 }
 
 describe("plugin package runtime cutover parity", () => {
-	it("list-commands exposes the CLI command manifest", () => {
+	it("list-commands exposes the single imm-kernel CLI command manifest", () => {
 		const ts = spawnSync("bun", [TS_RUNTIME, "list-commands", "--json"], {
 			encoding: "utf-8",
 			cwd: REPO_ROOT,
@@ -546,7 +542,7 @@ describe("plugin package runtime cutover parity", () => {
 		expect(ts.status).toBe(0);
 		const commands = JSON.parse(ts.stdout).commands;
 		const names = commands.map((command: any) => command.name).sort();
-		expect(names).toEqual(["imm-kernel", "imm-plan", "imm-session", "imm-tracker"]);
+		expect(names).toEqual(["imm-kernel"]);
 		// The removed command names are no longer advertised in any form.
 		expect(JSON.parse(ts.stdout).retired).toBeUndefined();
 		const kernel = commands.find(
@@ -558,15 +554,14 @@ describe("plugin package runtime cutover parity", () => {
 			"imm-kernel intent validate docs/plans/<task-id>.intent.json --json",
 			"imm-kernel status --json",
 			"imm-kernel inspect --json",
+			"imm-kernel routing-status --json",
+			"imm-kernel session probe --provider herdr",
+			"imm-kernel tracker publish-initiative --stdin --json",
+			"imm-kernel stats --json",
 			"imm-kernel audit --legacy",
 		]);
 		expect(JSON.stringify(commands)).not.toContain("tools/list");
 		expect(JSON.stringify(commands)).not.toContain("tools/call");
-		const tracker = commands.find((command: any) => command.name === "imm-tracker");
-		expect(tracker.description).toContain("Never grants or consumes Kernel authority");
-		expect(tracker.examples).toEqual([
-			"imm-tracker publish-initiative --stdin --json",
-		]);
 	});
 
 	it("ships canonical Planner and Loop tracker authority contracts", () => {
@@ -579,8 +574,8 @@ describe("plugin package runtime cutover parity", () => {
 			expect(section).toBeDefined();
 			return section!
 				.replace(
-					/Resolve `(?:\.\.\/){1,2}bin\/imm-tracker` from this (?:Skill location|packaged contract)/,
-					"Resolve `<imm-tracker>`",
+					/Resolve `(?:\.\.\/){1,2}bin\/imm-kernel` from this (?:Skill location|packaged contract)/,
+					"Resolve `<imm-kernel>`",
 				)
 				.replace(/\s+/g, " ")
 				.trim();
@@ -643,13 +638,14 @@ describe("plugin package runtime cutover parity", () => {
 			expect(contract).not.toContain("Enrollment projects `active`");
 		}
 		expect(existsSync(join(REPO_ROOT, "plugins/immune-brain/runtime/github_issue_tracker.ts"))).toBe(true);
-		expect(existsSync(IMM_TRACKER_WRAPPER)).toBe(true);
+		expect(existsSync(IMM_KERNEL_WRAPPER)).toBe(true);
+		expect(existsSync(resolve(REPO_ROOT, "plugins/immune-brain/bin/imm-tracker"))).toBe(false);
 	});
 
-	it("cli imm-plan validates the current migration plan and returns matching summary", () => {
+	it("retired cli imm-plan is refused while imm-kernel routing-status runs cleanly", () => {
 		const planPath =
 			"docs/plans/archive/2026-07-30-002-refactor-legacy-project-migration-plan.md";
-		const ts = spawnSync(
+		const retired = spawnSync(
 			"bun",
 			[TS_RUNTIME, "cli", "imm-plan", planPath, "--json"],
 			{
@@ -657,13 +653,18 @@ describe("plugin package runtime cutover parity", () => {
 				cwd: REPO_ROOT,
 			},
 		);
-		// v4 runtime: genuine read-only validation of the explicit Plan.
-		expect(ts.status).toBe(0);
-		const tsJson = JSON.parse(ts.stdout);
-		expect(tsJson.summary).toContain("legacy projects");
-		expect(tsJson.steps).toHaveLength(3);
-		expect(tsJson.origin_coverage.complete).toBe(true);
-		expect(tsJson.contract).toBeUndefined();
+		expect(retired.status).not.toBe(0);
+		expect(retired.stderr).toContain("Unknown Immune-Brain v4 command: imm-plan");
+		const routing = spawnSync(
+			"bun",
+			[TS_RUNTIME, "cli", "imm-kernel", "routing-status", "--json"],
+			{
+				encoding: "utf-8",
+				cwd: REPO_ROOT,
+			},
+		);
+		expect(routing.status).toBe(0);
+		expect(JSON.parse(routing.stdout)).toHaveProperty("policy_status");
 	});
 
 	it("cli imm-work is unknown after the retired surface was removed", () => {
@@ -1601,11 +1602,11 @@ describe("plugin package runtime cutover parity", () => {
 		expect(result.message).toMatch(/ENOENT|no such file/i);
 	});
 
-	it("redacts credentials and routes the shipped tracker wrapper", () => {
+	it("redacts credentials and routes the shipped imm-kernel tracker subcommand", () => {
 		expect(redactGithubDiagnostic("token=abc gho_supersecret Bearer raw")).toBe(
 			"credential=[REDACTED] [REDACTED_GITHUB_TOKEN] Bearer [REDACTED]",
 		);
-		const invalid = spawnSync(IMM_TRACKER_WRAPPER, ["--json"], { encoding: "utf8", cwd: REPO_ROOT });
+		const invalid = spawnSync(IMM_KERNEL_WRAPPER, ["tracker", "--json"], { encoding: "utf8", cwd: REPO_ROOT });
 		expect(invalid.status).toBe(2);
 		expect(invalid.stderr).toContain("invalid_tracker_command");
 	});

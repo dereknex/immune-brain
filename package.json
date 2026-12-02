@@ -63,11 +63,7 @@
     "#kernel/reducer": "./plugins/immune-brain/runtime/kernel/reducer.ts"
   },
   "bin": {
-    "imm-kernel": "./plugins/immune-brain/bin/imm-kernel",
-    "imm-session": "./plugins/immune-brain/bin/imm-session",
-    "imm-tracker": "./plugins/immune-brain/bin/imm-tracker",
-    "imm-plan": "./plugins/immune-brain/bin/imm-plan",
-    "imm-pr-diag": "./plugins/immune-brain/bin/imm-pr-diag"
+    "imm-kernel": "./plugins/immune-brain/bin/imm-kernel"
   },
   "exports": {
     ".": "./README.md",
@@ -79,7 +75,7 @@
   "files": [
     "plugins/immune-brain/.pi-extension",
     "plugins/immune-brain/runtime/v4_runtime.ts",
-    "plugins/immune-brain/runtime/plan_core.ts",
+    "plugins/immune-brain/runtime/audit_stats.ts",
     "plugins/immune-brain/runtime/commands/kernel.ts",
     "plugins/immune-brain/runtime/kernel",
     "plugins/immune-brain/runtime/config",

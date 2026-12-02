@@ -116,7 +116,7 @@ describe("Claude run continuation", () => {
 		} finally { h.dispose(); }
 	});
 
-	test.each(["取消任务", "/draw-up", "/clarify"])("%s releases the binding", async prompt => {
+	test.each(["取消任务", "/draw-up"])("%s releases the binding", async prompt => {
 		const h = fixture(); try { await h.enter(); await h.prompt(prompt); expect(await h.stop()).toBeNull(); }
 		finally { h.dispose(); }
 	});

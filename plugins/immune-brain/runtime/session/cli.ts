@@ -1,4 +1,4 @@
-// `imm-session`: the Parent's command surface over the Supervised Session Port.
+// `imm-kernel session`: the Parent's command surface over the Supervised Session Port.
 //
 // Every verb names its provider explicitly; nothing is auto-detected and no
 // provider stands in for another. Each call admits the provider, probes it,
@@ -8,7 +8,8 @@
 // `session_closes` close rule is gone (Spec unified-lane-sessions D11).
 
 import { extractMarkedResult } from "./marked_result";
-import { SESSION_PROVIDER_REGISTRY } from "./provider_registry";
+import { createHerdrSessionProvider, createHerdrViewer } from "./herdr_provider";
+import { createHerdrCoreSessionProvider } from "./herdr_core_provider";
 import {
 	admitSessionProvider,
 	EXECUTOR_HOSTS,
@@ -28,7 +29,7 @@ export interface CliOutcome {
 export const SESSION_VERBS = ["probe", "create", "run", "send", "await", "observe", "read", "attach", "stop", "close", "reconcile"] as const;
 
 const USAGE = [
-	"imm-session <verb> --provider herdr|herdr-core [options]",
+	"imm-kernel session <verb> --provider herdr|herdr-core [options]",
 	"  probe",
 	"  create --cwd <lane_path> --label <name> --host claude-code|pi|antigravity --entry <drive entry> [--resume <handle>] [--env KEY=VALUE]... [-- <host arguments>]",
 	"  run --cwd <dir> --label <name> [--env KEY=VALUE]... -- <command> [args...]   (waits; prints exit_code)",
@@ -42,9 +43,9 @@ const USAGE = [
 	"  reconcile <handle>...",
 ].join("\n");
 
-export function resolveSessionProvider(name: string | undefined, env: Record<string, string | undefined>): SupervisedSessionPort | Refusal {
-	const descriptor = SESSION_PROVIDER_REGISTRY.find(d => d.name === name);
-	if (descriptor) return descriptor.factory(env);
+export function resolveSessionProviderByName(name: string | undefined, env: Record<string, string | undefined>): SupervisedSessionPort | Refusal {
+	if (name === "herdr") return createHerdrSessionProvider({ env });
+	if (name === "herdr-core") return createHerdrCoreSessionProvider({ env, viewer: createHerdrViewer({ env }) ?? undefined });
 	return refuse("invalid_input", `unknown session provider ${JSON.stringify(name ?? "")}; name one explicitly (herdr, herdr-core); there is no fallback`);
 }
 
@@ -94,7 +95,7 @@ function parse(args: string[]): Parsed | string {
 export async function runSessionCli(
 	args: string[],
 	env: Record<string, string | undefined>,
-	resolve: typeof resolveSessionProvider = resolveSessionProvider,
+	resolve: typeof resolveSessionProviderByName = resolveSessionProviderByName,
 	cwd: string = process.cwd(),
 ): Promise<CliOutcome> {
 	const [verb, ...tail] = args;

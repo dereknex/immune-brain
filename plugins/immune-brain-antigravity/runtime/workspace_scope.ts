@@ -197,8 +197,7 @@ function isRuntimeAuthorityPath(path: string): boolean {
 		path.startsWith(".imm/memory/") ||
 		path.startsWith(".imm/state/") ||
 		path.startsWith(".imm/authority/") ||
-		path.startsWith(".imm/journal") ||
-		path === "HANDOFF.md"
+		path.startsWith(".imm/journal")
 	);
 }
 

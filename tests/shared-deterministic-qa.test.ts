@@ -38,9 +38,6 @@ const injection = (options = {}) => ({
 	_frozenTree: { tree: "tree" },
 	_resolveVerificationCommand: () => fakeRunner,
 });
-// The Lane batch integration recheck is the only caller that still runs in a copy.
-const copied = (options = {}) => ({ ...injection(options), delivery: "materialized" as const,
-	_materializeDeliveryWorkspace: (_root: string) => fakeDelivery(_root) });
 
 describe("shared deterministic QA", () => {
 	test("runs every descriptor once, aggregates failures and reports ordered progress without exposing output", async () => {
@@ -74,18 +71,16 @@ describe("shared deterministic QA", () => {
 		expect(progress.at(-1)?.diagnostic?.descriptor_digest).toMatch(/^sha256:[a-f0-9]{64}$/);
 		expect(JSON.stringify(progress)).not.toContain(secret);
 	});
-	test.each(["materialize", "resolve", "execute", "cleanup"] as const)("%s failure exposes classified metadata, not arbitrary argument/environment error text", async (phase) => {
+	test.each(["resolve", "execute"] as const)("%s failure exposes classified metadata, not arbitrary argument/environment error text", async (phase) => {
 		const secret = "credential-error-canary-S2", items = [{ id: "A1", argv: [secret] }], s = snapshot("safe-errors", items);
 		const fail = () => { throw new Error(`SECRET_ENV=${secret}; argv=${secret}`); };
-		const options = { ...copied(), _runFixedVerification: async () => ({ exit_code: 0, timed_out: false, output_limited: false, stdout: "", stderr: "" }) };
-		if (phase === "materialize") options._materializeDeliveryWorkspace = fail;
+		const options = { ...injection(), _runFixedVerification: async () => ({ exit_code: 0, timed_out: false, output_limited: false, stdout: "", stderr: "" }) };
 		if (phase === "resolve") options._resolveVerificationCommand = fail;
 		if (phase === "execute") options._runFixedVerification = async () => fail();
-		if (phase === "cleanup") options._materializeDeliveryWorkspace = root => ({ ...fakeDelivery(root), cleanup: fail });
 		const error = await runDeterministicQa(s, descriptors(s, items), options).then(() => null, error => error);
 		expect(error).toBeInstanceOf(QaPreparationError);
 		expect(error.diagnostics).toMatchObject([{ acceptance_id: "A1", descriptor_ref: "acceptance/0/verification/command",
-			outcome: ({ materialize: "delivery_unavailable", resolve: "executable_or_cwd_unavailable", execute: "execution_failed", cleanup: "delivery_cleanup_failed" })[phase] }]);
+			outcome: ({ resolve: "executable_or_cwd_unavailable", execute: "execution_failed" })[phase] }]);
 		expect(JSON.stringify({ message: error.message, diagnostics: error.diagnostics })).not.toContain(secret);
 	});
 	test("a prepare failure keeps the stderr tail out of diagnostics and the error message", async () => {
@@ -164,14 +159,6 @@ describe("shared deterministic QA", () => {
 		const s = { ...snapshot("prepared-interpreter", [{ id: "A1" }]), root };
 		const verdict = await runDeterministicQa(s, new Map([["A1", parsed]]), { _frozenTree: { tree: "tree" } });
 		expect(verdict.decision).toBe("pass");
-	});
-	test("the batch integration recheck still runs in a materialized copy, not the working directory", async () => {
-		const items = [{ id: "A1" }], s = snapshot("copied", items); const ran: string[] = [];
-		const verdict = await runDeterministicQa(s, descriptors(s, items), copied({
-			_runFixedVerification: async (root: string) => { ran.push(root); return { exit_code: 0, timed_out: false, output_limited: false, stdout: "", stderr: "" }; },
-		}));
-		expect(verdict.decision).toBe("pass");
-		expect(ran).toEqual([deliveryRoots.at(-1)!]); expect(ran[0]).not.toBe(s.root);
 	});
 });
 

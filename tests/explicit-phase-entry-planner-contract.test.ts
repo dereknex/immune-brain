@@ -12,8 +12,7 @@ const flat = (rel: string): string => read(rel).replace(/\s+/g, " ");
 
 const BASELINE_COPIES = ["BASELINE.md", "skills/BASELINE.md", "dist/BASELINE.md"];
 const PLANNER_COPIES = ["dist/draw-up.md", "skills/draw-up/SKILL.md"];
-const BRAINSTORM_COPIES = ["dist/clarify.md", "skills/clarify/SKILL.md"];
-const ALL_COPIES = [...BASELINE_COPIES, ...PLANNER_COPIES, ...BRAINSTORM_COPIES];
+const ALL_COPIES = [...BASELINE_COPIES, ...PLANNER_COPIES];
 
 // Wording of the retired route: a Planner or Brainstorm request reaching the
 // native Enrollment gate on its own.
@@ -74,12 +73,13 @@ describe("explicit phase entry: Planner and Brainstorm never route to Enrollment
 		expect(loader).toContain("Plan-only requests stop there too");
 	});
 
-	test("Brainstorm hands off to a user-launched Planner and never enrolls", () => {
-		const dist = flat("dist/clarify.md");
-		expect(dist).toContain("Neither Brainstorm nor the Planner invokes Enrollment");
-		expect(dist).toContain("Brainstorm never enters `draw-up` or `drive` on its own and never invokes Enrollment");
-		const loader = flat("skills/clarify/SKILL.md");
-		expect(loader).toContain("Brainstorm stops after framing; the user launches `draw-up`");
+	test("standalone clarify hands off to a user-launched Planner and never enrolls", () => {
+		const standalone = readFileSync(join(import.meta.dir, "..", "examples", "standalone-skills", "clarify", "SKILL.md"), "utf8").replace(/\s+/g, " ");
+		for (const phrase of RETIRED_ROUTE) {
+			expect({ phrase, present: standalone.includes(phrase) }).toEqual({ phrase, present: false });
+		}
+		expect(standalone).toContain("never invokes Enrollment");
+		expect(standalone).toContain("`draw-up`");
 	});
 
 	test("Planner requires a threat model, enumerated negative cases and focused descriptors (RC-S4-A1)", () => {
@@ -107,7 +107,7 @@ describe("explicit phase entry: Planner and Brainstorm never route to Enrollment
 		for (const rel of BASELINE_COPIES) {
 			const text = flat(rel);
 			expect(text).toContain("Routine Managed enrollment is the first step of an explicit `drive` entry");
-			expect(text).toContain("Planner and Brainstorm stop with candidate artifacts and never invoke Enrollment");
+			expect(text).toContain("Planner stops with candidate artifacts and never invokes Enrollment");
 			expect(text).toContain("explicit Plan-only requests stop the same way");
 			expect(text).toContain("Once the user has entered `drive`");
 		}

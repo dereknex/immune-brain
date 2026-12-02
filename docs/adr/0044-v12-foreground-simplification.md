@@ -42,7 +42,7 @@ Adopt the v12 foreground simplification architecture across four sequential slic
    - `layered_config.ts` treats `loop`, `decision_models`, `batch`, and `session_providers` identically to `herdr`: ignored with non-blocking `retired_key` warnings (`imm-kernel config --json` exits `0` without echoing secret values) while genuinely unknown keys and invalid permission keys continue to emit `config_invalid` (exit `1`).
    - Harden `runFixedVerification` (`#573`) by replacing wholesale `process.env` copying with an explicit safe variable allowlist so credentials such as `GH_TOKEN`, `GITHUB_TOKEN`, and `NPM_TOKEN` never reach verification subprocesses.
    - Harden E2E and PTY test wrappers (`#593`) with `-pgid` `SIGTERM -> SIGKILL` process-group reaping via `reapProcessGroup` and detached spawn cleanup so child sessions never orphan.
-   - Restore Pi reviewer CLI isolation flags (`--no-extensions --no-skills --no-mcp --skill ...`, `#572`) in `cli_review.ts` and explicitly document `review_host: antigravity` as `guard-only` (`#456`) in `antigravity/capability.ts`.
+   - ~~Restore Pi reviewer CLI isolation flags (`--no-extensions --no-skills --no-mcp --skill ...`, `#572`) in `cli_review.ts`~~ (removed by the 2026-12-02 amendment below) and explicitly document `review_host: antigravity` as `guard-only` (`#456`) in `antigravity/capability.ts`.
 4. **Untracked local `TaskIntent`s, command shorthand & inline `/drive` (`D5`, Slice 2).**
    - Support `.imm/state/intents/<task-id>.intent.json` via `imm-kernel intent author --local` and `readTaskIntentSource` (`requireTracked = false`) alongside canonical `verification_descriptor/v2` expansion from `argv` arrays or shell-metacharacter-free command strings.
 5. **Local SQLite-default terminal audit (`D6`, Slice 2).**
@@ -52,6 +52,10 @@ Adopt the v12 foreground simplification architecture across four sequential slic
 7. **Packaged skill, CLI, and root-documentation consolidation (`D8–D9`, Slice 4).**
    - Collapse packaged skills from `10 -> 3` (`drive`, `draw-up`, `fix-pr`), relocate `authority-review` instructions into internal runtime prompts, inline proportionate clarification into `draw-up.md` / `BASELINE.md`, and export 6 standalone non-packaged skills to `examples/standalone-skills/`.
    - Collapse `package.json#bin` from `5 -> 1` (`imm-kernel` routing `session`, `tracker`, `stats` at the `v4_runtime.ts` composition root), slim root docs to `README.md`, `AGENTS.md`, `CONTEXT.md` + `CLAUDE.md -> AGENTS.md` symlink, and retire remaining `#602`/`#603` dead paths.
+
+## Amendment (2026-12-02): Pi reviewer isolation flags removed
+
+The `#572` part of decision 3 is withdrawn. `--no-extensions` also drops model providers that a Pi extension registers at runtime (for example a provider whose `models.json` entry declares only `baseUrl`/`api` and whose model list comes from the extension), so a configured `review_host: pi` reviewer fails to start with `Model "<id>" not found`. The Pi reviewer argv now keeps the user's extensions, skills and MCP and retains only the narrowed `--tools read,grep,find,ls,bash,write`. Pi port P5 stays `guard-only`: the immutable tree guard remains the Review boundary, and ambient Pi extensions/MCP tools are a disclosed residual risk. The Antigravity `guard-only` documentation (`#456`) is unchanged.
 
 ## Amendments Summary
 

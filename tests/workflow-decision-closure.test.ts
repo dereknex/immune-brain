@@ -21,9 +21,8 @@ const ROOT = join(__dirname, "..");
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
 const flat = (text: string) => text.replace(/\s+/g, " ");
 
-const BRAINSTORM = read("plugins/immune-brain/dist/clarify.md");
+const BRAINSTORM = read("examples/standalone-skills/clarify/SKILL.md");
 const PLANNER = read("plugins/immune-brain/dist/draw-up.md");
-const COMPACT_BRAINSTORM = read("plugins/immune-brain/skills/clarify/SKILL.md");
 const COMPACT_PLANNER = read("plugins/immune-brain/skills/draw-up/SKILL.md");
 const BENCHMARK_PATH = "tests/fixtures/clarify-behavior-benchmark.json";
 const BENCHMARK_TEXT = read(BENCHMARK_PATH);
@@ -157,46 +156,34 @@ describe("S1 relevant traversal and conserved handoff", () => {
 	test("Planner names one source per decision and rejects an unsourced user-owned one", () => {
 		const contract = flat(PLANNER);
 		for (const fragment of [
-			"**Decision Provenance**: Every Spec decision and every acceptance names exactly one source",
-			"an upstream `BR-*` ID, repository evidence with a concrete path, or a delegated technical choice",
-			"The rule applies with or without an upstream Brainstorm manifest",
-			"that names no source is a defect the Planner removes or returns for clarification",
+			"**Decision Provenance**: Every Spec decision and every acceptance names a grounded source",
+			"an optional upstream `BR-*` ID, a confirmed inline clarification choice, repository evidence with a concrete path, or a delegated technical choice",
+			"that names no source is a defect the Planner removes or clarifies inline before handoff",
 			"A user-owned Spec decision or acceptance names no source",
+			"Simple TaskIntent-only work satisfies the rule when each acceptance traces to the request text and adds no table",
 		]) {
 			expect(contract).toContain(fragment);
 		}
-		// Negative control: provenance is not a `BR-DEC`-only rule, and both
-		// pre-existing legitimate sources keep working.
-		expect(contract).toContain("the source does not have to be a `BR-DEC` item");
-		expect(contract).toContain("Direct Planner entry and delegated technical choices stay legitimate sources");
-		expect(contract).toContain(
-			"**Planning Bootstrap**: When no upstream `clarify` manifest exists, preserve Direct Planner entry",
-		);
-		expect(contract).toContain(
-			"Simple TaskIntent-only work satisfies the rule when each acceptance traces to the request text and adds no table",
-		);
 	});
 
-	test("both section-route loaders carry the closure and conservation constraints", () => {
-		for (const [loader, skill] of [[COMPACT_BRAINSTORM, "clarify"], [COMPACT_PLANNER, "draw-up"]] as const) {
-			expect(loader).toContain(`../../dist/${skill}.md`);
-			expect(loader).not.toMatch(/^## /m);
-		}
-		expect(flat(COMPACT_BRAINSTORM)).toContain(
+	test("standalone clarify and draw-up loader carry the closure and conservation constraints", () => {
+		expect(COMPACT_PLANNER).toContain("../../dist/draw-up.md");
+		expect(COMPACT_PLANNER).not.toMatch(/^## /m);
+		expect(flat(BRAINSTORM)).toContain(
 			"Every sourced branch closes as resolved, explicitly excluded, explicitly deferred, or dependent-blocked",
 		);
-		expect(flat(COMPACT_BRAINSTORM)).toContain(
-			"a confirmed outcome is never conserved as a smaller deliverable",
+		expect(flat(BRAINSTORM)).toContain(
+			"Do not narrow a confirmed outcome into a smaller deliverable",
 		);
 		expect(flat(COMPACT_PLANNER)).toContain(
-			"Before handoff it maps every upstream item and required phase exactly once",
+			"Before handoff it maps every provided upstream item or confirmed requirement and required phase once",
 		);
 		expect(flat(COMPACT_PLANNER)).toContain(
-			"reject a plan that conserved only part of the confirmed outcome",
+			"conserves a smaller deliverable than the confirmed outcome fails that check instead of passing",
 		);
 		// The loader lists mandatory constraints, so provenance gets one line.
 		expect(flat(COMPACT_PLANNER)).toContain(
-			"Every Spec decision and every acceptance names exactly one source",
+			"Every Spec decision and every acceptance names a grounded source",
 		);
 	});
 
@@ -205,7 +192,7 @@ describe("S1 relevant traversal and conserved handoff", () => {
 		for (const fragment of [
 			"A Spec for work with a user-observable change has a `User scenarios` section",
 			"keeps its upstream `BR-SCN-<n>` ID",
-			"confirmed in clarification and recorded as Spec-local `SCN-<n>` sourced to that confirmation",
+			"uses Spec-local `SCN-<n>` sourced to confirmation",
 			"`automated` with at least one acceptance ID",
 			"`manual` with the reason it cannot be automated",
 			"the mapping is one-way",

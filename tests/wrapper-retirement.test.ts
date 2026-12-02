@@ -18,13 +18,18 @@ describe("wrapper retirement and heal warnings", () => {
     expect(files.some(({ path }) => path.endsWith("runtime/v4_runtime.ts"))).toBe(true)
   })
 
-  it("Plugin-local imm-plan --help returns invalid_plan_command", () => {
-    const ts = spawnSync("bun", [TS_RUNTIME, "cli", "imm-plan", "--help"], {
+  it("Plugin-local retired imm-plan is refused and imm-kernel routing-status runs through v4_runtime", () => {
+    const retired = spawnSync("bun", [TS_RUNTIME, "cli", "imm-plan", "--help"], {
       encoding: "utf-8",
       cwd: REPO_ROOT,
     })
-    // --help is not a valid read-only form; v4 rejects it with usage.
-    expect(ts.status).toBe(2)
-    expect(ts.stderr).toContain("invalid_plan_command")
+    expect(retired.status).not.toBe(0)
+    expect(retired.stderr).toContain("Unknown Immune-Brain v4 command: imm-plan")
+    const kernel = spawnSync("bun", [TS_RUNTIME, "cli", "imm-kernel", "routing-status", "--json"], {
+      encoding: "utf-8",
+      cwd: REPO_ROOT,
+    })
+    expect(kernel.status).toBe(0)
+    expect(JSON.parse(kernel.stdout)).toHaveProperty("policy_status")
   })
 })

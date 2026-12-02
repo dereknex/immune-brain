@@ -1,6 +1,6 @@
 # Lane runtime contract check
 
-**Status**: candidate; authored and structurally validated by the Planner. Validation is not execution or QA evidence, and this document grants no execution authority.
+**Status**: Retired — unattended batch/lane subsystem retired (ADR 0043 / v12); kept in place to preserve historical links.
 **Planning baseline**: `52f374d715`; recheck affected paths before Enrollment if HEAD changes.
 **Document language**: English; user discussion remains Chinese.
 **Design risk**: High — it changes the pre-gate admission check of every new Lane batch and the argv of claude-code Lane Executors; no persisted schema or state machine changes.

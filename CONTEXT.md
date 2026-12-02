@@ -123,11 +123,11 @@ The atomic terminal transition that writes the final TaskRecord and tombstone, c
 _Avoid_: chat completion, archive-only operation
 
 **Supervised Session Port**:
-The capability contract for the session a Parent launches Authority Review or findings Verification in: eight required capabilities, optional ones with stated degrades, and opaque handles. The Parent calls it through `imm-session`; its states and output are never Kernel progress evidence, and the Kernel never imports it.
+The capability contract for the session a Parent launches Authority Review or findings Verification in: eight required capabilities, optional ones with stated degrades, and opaque handles. The Parent calls it through `imm-kernel session`; its states and output are never Kernel progress evidence, and the Kernel never imports it.
 _Avoid_: session framework, host registry, terminal adapter
 
 **Session Provider**:
-One implementation of the Supervised Session Port, such as `herdr`, named explicitly on every call and admitted per role through the role-indexed provider registry (`resolveSessionProvider`, `session_key`, `findSession`, `closeWithProof`). A provider missing a required capability is refused, never substituted by another.
+One implementation of the Supervised Session Port, such as `herdr`, named explicitly on every call and admitted per role (`session_key`, `findSession`, `closeWithProof`). A provider missing a required capability is refused, never substituted by another.
 _Avoid_: Host, backend
 
 ### Supporting Concepts
@@ -167,27 +167,27 @@ _Avoid_: autonomous refactoring agent, Planner
 ### Historical Compatibility
 
 **Plan boundary**:
-Historical, read-only `plan_core.ts` metadata explaining why archived prose Plan Steps formed one coherent executable slice.
+Retired, historical, read-only legacy metadata explaining why archived prose Plan Steps formed one coherent executable slice.
 _Avoid_: current authority boundary, size cap
 
 **Scope pressure**:
-Historical, read-only `plan_core.ts` advisory evidence behind an archived Plan's semantic retain-or-split rationale.
+Retired, historical, read-only legacy advisory evidence behind an archived Plan's semantic retain-or-split rationale.
 _Avoid_: workflow gate, context cutoff
 
 **Successor candidate**:
-Zero or one stable Roadmap Phase retained as historical, read-only `plan_core.ts` metadata. It does not create or validate a Plan, approve work, or activate a Task.
+Zero or one stable Roadmap Phase retained as retired, historical, read-only legacy metadata. It does not create or validate a Plan, approve work, or activate a Task.
 _Avoid_: next Task, automatic continuation
 
 **Roadmap**:
-Historical, read-only `plan_core.ts` metadata describing deferred work across archived prose Plans.
+Retired, historical, read-only legacy metadata describing deferred work across archived prose Plans.
 _Avoid_: current Initiative, execution authority
 
 **Phase**:
-Historical, read-only `plan_core.ts` segment within an archived Roadmap. It is not a current Lifecycle, Artifact State, or Task.
+Retired, historical, read-only legacy segment within an archived Roadmap (retired with the prose Plan/Roadmap model). It is not a current Lifecycle, Artifact State, or Task.
 _Avoid_: current workflow stage, lifecycle
 
 **acceptance_criteria**:
-Historical, read-only `plan_core.ts` per-Phase behavior assertions in archived Roadmaps. Current authority uses TaskIntent Acceptance Descriptors.
+Retired, historical, read-only legacy per-Phase behavior assertions in archived Roadmaps. Current authority uses TaskIntent Acceptance Descriptors.
 _Avoid_: current acceptance field, QA attestation
 
 ## Relationships
@@ -222,7 +222,7 @@ The packaged workflow skills were renamed to bare verbs on 2026-10-28 (#318). Da
 
 ## Architecture Map
 
-- Public entries: `plugins/immune-brain/skills/clarify/`, `draw-up/`, and `drive/` enter or continue the Managed Path; `fix-pr/` is the standalone host-native PR repair Skill, `prune-docs/` is the standalone host-native document maintenance Skill, `slim/` is the standalone host-native agent-instruction maintenance Skill, `prune-tests/` is the standalone host-native test-suite maintenance Skill, `design-review/` is the standalone host-native read-only UI/UX and design-contract critique Skill whose criteria live in the shared `docs/reference/` checklists that the internal `ui-review` role also reads, and `revisit/` is the standalone host-native workflow-health retro Skill reading Pi, Claude Code, and Antigravity CLI session transcripts; its `--audit <project-root>` mode reads the committed `.imm/audit/` of one named project at HEAD through `readAuditTaskPair` and reports lifecycle and raw review counts only ([ADR 0032](docs/adr/0032-revisit-reads-committed-audit.md)).
+- Public entries: `plugins/immune-brain/skills/draw-up/` and `drive/` enter or continue the Managed Path; `fix-pr/` is the standalone host-native PR repair Skill; the six standalone advisory and maintenance Skills (`clarify`, `design-review`, `prune-docs`, `slim`, `prune-tests`, `revisit`) live as self-contained guides under `examples/standalone-skills/`; committed audit metrics are read via `imm-kernel stats` backed by `plugins/immune-brain/runtime/audit_stats.ts` ([ADR 0032](docs/adr/0032-revisit-reads-committed-audit.md)).
 - Planning artifacts: `docs/specs/` stores active Specs; `docs/plans/*.intent.json` stores active TaskIntents despite the historical directory name. Frozen artifacts move under the corresponding `archive/` directories.
 - Kernel authority: `plugins/immune-brain/runtime/kernel/` owns TaskIntent parsing, Enrollment, TaskRecord reduction/storage, claims, projections, and completion.
 - Worktree state: `.imm/state/kernel.sqlite` holds current authority — each run's TaskRecord, workspace ownership, claim state, run identity and terminal proof, written in one transaction per mutation. `.imm/audit/<task-id>/` stores settled terminal evidence (tracked); the database, its WAL/SHM siblings and backups are Git-ignored runtime state, and `.imm/state/tasks/*.json` survives only as retired layout that the explicit migration diagnoses.
@@ -230,17 +230,17 @@ The packaged workflow skills were renamed to bare verbs on 2026-10-28 (#318). Da
 - Host integration: `plugins/immune-brain/.pi-extension/` owns the Pi adapter, composing Pi task assurance on HostRuntime while preserving in-process tool schemas, TUI authorization dialogs, and Task Rail presentation. `plugins/immune-brain/runtime/claude/` owns the Claude Code MCP/Hook adapter; `plugins/immune-brain/runtime/antigravity/` owns the Antigravity MCP/Hook adapter; plugin manifests live under `plugins/immune-brain/.claude-plugin/`, `.mcp.json`, `hooks/`, and `agents/`.
 - Antigravity package: `plugins/immune-brain-antigravity/` is the sole Antigravity install root. Its manifest (`.antigravity-plugin/plugin.json`), `mcp_config.json`, `hooks.json` and README are maintained there; `agents/`, `skills/`, `bin/`, `runtime/`, `dist/` and `BASELINE.md` are generated by `scripts/build-antigravity-plugin.ts` from `plugins/immune-brain/` (adapter source: `runtime/antigravity/`), and `--check` owns that whole inventory. Roles are native read-only definitions without Claude frontmatter; nothing resolves outside the directory.
 - Response continuation: `runtime/assurance/run_continuation.ts` projects read-only task facts; `.pi-extension/pi-run-continuation.ts` and `runtime/claude/run_continuation.ts` bind the session and drive Pi settle/Claude Stop boundaries. The Kernel retains execution ownership.
-- Session supervision: `plugins/immune-brain/runtime/session/` holds the Supervised Session Port, its `fake` provider and the Herdr and herdr-core adapters, routed as `plugins/immune-brain/bin/imm-session`; only the CLI router imports it, and the Kernel never does ([ADR 0038](docs/adr/0038-supervised-session-port.md), [contract](docs/reference/supervised-session-port.md)).
-- Loop dispatch: `plugins/immune-brain/runtime/loop_contract.ts`, `role_prompt_bridge.ts`, and `runtime/prompts/` define internal role routing and bounded delegation contracts.
-- CLI surface: `plugins/immune-brain/runtime/v4_runtime.ts` routes the stable wrappers in `plugins/immune-brain/bin/`; `imm-kernel` owns current Kernel commands, while `imm-plan` retains routing-policy and historical Plan validation surfaces.
-- Initiative projection: `plugins/immune-brain/runtime/github_issue_tracker.ts` and `plugins/immune-brain/bin/imm-tracker` own the optional one-way GitHub Issues adapter, complete batch publication, Parent/Child relationship verification, and execution recommendations without reading or writing Kernel authority.
+- Session supervision: `plugins/immune-brain/runtime/session/` holds the Supervised Session Port, its `fake` provider and the Herdr and herdr-core adapters, routed through `imm-kernel session`; only the CLI router imports it, and the Kernel never does ([ADR 0038](docs/adr/0038-supervised-session-port.md), [contract](docs/reference/supervised-session-port.md)).
+- Loop dispatch: `plugins/immune-brain/runtime/loop_contract.ts`, `role_prompt_bridge.ts`, and `runtime/prompts/` define internal role routing and bounded delegation contracts (including `runtime/prompts/authority-review.md`).
+- CLI surface: `plugins/immune-brain/runtime/v4_runtime.ts` backs the single binary `plugins/immune-brain/bin/imm-kernel` (`intent`, `status`, `inspect`, `routing-status`, `session`, `tracker`, `stats`, `audit`, `config`, `migrate`, `approve`).
+- Initiative projection: `plugins/immune-brain/runtime/github_issue_tracker.ts` (routed via `imm-kernel tracker`) owns the optional one-way GitHub Issues adapter, complete batch publication, Parent/Child relationship verification, and execution recommendations without reading or writing Kernel authority.
 - Packaging: root `package.json` is the Pi package manifest; `plugins/immune-brain/dist/` is checked-in generated output guarded by `bun scripts/sync-dist-docs.ts --check`. Releases publish to npm `next` via `release.yml`, and `scripts/release-promote.ts` (`.github/workflows/promote.yml`) advances the `stable` branch and npm `latest` after verifying live evidence under `docs/evidence/e2e-live/` produced by the black-box L1/L2 suite in `tests/e2e/`.
 - Durable knowledge: `docs/solutions/` stores Learnings and `docs/adr/` stores qualifying architecture decisions. `CONTEXT.md` is vocabulary and navigation only, never runtime state.
 - Module documentation: structure and rules live in [the layering reference](docs/reference/layering-rules.md#module-documentation); the layering doctrine is [ADR 0035](docs/adr/0035-layering-doctrine.md).
 
 ## Legacy Boundary
 
-Roadmap, Phase, prose Plan, Plan boundary, Scope pressure, Successor candidate, and the v3 State Ledger are historical compatibility concepts, not current authority. `runtime/plan_core.ts`, `imm-plan`, archived planning documents, and bounded legacy audit paths may still parse or describe them; new Managed authority uses Spec + TaskIntent + TaskRecord + Assurance Projection.
+Roadmap, Phase, prose Plan, Plan boundary, Scope pressure, Successor candidate, and the v3 State Ledger are historical compatibility concepts, not current authority. Archived planning documents and bounded legacy audit paths may still describe them; new Managed authority uses Spec + TaskIntent + TaskRecord + Assurance Projection.
 
 ## Flagged Ambiguities
 

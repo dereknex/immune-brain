@@ -1,6 +1,6 @@
 # Supervised Session Port
 
-The capability contract for the supervised Host session a Parent launches for Herdr Review and findings Verification (ADR 0043 Slice 3 retired the unattended batch and its Lane Executor sessions). ADR 0038 (`docs/adr/0038-supervised-session-port.md`) records why it exists and where it sits; this reference is its single operational text. The Parent's `drive` contract (`dist/drive.md`, Review and Learning) consumes it through `imm-session`; the Kernel and the Host adapters never do.
+The capability contract for the supervised Host session a Parent launches for Herdr Review and findings Verification (ADR 0043 Slice 3 retired the unattended batch and its Lane Executor sessions). ADR 0038 (`docs/adr/0038-supervised-session-port.md`) records why it exists and where it sits; this reference is its single operational text. The Parent's `drive` contract (`dist/drive.md`, Review and Learning) consumes it through `imm-kernel session`; the Kernel and the Host adapters never do.
 
 A supervised session keeps the four guarantees the Loop contract defines: it is a separate Host process rooted in its working directory, it receives one explicit entry and nothing else, control returns to the Parent without polling when it stops working, and the Parent can stop it. The port states them as verbs. Session state and output are never Kernel progress evidence; Kernel projections remain the only progress signal.
 
@@ -10,7 +10,7 @@ A supervised session keeps the four guarantees the Loop contract defines: it is 
 
 - **Port**: the contract below. It speaks only of *session*, *handle*, *state* and *instruction*; tabs, panes, workspaces and sockets stay inside an adapter.
 - **Provider**: an implementation, named by a literal (`herdr`, `fake`; later `herdr-core`). Adding one adds a literal, not a port change.
-- **Selection**: every `imm-session` call names its provider with `--provider`. Nothing is auto-detected, and one provider never stands in for another. This is not a Host registry or dispatcher (ADR 0004 Decision 5): it chooses where one already-decided Executor session runs, and owns no routing.
+- **Selection**: every `imm-kernel session` call names its provider with `--provider`. Nothing is auto-detected, and one provider never stands in for another. This is not a Host registry or dispatcher (ADR 0004 Decision 5): it chooses where one already-decided Executor session runs, and owns no routing.
 - **Handle**: opaque; only the adapter that minted it decodes it. Handles are not persisted by the runtime and are not authority.
 - **State**: `working | blocked | idle | done | error | unknown`, each with a provenance `detected | reported | none`. `error` is a Host that stopped on an error it reported (a usage limit, a crashed turn); like `blocked` it accepts no instruction.
 
@@ -33,7 +33,7 @@ A provider missing any of these, or implementing another port protocol, is refus
 
 ### Optional capabilities
 
-A missing optional capability takes its degrade path, and the degrade is stated in the `imm-session` result. `admitSessionProvider` names the missing ones.
+A missing optional capability takes its degrade path, and the degrade is stated in the `imm-kernel session` result. `admitSessionProvider` names the missing ones.
 
 | Capability | Degrade when absent |
 | --- | --- |
@@ -43,8 +43,8 @@ A missing optional capability takes its degrade path, and the degrade is stated 
 | `snapshot` | `reconcile`; a mismatch is `unknown` and wakes the user |
 | `manageWorktree` | None: the session runs in the caller's existing working directory |
 | `reportState` | Provider detection only; a provider whose only state source is self-report must declare it in the admission matrix |
-| `attachSession` | No effect on Parent scheduling; `imm-session attach` refuses with `provider_unavailable` |
-| `runCommand` | A command (not an agent) runs in a new watched session and returns its exit status once finished. Without it, a caller runs the command as a plain process; `imm-session run` refuses with `provider_unavailable` |
+| `attachSession` | No effect on Parent scheduling; `imm-kernel session attach` refuses with `provider_unavailable` |
+| `runCommand` | A command (not an agent) runs in a new watched session and returns its exit status once finished. Without it, a caller runs the command as a plain process; `imm-kernel session run` refuses with `provider_unavailable` |
 
 The port carries no result. A caller that needs one from a session uses the result slot (`runtime/session_result_slot.ts`, ADR 0038 addendum #565 and its receipt-submission addendum): `<cwd>/.imm/state/sessions/<id>/` inside the session's own working directory, ignored by its own `*` file, holding the caller's brief and one result file. On Claude Code and Antigravity the runtime writes that file through the Immune-Brain MCP tool submit_session_result, because a worktree under `.git/` refuses an agent write; Pi's reviewer writes it with its own tool. The caller reads the result after the session is idle or done and validates it; release removes the slot. The slot is not a port capability and no provider implements it: the Parent runs the session commands, handles are opaque and never persisted, and every provider's session already runs in its `cwd`, so reading a file there needs no provider.
 
@@ -52,10 +52,10 @@ The port carries no result. A caller that needs one from a session uses the resu
 
 `invalid_input`, `provider_unavailable`, `protocol_mismatch`, `not_owned`, `state_refused`, `start_failed`, `close_unproven`, `provider_error`. A `provider_error` proves nothing about delivery: observe before repeating.
 
-### `imm-session`
+### `imm-kernel session`
 
 ```text
-imm-session <verb> --provider herdr|herdr-core [options]
+imm-kernel session <verb> --provider herdr|herdr-core [options]
   probe
   create --cwd <lane_path> --label <name> --host claude-code|pi|antigravity --entry <drive entry> [--resume <handle>] [--env KEY=VALUE]... [-- <host arguments>]
   send <handle> --text <instruction>
@@ -118,9 +118,9 @@ Admission requires `hc schema --json` to state version 0.1.19 or newer, protocol
 | `subscribeEvents`, `snapshot`, `manageWorktree`, `waitForState` | Not implemented | Degrade as above; core offers `events.subscribe`, and no snapshot |
 | `reportState` | Not applicable | The Host reports OSC 7501 itself |
 
-## Provider registry and session keys (S2)
+## Session provider dispatch and session keys (S2 / C2)
 
-`runtime/session/provider_registry.ts` registers one descriptor per provider with a pure environment check, recovery text, adapter factory, and role admissions. `resolveSessionProvider({ role, providers, host, env, registry })` is pure (zero I/O): it selects the first configured provider whose env check holds and whose `roles.executor` admits `host` with `find_by_key: true` and `workspace: "local_path"`, or returns `lane_session_unavailable` listing per-provider reasons and recoveries. `herdr` requires `HERDR_ENV=1` and non-empty `HERDR_WORKSPACE_ID` and admits `claude-code`, `pi`, `antigravity` with `find_by_key: true` and `exit_proof: true`; `herdr-core` admits no executor host and `exit_proof: false` until #495; `fake` stays test-only and excluded from config registration.
+`runtime/session/cli.ts` dispatches directly to the built-in providers (`herdr` and `herdr-core`) via `resolveSessionProviderByName(name, env)` instead of reading `provider_registry.ts` or `session_providers` configuration. `herdr` requires `HERDR_ENV=1` and non-empty `HERDR_WORKSPACE_ID` (`find_by_key: true`, `exit_proof: true`); `herdr-core` remains selectable with `--provider herdr-core` (`exit_proof: false` until #495); unknown provider names fail closed with `invalid_input`.
 
 `CreateSessionInput` gains optional `session_key` (`[a-z0-9-]{1,64}`) bound into session identity (`herdr`: tab label suffix `[imm:<session_key>]`; omitting keeps random-token behavior). `herdrAgentName` uses the trailing 12 characters so sibling keys sharing a prefix never collide. The port gains `findSession(session_key)`, which returns the live handle or `not_found`, and idempotent `closeWithProof(handle, session_key)`, which verifies live `[imm:<session_key>]` ownership before closing and proves exit on crash re-entry when the pane is gone and `findSession` reports `not_found`; a mismatched key returns `not_owned` without closing.
 

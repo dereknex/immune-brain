@@ -34,7 +34,7 @@ function pluginRootAbove(dir: string): string | null {
 
 /**
  * The Claude plugin root this runtime was loaded from, so a claude-code reviewer
- * loads the same `authority-review` skill as the Kernel's review contract (#426 F13).
+ * loads the same `authority-review` prompt and MCP server as the Kernel's review contract (#426 F13).
  * Null when no Claude plugin manifest sits above the runtime (the Antigravity copy).
  */
 export function runtimeClaudePluginDir(start: string = runningRuntimeSource()): string | null {

@@ -1488,7 +1488,7 @@ describe("S5 bounded publication recovery", () => {
 		}
 		// The Planner contract still owns Initiative publication, unchanged here.
 		expect(readFileSync(resolve(import.meta.dir, "../plugins/immune-brain/dist/draw-up.md"), "utf8")).toContain(
-			"imm-tracker publish-initiative --stdin --json",
+			"imm-kernel tracker publish-initiative --stdin --json",
 		);
 	});
 });

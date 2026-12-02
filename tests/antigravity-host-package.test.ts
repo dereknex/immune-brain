@@ -41,7 +41,7 @@ const ROLES = [
 	"immune-brain-review-verifier",
 	"immune-brain-ui-review",
 ];
-const SKILLS = ["authority-review", "clarify", "design-review", "draw-up", "drive", "fix-pr", "prune-docs", "prune-tests", "revisit", "slim"];
+const SKILLS = ["draw-up", "drive", "fix-pr"];
 
 const scratch: string[] = [];
 function scratchDir(label: string): string {
@@ -440,7 +440,7 @@ describe("Antigravity relocatable closure (AC3)", () => {
 		const workspace = scratchDir("cli-workspace");
 		spawnSync("git", ["init", "-q", "."], { cwd: workspace });
 		const bunEnv = { ...env, PATH: process.env.PATH ?? "" };
-		const plan = spawnSync(join(copy, "bin/imm-plan"), ["--routing-status", "--json"], { cwd: workspace, env: bunEnv, encoding: "utf8" });
+		const plan = spawnSync(join(copy, "bin/imm-kernel"), ["routing-status", "--json"], { cwd: workspace, env: bunEnv, encoding: "utf8" });
 		expect(plan.status).toBe(0);
 		expect(JSON.parse(plan.stdout)).toHaveProperty("policy_status");
 		const before = readdirSync(workspace).sort();
@@ -600,19 +600,19 @@ describe("Antigravity distribution, version and generated outputs (AC4)", () => 
 		}, 120_000);
 
 		it("detects changed source, a missing output and a stale extra output without writing", () => {
-			const clarify = join(fixture, "plugins/immune-brain/skills/clarify/SKILL.md");
-			const source = readFileSync(clarify, "utf8");
-			const output = join(fixture, ANTIGRAVITY_ROOT, "skills/clarify/SKILL.md");
+			const drawUp = join(fixture, "plugins/immune-brain/skills/draw-up/SKILL.md");
+			const source = readFileSync(drawUp, "utf8");
+			const output = join(fixture, ANTIGRAVITY_ROOT, "skills/draw-up/SKILL.md");
 			const generated = readFileSync(output);
 			const extra = join(fixture, ANTIGRAVITY_ROOT, "skills/stale.md");
 
 			try {
-				writeFileSync(clarify, source + "\nchanged\n");
-				expect(() => checkAntigravityPlugin(fixture)).toThrow(`changed generated file: ${ANTIGRAVITY_ROOT}/skills/clarify/SKILL.md`);
-				writeFileSync(clarify, source);
+				writeFileSync(drawUp, source + "\nchanged\n");
+				expect(() => checkAntigravityPlugin(fixture)).toThrow(`changed generated file: ${ANTIGRAVITY_ROOT}/skills/draw-up/SKILL.md`);
+				writeFileSync(drawUp, source);
 
 				rmSync(output);
-				expect(() => checkAntigravityPlugin(fixture)).toThrow(`missing generated file: ${ANTIGRAVITY_ROOT}/skills/clarify/SKILL.md`);
+				expect(() => checkAntigravityPlugin(fixture)).toThrow(`missing generated file: ${ANTIGRAVITY_ROOT}/skills/draw-up/SKILL.md`);
 				writeFileSync(output, generated);
 
 				writeFileSync(extra, "stale");
@@ -625,7 +625,7 @@ describe("Antigravity distribution, version and generated outputs (AC4)", () => 
 				buildAntigravityPlugin(fixture);
 				expect(existsSync(extra)).toBe(false);
 			} finally {
-				writeFileSync(clarify, source);
+				writeFileSync(drawUp, source);
 			}
 		}, 180_000);
 
@@ -683,16 +683,16 @@ describe("Antigravity distribution, version and generated outputs (AC4)", () => 
 	});
 });
 
-describe("authority-review skill", () => {
-	it("ships byte-equal to the shared plugin skill", () => {
-		const shared = resolve(ROOT, "plugins/immune-brain/skills/authority-review/SKILL.md");
-		expect(readFileSync(join(ARTIFACT, "skills/authority-review/SKILL.md"), "utf8")).toBe(readFileSync(shared, "utf8"));
+describe("authority-review prompt", () => {
+	it("ships byte-equal to the shared plugin role prompt", () => {
+		const shared = resolve(ROOT, "plugins/immune-brain/runtime/prompts/authority-review.md");
+		expect(readFileSync(join(ARTIFACT, "dist/role-prompts/authority-review.md"), "utf8")).toBe(readFileSync(shared, "utf8"));
+		expect(readFileSync(join(ARTIFACT, "runtime/prompts/authority-review.md"), "utf8")).toBe(readFileSync(shared, "utf8"));
 	});
 });
 
-// Spec review-cli-stage D11: the Antigravity package ships the CLI reviewer's
-// skill and the verifier agent. The agent allowlist is the set equality above;
-// this suite adds the retired agent's absence as a package-level statement.
+// Spec review-cli-stage D11 / v12-foreground-simplification-s4: the Antigravity package
+// ships the CLI reviewer's role prompt and the verifier agent (never a public authority-review skill).
 describe("retired reviewer agent", () => {
 	const SHIPPED_AGENTS = [
 		"immune-brain-advisory-reviewer.md",
@@ -701,16 +701,18 @@ describe("retired reviewer agent", () => {
 		"immune-brain-ui-review.md",
 	];
 
-	it("ships the authority-review skill and only the shipped agent definitions", () => {
-		expect(existsSync(join(ARTIFACT, "skills/authority-review/SKILL.md"))).toBe(true);
+	it("ships the authority-review role prompt and only the shipped agent definitions", () => {
+		expect(existsSync(join(ARTIFACT, "skills/authority-review/SKILL.md"))).toBe(false);
+		expect(existsSync(join(ARTIFACT, "dist/role-prompts/authority-review.md"))).toBe(true);
 		expect(existsSync(join(ARTIFACT, "agents/immune-brain-review-verifier.md"))).toBe(true);
 		expect(readdirSync(join(ARTIFACT, "agents")).sort()).toEqual(SHIPPED_AGENTS);
 	});
 
-	it("derived-files lists the packaged skill and only the shipped agent definitions", () => {
+	it("derived-files lists the packaged authority-review prompt and only the shipped agent definitions", () => {
 		const derived = JSON.parse(readFileSync(join(ROOT, "docs/agents/derived-files.json"), "utf8")) as { entries: Array<{ outputs: string[] }> };
 		const outputs = derived.entries.flatMap((entry) => entry.outputs);
-		expect(outputs).toContain("plugins/immune-brain-antigravity/skills/authority-review/SKILL.md");
+		expect(outputs).toContain("plugins/immune-brain-antigravity/dist/role-prompts/authority-review.md");
+		expect(outputs).toContain("plugins/immune-brain-antigravity/runtime/prompts/authority-review.md");
 		expect(outputs.filter((path) => path.includes("/agents/")).sort())
 			.toEqual(SHIPPED_AGENTS.map((name) => `plugins/immune-brain-antigravity/agents/${name}`));
 	});

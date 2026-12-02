@@ -4,7 +4,7 @@
 // Review and findings Verification). It speaks only of session, handle, state
 // and instruction; a provider's own vocabulary (tabs, panes, workspaces,
 // sockets) stays inside its adapter. The Kernel never imports this module:
-// callers consume it through `imm-session`.
+// callers consume it through `imm-kernel session`.
 
 export const SUPERVISED_SESSION_PROTOCOL = 1 as const;
 
@@ -120,7 +120,7 @@ export type ReconcileResult = { ok: true; sessions: ReconcileEntry[] } | Refusal
 /**
  * Protocol v1 close proof for `closeSession`: a caller-recorded task identity
  * and canonical ISO-8601 timestamp checked before closing a session handle (the
- * `imm-session close` CLI itself uses `closeWithProof` instead).
+ * `imm-kernel session close` CLI itself uses `closeWithProof` instead).
  */
 export interface CloseRecord {
 	task_id: string;

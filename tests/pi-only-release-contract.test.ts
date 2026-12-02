@@ -1,8 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { loadManifestVersions, validateManifests } from "../scripts/plugin_versioning";
+import { packagedPhaseSkill, recognizePhaseEntry, NO_LOCAL_NAMES } from "../plugins/immune-brain/runtime/assurance/phase_entry";
 
 const ROOT = resolve(import.meta.dir, "..");
 
@@ -47,6 +48,7 @@ describe("Pi-only release contract", () => {
     for (const prefix of [
       "tests/",
       "docs/",
+      "examples/",
       "scripts/",
       "public-release/",
       ".agents/",
@@ -54,6 +56,38 @@ describe("Pi-only release contract", () => {
       ".codex-plugin/",
       ".opencode-plugin/",
     ]) expect(files.some((path: string) => path.startsWith(prefix))).toBe(false);
+  });
+
+  it("V12-S4-A1: ships only draw-up, drive, and fix-pr skills, moves authority-review to runtime/prompts, removes clarify from phase_entry, and exports 6 self-contained standalone skills", () => {
+    const skillDirs = (rel: string) =>
+      readdirSync(resolve(ROOT, rel), { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name)
+        .sort();
+    expect(skillDirs("plugins/immune-brain/skills")).toEqual(["draw-up", "drive", "fix-pr"]);
+    expect(skillDirs("skills")).toEqual(["draw-up", "drive", "fix-pr"]);
+    expect(existsSync(resolve(ROOT, "plugins/immune-brain/runtime/prompts/authority-review.md"))).toBe(true);
+    expect(existsSync(resolve(ROOT, "plugins/immune-brain/dist/role-prompts/authority-review.md"))).toBe(true);
+    expect(existsSync(resolve(ROOT, "plugins/immune-brain/skills/authority-review"))).toBe(false);
+
+    const drawUpDist = readFileSync(resolve(ROOT, "plugins/immune-brain/dist/draw-up.md"), "utf8");
+    expect(drawUpDist).toContain("proportionate inline clarification");
+    expect(drawUpDist).not.toMatch(/returns?\s+to\s+`?clarify`?/i);
+
+    expect(packagedPhaseSkill("clarify")).toBeNull();
+    expect(recognizePhaseEntry("/clarify", NO_LOCAL_NAMES, "pi")).toBeNull();
+    expect(readFileSync(resolve(ROOT, "plugins/immune-brain/runtime/config/migrate.ts"), "utf8")).toContain('"clarify"');
+
+    const standalone = ["clarify", "design-review", "prune-docs", "prune-tests", "revisit", "slim"];
+    for (const name of standalone) {
+      const skillPath = resolve(ROOT, "examples/standalone-skills", name, "SKILL.md");
+      expect(existsSync(skillPath), name).toBe(true);
+      const body = readFileSync(skillPath, "utf8");
+      expect(body).not.toContain("BASELINE.md");
+      expect(body).not.toContain("../../dist/");
+    }
+    const manifest = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8"));
+    expect(manifest.files).not.toContain("examples");
   });
 
   it("root package files omit development and historical source trees", () => {

@@ -22,13 +22,6 @@ const EXPECTED_REPOINTS: Record<string, Record<string, string>> = {
 		resolveLoopRoute: "loop_contract.ts",
 		InternalRole: "role_prompt_bridge.ts",
 	},
-	"tests/plan-validation.test.ts": {
-		PlanValidationError: "plan_core.ts",
-		projectPlanValidation: "plan_core.ts",
-	},
-	"tests/handoff-scope-exclusion.test.ts": {
-		captureGitWorkspaceSnapshot: "workspace_scope.ts",
-	},
 };
 
 const TOKEN_SCAN_PATHS = [

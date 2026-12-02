@@ -4,8 +4,8 @@
 // planning or execution, and a run entry mints the session's entry token (ADR
 // 0025); PreToolUse denies `enroll` and the `drive` Skill without a live run entry, and
 // otherwise leaves an admission carrying that token, which the tool handler
-// consumes by tool-use id. A model Skill call for
-// `draw-up` or `clarify` is never denied and changes no entry state.
+// consumes by tool-use id. A model Skill call for `draw-up` is never denied
+// and changes no entry state.
 import { lstatSync, realpathSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";

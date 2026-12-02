@@ -900,25 +900,6 @@ export function updateRunTerminal(
 		);
 }
 
-/** Record the document relocations a committed record write still owes. */
-export function setPendingRelocations(
-	db: DatabaseSync,
-	runId: string,
-	relocationsJson: string | null,
-): void {
-	db.prepare("UPDATE runs SET pending_relocations_json = ? WHERE run_id = ?").run(
-		relocationsJson,
-		runId,
-	);
-}
-
-export function listPendingRelocations(db: DatabaseSync): KernelRunRow[] {
-	const rows = db
-		.prepare("SELECT * FROM runs WHERE pending_relocations_json IS NOT NULL ORDER BY updated_at, task_id")
-		.all() as Array<Record<string, unknown>>;
-	return rows.map(mapRunRow);
-}
-
 export function markAuditExported(db: DatabaseSync, runId: string, at: string): void {
 	db.prepare("UPDATE runs SET audit_exported_at = ? WHERE run_id = ?").run(at, runId);
 }

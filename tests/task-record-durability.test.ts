@@ -923,7 +923,6 @@ describe("SQLite authority store durability", () => {
           JSON.parse(recordB.record_json) as never,
           readWorkspaceStateRaw(rootB).revision,
           { contract: "assurance_kernel/workspace/v1", current_working: "durability-s" },
-          [],
           a.run_id,
         ),
       ).toThrow(KernelStoreSecurityError);
@@ -1469,46 +1468,6 @@ describe("SQLite authority store durability", () => {
         withKernelStoreLockForTask(root, "durability-x", () => undefined),
       ).not.toThrow();
       expect(existsSync(claimPath)).toBe(true);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test("a committed relocation that never reached the filesystem is recovered before a read", () => {
-    const root = storeRoot();
-    try {
-      storeEnrollFixture(root, "durability-v");
-      const run = withKernelRead(root, (db) => readRunRowByTask(db, "durability-v"))!;
-      // The interrupted freeze state: the record points at the archive path,
-      // the source is still in place and the target was never written.
-      mkdirSync(join(root, "docs/plans"), { recursive: true });
-      const sidecarBytes = "{}\n";
-      writeFileSync(join(root, "docs/plans/durability-v.intent.json"), sidecarBytes);
-      // The record already points at the archive path and the move is recorded
-      // as pending, exactly as an interrupted freeze leaves it.
-      const record = JSON.parse(run.record_json) as Record<string, unknown>;
-      record.intent_ref = {
-        path: "docs/plans/archive/durability-v.intent.json",
-        content_hash: (record.intent_ref as { content_hash: string }).content_hash,
-      };
-      record.artifact_state = "frozen";
-      withKernelTransaction(root, (db) => {
-        db.prepare("UPDATE runs SET pending_relocations_json = ? WHERE run_id = ?").run(
-          JSON.stringify([
-            {
-              from_path: "docs/plans/durability-v.intent.json",
-              to_path: "docs/plans/archive/durability-v.intent.json",
-              content_hash: revisionForContent(sidecarBytes),
-            },
-          ]),
-          run.run_id,
-        );
-      });
-      // The recovery entry completes the recorded move.
-      recoverKernelStoreFollowUps(root, "durability-v");
-      expect(existsSync(join(root, "docs/plans/archive/durability-v.intent.json"))).toBe(true);
-      expect(existsSync(join(root, "docs/plans/durability-v.intent.json"))).toBe(false);
-      expect(withKernelRead(root, (db) => readRunRowByTask(db, "durability-v"))!.pending_relocations_json).toBeNull();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

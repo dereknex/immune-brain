@@ -64,25 +64,18 @@ function routeLine(loader: string, prefix: string): string {
 	return line!;
 }
 
-// The Planner and Brainstorm start on the user's request, by slash command or in
-// natural language (ADR 0020); the other public Skills need an explicit entry.
+// The Planner starts on the user's request, by slash command or in natural language (ADR 0020);
+// the other public packaged Skills (drive, fix-pr) require an explicit entry.
 const REQUEST_TRIGGERED: Record<string, string> = {
 	"draw-up": "Use when the user asks for an Immune-Brain Spec, Plan, or TaskIntent for a repository change.",
-	"clarify": "Use when the user asks to clarify or explore requirements before Immune-Brain planning.",
 };
 
 // These pair explicit entry with weak lexical matches; they assert metadata,
 // not a simulated classifier or a live model's selection rate.
 const TRIGGER_CASES: Array<[name: string, explicit: string, ordinary: string, scope: string]> = [
-	["clarify", "clarify requirements with Immune-Brain", "explain this function", "clarify or explore requirements"],
 	["draw-up", "plan a Spec with Immune-Brain", "fix this bug", "Spec, Plan, or TaskIntent"],
 	["drive", "resume my Immune-Brain task", "continue explaining", "execution or resumption"],
 	["fix-pr", "repair PR feedback with Immune-Brain", "review this function", "GitHub PR review feedback"],
-	["prune-docs", "prune stale docs with Immune-Brain", "explain this document", "stale current documentation"],
-	["slim", "minimize AGENTS.md with Immune-Brain", "what does this instruction mean", "tracked AGENTS.md"],
-	["prune-tests", "prune redundant tests with Immune-Brain", "is this test redundant", "redundant, bloated, or orphaned tests"],
-	["revisit", "review-retro with Immune-Brain", "review this function", "workflow-health retro"],
-	["design-review", "review this interface design with Immune-Brain", "style this component", "design-contract review"],
 ];
 
 
@@ -176,7 +169,7 @@ describe("skill dist consistency", () => {
 				linkedSections(item.skill, route);
 			}
 			const common = linkedSections(item.skill, routeLine(loader, "common:"));
-			if (["clarify", "draw-up", "drive"].includes(item.name)) {
+			if (["draw-up", "drive"].includes(item.name)) {
 				expect(common).toContain("Stage only explicit task-owned paths");
 				expect(common).toContain("Never use `git add .` or `git add -A` in a dirty worktree");
 				expect(common).toContain("Do not create, switch, or delete Git worktrees");
@@ -205,7 +198,7 @@ describe("skill dist consistency", () => {
 		expect(handoff).toContain("Do not invoke the current Host's native Enrollment Tool");
 		expect(handoff).toContain("name a literal-user `drive` entry as the only next step");
 		expect(loader.replace(/\s+/g, " ")).toContain("later stages retain earlier constraints");
-		for (const unrelated of ["visible_actions", "State inventory", "imm-tracker publish-initiative"]) {
+		for (const unrelated of ["visible_actions", "State inventory", "imm-kernel tracker publish-initiative"]) {
 			expect(ordinary).not.toContain(unrelated);
 		}
 		expect(ordinary).toContain("imm-kernel intent author");
@@ -228,15 +221,10 @@ describe("skill dist consistency", () => {
 		expect(revision).not.toContain("current Host's native Enrollment Tool");
 	});
 
-	test("clear framing skips opt-in interrogation and Loop recovery exposes native guards", () => {
-		const brainPath = join(SKILLS_DIR, "clarify/SKILL.md");
-		const brain = read(brainPath);
-		const normal = linkedSections(brainPath, routeLine(brain, "common:"));
-		expect(normal).toContain("zero-question fast path");
-		expect(normal).not.toContain("Seed the fixed framing roots");
-		expect(normal).not.toContain("buildBrainstormEnsembleRequest");
-		expect(linkedSections(brainPath, routeLine(brain, "explicit thorough interrogation:")))
-			.toContain("Seed the fixed framing roots");
+	test("inline clarification fast-path and Loop/repair recovery preserve native guards", () => {
+		const drawUp = read(join(DIST_DIR, "draw-up.md"));
+		expect(drawUp).toContain("zero-question fast path");
+		expect(drawUp).not.toContain("Seed the fixed framing roots");
 		const loopPath = join(SKILLS_DIR, "drive/SKILL.md");
 		const loop = read(loopPath);
 		const steady = linkedSections(loopPath, routeLine(loop, "steady execution:"));
@@ -251,43 +239,10 @@ describe("skill dist consistency", () => {
 		const repairRules = linkedSections(repairPath, routeLine(read(repairPath), "confirmed blocker before editing:"));
 		expect(repairRules).toContain("Never overwrite user data or stop an unrelated process");
 		expect(repairRules).toContain("For each removal, identify the retired behavior or the remaining coverage");
-		expect(normal).not.toContain("Temporary tests name their exit condition");
 		const recovery = linkedSections(loopPath, routeLine(loop, "rework,"));
 		expect(recovery).toContain("For `settlement_unknown`");
 		expect(recovery).toContain("request_authorization");
 		expect(recovery).toContain("never replay the uncertain write");
-	});
-
-	test.each(["default", "roundtable", "adversarial", "exhaustive"])("%s framing inherits clarification, manifest, and handoff guards", (mode) => {
-		const path = join(SKILLS_DIR, "clarify/SKILL.md");
-		const loader = read(path);
-		const framing = linkedSections(path, routeLine(loader, "common:")) +
-			(mode === "exhaustive" ? linkedSections(path, routeLine(loader, "explicit thorough interrogation:")) :
-				mode === "default" ? "" : linkedSections(path, routeLine(loader, "optional research,")));
-		expect(framing).toContain("zero-question fast path");
-		expect(framing).toContain("Do not ask the user to reconfirm decisions reflected without change");
-		expect(framing).toContain("Handoff Manifest");
-		expect(framing).toContain("`BR-REQ-*`");
-		expect(framing).toContain("`BR-SCN-*`");
-		expect(framing).toContain("If a decision delta is still unconfirmed");
-		expect(framing).toContain("omit the handoff manifest");
-		expect(framing).toContain("If gates pass: suggest `draw-up`");
-		if (mode !== "exhaustive") expect(framing).not.toContain("Seed the fixed framing roots");
-	});
-
-	test("maintenance audits stop at manifests and mutation routes expose all guards", () => {
-		for (const name of ["prune-docs", "slim", "prune-tests"]) {
-			const path = join(SKILLS_DIR, name, "SKILL.md");
-			const loader = read(path);
-			const audit = linkedSections(path, routeLine(loader, "common:")) +
-				linkedSections(path, routeLine(loader, "audit or manifest preparation:"));
-			expect(audit).toContain("literal user approves exact manifest");
-			expect(audit).toContain("BLOCKED_ACTIVE_SCOPE");
-			expect(audit).not.toContain("**Revalidate and mutate minimally.**");
-			const mutation = linkedSections(path, routeLine(loader, "approved mutation"));
-			expect(mutation).toContain("Drift blocks that item");
-			expect(mutation).toContain("Managed authority mutation");
-		}
 	});
 
 	test("every public skill has a packaged counterpart", () => {

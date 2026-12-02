@@ -11,7 +11,7 @@ const REGISTRY_PATH = resolve(PLUGIN_ROOT, "skills/registry.yaml")
  * they carry no registry entry. Kept in step with tests/helpers/public-skills.ts;
  * this package's tests must not import from outside the plugin root.
  */
-const INTERNAL_SKILL_NAMES = ["authority-review"]
+const INTERNAL_SKILL_NAMES: readonly string[] = []
 
 interface RegistryEntry {
   name: string
@@ -57,17 +57,11 @@ function distReference(skillPath: string): string | null {
 const registry = parseRegistry(readFileSync(REGISTRY_PATH, "utf-8"))
 
 describe("skill registry consistency", () => {
-  it("publishes the three Managed Skills and six standalone Skills", () => {
+  it("publishes the two Managed Skills and one standalone repair Skill (10 -> 3)", () => {
     expect(registry.map((entry) => entry.name)).toEqual([
-      "clarify",
       "draw-up",
       "drive",
       "fix-pr",
-      "prune-docs",
-      "slim",
-      "prune-tests",
-      "revisit",
-      "design-review",
     ])
   })
 

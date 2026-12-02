@@ -30,14 +30,13 @@ export const PHASE_ENTRY_RECOVERY: Record<typeof RUN_ENTRY_REQUIRED | typeof PHA
 
 const PACKAGED: Record<string, PhaseEntry> = {
 	"draw-up": "plan",
-	"clarify": "plan",
 	"drive": "run",
 };
 const PLUGIN_PREFIX = "immune-brain:";
 const SKILL_PREFIX = "skill:";
 const ALIAS_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 // ADR 0025: only a marked mention in an alias body names a phase Skill, never a bare prose word.
-const SKILL_MENTION = /(?<![A-Za-z0-9_-])(?:\/(?:immune-brain:|skill:)?|immune-brain:|skill:)(draw-up|clarify|drive)(?![A-Za-z0-9_-])/g;
+const SKILL_MENTION = /(?<![A-Za-z0-9_-])(?:\/(?:immune-brain:|skill:)?|immune-brain:|skill:)(draw-up|drive)(?![A-Za-z0-9_-])/g;
 // The Host-expanded form of a slash command, anchored at the start of the prompt.
 const EXPANDED = /^<command-message>[^<]*<\/command-message>\s*<command-name>\/([^\s<]+)<\/command-name>/;
 const RAW = /^\/(\S+)/;
@@ -168,7 +167,7 @@ function refuse(reason_code: typeof RUN_ENTRY_REQUIRED | typeof PHASE_ENTRY_REQU
 
 /**
  * Whether the session's entry state admits one operation. `state` is null when
- * the store could not be read, which refuses `enroll` and the `drive` Skill. The Planner and Brainstorm Skills are never refused.
+ * the store could not be read, which refuses `enroll` and the `drive` Skill. The Planner Skill is never refused.
  * `workspace` is the operation's resolved cwd: omitting it keeps the 2-argument
  * call, and a resolved cwd that drifted from the bound workspace refuses (D4).
  */

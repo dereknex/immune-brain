@@ -55,6 +55,10 @@ Neither CLI is preventively read-only, native Antigravity Review is not
 certified, and both remain `guard-only` on port P5 while `review_host: antigravity`
 remains supported.
 
+**Amendment (ADR 0044, 2026-12-02):** The Pi `--no-extensions --no-skills --no-mcp`
+flags are removed so extension-registered model providers resolve; the Pi
+reviewer keeps only narrowed `--tools`. See ADR 0044's 2026-12-02 amendment.
+
 Accepted by the repository owner for Issue #386 through the decisions recorded
 in `docs/specs/review-cli-stage.spec.md` (BR-REQ-1..7, BR-DEC-1..6, BR-SCN-1/2).
 It records Slices S1-S3 of that Spec; Slice S4 retires what is left of the
@@ -99,7 +103,7 @@ process can be selected by the project and observed by its own output bytes.
      `--allowedTools` restricted to immutable git commands (`git show:*`,
      `git diff:*`, `git log:*`, `git cat-file:*`, `git rev-parse:*`,
      `git ls-tree:*`), `--permission-mode dontAsk`, and no session persistence.
-   - `pi --print --no-session` with `--no-extensions --no-skills --no-mcp`, an
+   - `pi --print --no-session` with (until the ADR 0044 2026-12-02 amendment removed them) `--no-extensions --no-skills --no-mcp`, an
      explicit existing absolute `authority-review/SKILL.md` path (`--skill <path>`),
      and narrowed tools `--tools read,grep,find,ls,bash`. Pi Bash arguments
      cannot be restricted to Git.

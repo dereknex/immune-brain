@@ -429,10 +429,10 @@ describe("imm-session CLI", () => {
 		} finally { rmSync(root, { recursive: true, force: true }); }
 	});
 
-	it("drives create, observe and await through the packaged wrapper", () => {
+	it("drives create, observe and await through the packaged imm-kernel session wrapper", () => {
 		const { env } = subject();
-		const bin = resolve(REPO_ROOT, "plugins/immune-brain/bin/imm-session");
-		const run = (args: string[]) => spawnSync(bin, args, { env, encoding: "utf8" });
+		const bin = resolve(REPO_ROOT, "plugins/immune-brain/bin/imm-kernel");
+		const run = (args: string[]) => spawnSync(bin, ["session", ...args], { env, encoding: "utf8" });
 		const created = run(["create", "--provider", "herdr", "--cwd", "/lanes/a", "--label", "a", "--host", "claude-code", "--entry", "/immune-brain:drive a", "--", "--plugin-dir", "/p"]);
 		expect(created.status).toBe(0);
 		const { handle } = JSON.parse(created.stdout);
@@ -445,12 +445,12 @@ describe("imm-session CLI", () => {
 });
 
 describe("Herdr session_key, findSession and closeWithProof (S2)", () => {
-	it("config-visible registry lists herdr and herdr-core with herdr executor admission", async () => {
-		const { SESSION_PROVIDER_REGISTRY } = await import("../plugins/immune-brain/runtime/session/provider_registry");
-		expect(SESSION_PROVIDER_REGISTRY.map(d => d.name).sort()).toEqual(["herdr", "herdr-core"]);
-		const herdr = SESSION_PROVIDER_REGISTRY.find(d => d.name === "herdr")!;
-		expect(herdr.roles.executor).toMatchObject({ workspace: "local_path", find_by_key: true, exit_proof: true });
-		expect([...herdr.roles.executor!.hosts].sort()).toEqual(["antigravity", "claude-code", "pi"]);
+	it("resolves herdr and herdr-core by name without provider_registry", async () => {
+		const { resolveSessionProviderByName } = await import("../plugins/immune-brain/runtime/session/cli");
+		const herdr = resolveSessionProviderByName("herdr", {});
+		const core = resolveSessionProviderByName("herdr-core", {});
+		expect("provider" in herdr && herdr.provider).toBe("herdr");
+		expect("provider" in core && core.provider).toBe("herdr-core");
 	});
 
 	it("creates a keyed tab carrying [imm:<session_key>]", async () => {

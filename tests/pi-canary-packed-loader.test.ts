@@ -52,18 +52,15 @@ describe("packed artifact loader", () => {
 			const pkgDir = join(dir, "package");
 			for (const f of [
 				"plugins/immune-brain/.pi-extension/imm-canary-work.ts",
-				"plugins/immune-brain/skills/clarify/SKILL.md",
 				"plugins/immune-brain/skills/drive/SKILL.md",
 				"plugins/immune-brain/skills/draw-up/SKILL.md",
-				"plugins/immune-brain/skills/revisit/SKILL.md",
-				"plugins/immune-brain/skills/revisit/scripts/review_retro.ts",
-				"plugins/immune-brain/skills/revisit/scripts/session_evidence.ts",
-				"plugins/immune-brain/skills/revisit/scripts/audit_reader.ts",
+				"plugins/immune-brain/skills/fix-pr/SKILL.md",
+				"plugins/immune-brain/skills/fix-pr/scripts/imm-pr-diag",
 				"plugins/immune-brain/skills/registry.yaml",
-				"plugins/immune-brain/dist/clarify.md",
 				"plugins/immune-brain/dist/drive.md",
 				"plugins/immune-brain/dist/draw-up.md",
-				"plugins/immune-brain/dist/revisit.md",
+				"plugins/immune-brain/dist/fix-pr.md",
+				"plugins/immune-brain/dist/role-prompts/authority-review.md",
 				"plugins/immune-brain/runtime/kernel/canary_application.ts",
 				"plugins/immune-brain/dist/role-prompts/code-review.md",
 			]) {

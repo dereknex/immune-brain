@@ -6,10 +6,8 @@ const ROOT = join(import.meta.dir, "..");
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
 
 const CONTRACTS = [
-	"plugins/immune-brain/skills/clarify/SKILL.md",
 	"plugins/immune-brain/skills/draw-up/SKILL.md",
 	"plugins/immune-brain/skills/drive/SKILL.md",
-	"plugins/immune-brain/dist/clarify.md",
 	"plugins/immune-brain/dist/draw-up.md",
 	"plugins/immune-brain/dist/drive.md",
 	"plugins/immune-brain/BASELINE.md",
@@ -132,9 +130,9 @@ describe("Managed native authority failure contract", () => {
 			expect(protocol).toContain(text);
 		for (const text of ["four-line handle", "review-packet-<operation>.md", "REVIEW_CONTRACT_MISMATCH"])
 			expect(protocol).not.toContain(text);
-		// The retired Agent definition is gone; the skill carries the brief protocol
-		// the CLI reviewer follows (D11). #565 retired the contract-hash stamp.
-		const reviewer = read("plugins/immune-brain/skills/authority-review/SKILL.md");
+		// The retired Agent definition is gone; the role prompt carries the brief protocol
+		// the CLI reviewer follows (D11 / v12-foreground-simplification-s4). #565 retired the contract-hash stamp.
+		const reviewer = read("plugins/immune-brain/runtime/prompts/authority-review.md");
 		expect(reviewer).toContain("ignored result slot");
 		expect(reviewer).not.toContain("review_contract_hash");
 		expect(reviewer).not.toContain("REVIEW_CONTRACT_MISMATCH");

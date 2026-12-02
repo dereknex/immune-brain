@@ -1,6 +1,6 @@
 # Parallel batch lanes
 
-**Status**: candidate; planning only, not execution authority.
+**Status**: Retired — unattended batch/lane subsystem retired (ADR 0043 / v12); kept in place to preserve historical links.
 **Initiative**: 并行批次 Lane 执行
 **Immutable slug**: `parallel-batch-lanes`
 **Carrier**: GitHub, from the repository root `CLAUDE.md` (`Initiative carrier default: github`). Name, slug, and decomposition confirmed by the user on 2026-10-09.

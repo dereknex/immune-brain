@@ -243,22 +243,16 @@ describe.each(SUBJECTS)("Supervised Session Port conformance: %s", (_name, make)
 	});
 });
 
-describe("provider conformance against the registry", () => {
-	it("every registered descriptor under its fake CLI passes, and a claimed capability without the method fails", async () => {
-		const { SESSION_PROVIDER_REGISTRY, checkProviderConformance } = await import("../plugins/immune-brain/runtime/session/provider_registry");
-		expect(SESSION_PROVIDER_REGISTRY.map(d => d.name).sort()).toEqual(["herdr", "herdr-core"]);
-		const subjects: Record<string, () => Subject> = { herdr: () => herdrSubject(), "herdr-core": () => herdrCoreSubject() };
-		for (const descriptor of SESSION_PROVIDER_REGISTRY) {
-			const subject = subjects[descriptor.name]!();
-			try {
-				expect(checkProviderConformance(descriptor, subject.port)).toEqual({ ok: true });
-			} finally {
-				subject.cleanup();
-			}
-		}
-		const { port } = fakeSubject();
-		const without = { ...port, findSession: undefined, closeWithProof: undefined } as unknown as SupervisedSessionPort;
-		expect(checkProviderConformance(SESSION_PROVIDER_REGISTRY[0]!, without).ok).toBe(false);
+describe("session provider selection by name", () => {
+	it("admits herdr and herdr-core by explicit name and refuses unknown providers", async () => {
+		const { resolveSessionProviderByName } = await import("../plugins/immune-brain/runtime/session/cli");
+		const herdr = resolveSessionProviderByName("herdr", {});
+		const core = resolveSessionProviderByName("herdr-core", {});
+		expect("provider" in herdr && herdr.provider).toBe("herdr");
+		expect("provider" in core && core.provider).toBe("herdr-core");
+		expect(admitSessionProvider(herdr as SupervisedSessionPort)).toMatchObject({ ok: true });
+		expect(admitSessionProvider(core as SupervisedSessionPort)).toMatchObject({ ok: true });
+		expect(resolveSessionProviderByName("fake", {})).toMatchObject({ ok: false, code: "invalid_input" });
 	});
 });
 

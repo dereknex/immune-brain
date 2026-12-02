@@ -14,8 +14,7 @@
  *   afterwards, where an interrupted export stays retryable and can never
  *   reactivate a settled run.
  *
- * File-level helpers still exist for tracked evidence: documentation artifacts
- * (freeze/rework relocation) and the immutable audit pair under `.imm/audit/`.
+ * File-level helpers still exist for tracked audit evidence under `.imm/audit/`.
  */
 import { createHash } from "node:crypto";
 import {
@@ -77,10 +76,8 @@ import {
 	insertOperationRow,
 	insertRunRow,
 	listPendingAuditExports,
-	listPendingRelocations,
 	listTerminalRunRows,
 	markAuditExported,
-	setPendingRelocations,
 	readOperationRow,
 	readRunRowById,
 	readRunRowByTask,
@@ -688,16 +685,6 @@ function convergeFile(
 	return atomicCasWrite(root, relativePath, nextContent, expectedRevision);
 }
 
-// ---------------------------------------------------------------------------
-// Artifact relocation (documentation artifacts only; S2 removes the relocation).
-// ---------------------------------------------------------------------------
-
-export interface ArtifactRelocationV1 {
-	from_path: string;
-	to_path: string;
-	content_hash: string;
-}
-
 interface WorkspaceTransactionV2 {
 	contract: "assurance_kernel/workspace_transaction/v2";
 	task_id: string;
@@ -705,44 +692,9 @@ interface WorkspaceTransactionV2 {
 	next_record_content: string;
 	expected_workspace_hash: string;
 	next_workspace_content: string;
-	artifact_relocations?: ArtifactRelocationV1[];
 }
 
 export type { WorkspaceTransactionV2 };
-
-function archiveArtifactPath(path: string): string | null {
-	const matched = path.match(/^docs\/(plans|specs)\/([^/]+)$/);
-	return matched ? `docs/${matched[1]}/archive/${matched[2]}` : null;
-}
-
-function assertArtifactRelocation(relocation: ArtifactRelocationV1): void {
-	if (!/^sha256:[a-f0-9]{64}$/.test(relocation.content_hash))
-		throw new KernelStoreSecurityError("artifact relocation content_hash is invalid");
-	if (
-		archiveArtifactPath(relocation.from_path) !== relocation.to_path &&
-		archiveArtifactPath(relocation.to_path) !== relocation.from_path
-	)
-		throw new KernelStoreSecurityError("artifact relocation paths must be one active/archive pair");
-}
-
-function convergeArtifactRelocation(root: string, relocation: ArtifactRelocationV1): void {
-	assertArtifactRelocation(relocation);
-	const fromRevision = currentRevision(root, relocation.from_path);
-	const toRevision = currentRevision(root, relocation.to_path);
-	if (fromRevision === MISSING_REVISION && toRevision === relocation.content_hash) return;
-	if (fromRevision !== relocation.content_hash || toRevision !== MISSING_REVISION)
-		throw new KernelStoreConflictError(
-			`artifact relocation conflict for ${relocation.from_path} -> ${relocation.to_path}`,
-		);
-	const from = safeCandidate(root, relocation.from_path);
-	const to = safeCandidate(root, relocation.to_path);
-	ensureSecureDirectory(root, relative(to.root, dirname(to.path)));
-	assertNoSymlinkSegments(from.root, from.path);
-	assertNoSymlinkSegments(to.root, to.path);
-	renameSync(from.path, to.path);
-	fsyncDirectory(dirname(from.path));
-	if (dirname(from.path) !== dirname(to.path)) fsyncDirectory(dirname(to.path));
-}
 
 // ---------------------------------------------------------------------------
 // Test seams.
@@ -1233,20 +1185,6 @@ function retryPendingAuditExports(root: string, db: DatabaseSync): void {
 	}
 }
 
-/**
- * Converge document relocations that a committed record write still owes.
- * Relocation is a file move, so it runs after COMMIT and stays idempotent:
- * an interruption leaves the committed record authoritative and the move is
- * retried under the next lock.
- */
-function convergePendingRelocations(root: string, db: DatabaseSync): void {
-	for (const run of listPendingRelocations(db)) {
-		const relocations = JSON.parse(run.pending_relocations_json ?? "[]") as ArtifactRelocationV1[];
-		for (const relocation of relocations) convergeArtifactRelocation(root, relocation);
-		setPendingRelocations(db, run.run_id, null);
-	}
-}
-
 /** Settled task evidence: the terminal record and proof of a task's own run. */
 export interface SettledTaskEvidence {
 	/** The run that owns this evidence; `null` for the legacy flat layout. */
@@ -1341,17 +1279,14 @@ export function withKernelStoreLockForTask<T>(
 	validateTaskId(taskId);
 	return withKernelTransaction(root, (db) => {
 		assertNoRetiredFileStore(root, db, taskId);
-		convergePendingRelocations(root, db);
 		retryPendingAuditExports(root, db);
 		return operation();
 	});
 }
 
 /**
- * Converge committed-but-unapplied store work (pending artifact relocations and
- * terminal audit exports) before a Host reads anything the record points at.
- * Both Hosts call this at their mutation entry, so a freeze interrupted between
- * its commit and its file moves completes instead of failing the next read.
+ * Converge committed-but-unapplied terminal audit exports before a Host reads
+ * anything the record points at.
  */
 export function recoverKernelStoreFollowUps(root: string, taskId?: string): void {
 	if (typeof taskId === "string" && taskId.length > 0)
@@ -1365,16 +1300,15 @@ export function withKernelStoreLock<T>(root: string, operation: () => T): T {
 		return operation();
 	});
 	// Deterministic follow-ups run after the authority transaction committed:
-	// document relocation and audit evidence can never roll back or revive an
-	// already settled run, and an interruption stays retryable here.
+	// audit evidence can never roll back or revive an already settled run, and
+	// an interruption stays retryable here.
 	retryStoreFollowUps(root);
 	return result;
 }
 
-/** Converge owed document relocations and interrupted audit exports. */
+/** Converge interrupted terminal audit exports. */
 export function retryStoreFollowUps(root: string): void {
 	withKernelTransaction(root, (db) => {
-		convergePendingRelocations(root, db);
 		retryPendingAuditExports(root, db);
 	});
 }
@@ -1462,7 +1396,6 @@ export function commitTaskRecordLocked(
 	nextRecord: TaskRecord,
 	expectedWorkspaceHash: string,
 	nextWorkspace: WorkspaceState,
-	artifactRelocations: ArtifactRelocationV1[] = [],
 	capabilityRunId?: string,
 	preserveWorkspace = false,
 ): StoredTaskMutationV3 {
@@ -1481,10 +1414,7 @@ export function commitTaskRecordLocked(
 			throw new KernelStoreConflictError(
 				`CAS mismatch for run ${run.run_id}: expected ${expectedRecordHash}, got ${currentRevision}`,
 			);
-		for (const relocation of artifactRelocations) assertArtifactRelocation(relocation);
 		updateRunRecord(db, run.run_id, run.revision, nextRecordContent, timestamp);
-		if (artifactRelocations.length > 0)
-			setPendingRelocations(db, run.run_id, JSON.stringify(artifactRelocations));
 		const workspaceRevision = assertWorkspaceExpectation(db, expectedWorkspaceHash, "workspace");
 		if (preserveWorkspace && readWorkspaceRow(db).current_run_id !== run.run_id)
 			throw new KernelStoreConflictError("history-only mutation requires the current workspace owner");
@@ -1747,8 +1677,6 @@ export function commitTerminalLocked(
 		const identity = runIdentity(db, run);
 		assertRunBinding(identity, { task_id: taskId, run_id: run.run_id }, "terminal settlement");
 		assertCapabilityRun(identity, capabilityRunId, "terminal settlement");
-		for (const relocation of transaction.artifact_relocations ?? [])
-			assertArtifactRelocation(relocation);
 		const workspaceRevision = assertWorkspaceExpectation(
 			db,
 			transaction.expected_workspace_hash,
@@ -1764,8 +1692,6 @@ export function commitTerminalLocked(
 			tombstone.terminalized_at,
 		);
 		writeWorkspaceRow(db, workspaceRevision, null, tombstone.terminalized_at);
-		if ((transaction.artifact_relocations ?? []).length > 0)
-			setPendingRelocations(db, run.run_id, JSON.stringify(transaction.artifact_relocations));
 		insertOperationRow(db, {
 			operation_id: operationId,
 			kind: "terminal",

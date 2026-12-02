@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const script = resolve(import.meta.dir, "../plugins/immune-brain/bin/imm-pr-diag");
+const script = resolve(import.meta.dir, "../plugins/immune-brain/skills/fix-pr/scripts/imm-pr-diag");
 const roots: string[] = [];
 afterEach(() => {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });

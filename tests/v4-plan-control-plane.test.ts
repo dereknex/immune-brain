@@ -23,7 +23,6 @@ import {
 } from "../plugins/immune-brain/runtime/managed_task_routing_policy";
 
 const ROOT = resolve(import.meta.dir, "..");
-const SOURCE_PLAN = resolve(ROOT, "plugins/immune-brain/bin/imm-plan");
 const SOURCE_KERNEL = resolve(ROOT, "plugins/immune-brain/bin/imm-kernel");
 const POLICY = "docs/plans/managed-task-routing-policy.json";
 const roots: string[] = [];
@@ -185,9 +184,11 @@ afterAll(() => {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-describe("v4 imm-plan control plane", () => {
-	it("ships the pure validator closure without either legacy dispatcher", () => {
-		expect(existsSync(join(packedRoot, "plugins/immune-brain/runtime/plan_core.ts"))).toBe(true);
+describe("v4 imm-kernel routing control plane", () => {
+	it("retires plan_core.ts and standalone bin wrappers in source and package", () => {
+		expect(existsSync(join(packedRoot, "plugins/immune-brain/runtime/plan_core.ts"))).toBe(false);
+		expect(existsSync(join(packedRoot, "plugins/immune-brain/bin/imm-plan"))).toBe(false);
+		expect(existsSync(join(packedRoot, "plugins/immune-brain/bin/imm-kernel"))).toBe(true);
 		expect(existsSync(join(packedRoot, "plugins/immune-brain/runtime/immune_brain_runtime.ts"))).toBe(false);
 		expect(existsSync(join(packedRoot, "plugins/immune-brain/runtime/commands/plan.ts"))).toBe(false);
 	});
@@ -214,17 +215,14 @@ describe("v4 imm-plan control plane", () => {
 						expected = {
 							policy_status: "invalid",
 							route: null,
-							v3_new_plan_sync: "allowed",
-							legacy_v3_mode: null,
-							terminal_import: null,
 							worktree_sha256: null,
 							index_sha256: null,
 							ownership: "unavailable",
 							reason_code: "policy_read_unavailable",
 						};
 					}
-					for (const wrapper of sourceAndPacked("plugins/immune-brain/bin/imm-plan")) {
-						const result = run(root, wrapper, ["--routing-status", "--json"]);
+					for (const wrapper of sourceAndPacked("plugins/immune-brain/bin/imm-kernel")) {
+						const result = run(root, wrapper, ["routing-status", "--json"]);
 						expect(result.status).toBe(0);
 						expect(JSON.parse(result.stdout)).toEqual(expected);
 						expect(result.stdout).not.toContain("legacy_validation/v1");
@@ -236,79 +234,32 @@ describe("v4 imm-plan control plane", () => {
 		});
 	}
 
-	it("validates an explicit Plan with dynamic coverage through source and package", () => {
-		withRepo((root) => {
-			for (const wrapper of sourceAndPacked("plugins/immune-brain/bin/imm-plan")) {
-				const result = run(root, wrapper, ["docs/plans/fixture.md", "--json"]);
-				expect(result.status).toBe(0);
-				const payload = JSON.parse(result.stdout);
-				expect(payload.summary).toBe("Control plane fixture");
-				expect(payload.steps).toHaveLength(1);
-				expect(payload.origin_coverage).toEqual({
-					applicable: true,
-					declared_items: 2,
-					mapped_items: 2,
-					unmapped_items: 0,
-					reason_required_without_reason: 0,
-					deferred_or_out_of_scope_without_reason: 0,
-					complete: true,
-				});
-			}
-		});
-	});
-
-	it("rejects missing, malformed, and semantically invalid Plans", () => {
-		withRepo((root) => {
-			writeFileSync(join(root, "docs/plans/malformed.md"), "# no steps\n");
-			writeFileSync(
-				join(root, "docs/plans/invalid.md"),
-				VALID_PLAN.replace("- Verification: `true`", ""),
-			);
-			for (const wrapper of sourceAndPacked("plugins/immune-brain/bin/imm-plan")) {
-				for (const path of ["docs/plans/missing.md", "docs/plans/malformed.md", "docs/plans/invalid.md"]) {
-					const result = run(root, wrapper, [path, "--json"]);
-					expect(result.status).toBe(1);
-					expect(result.stdout).toBe("");
-					expect(result.stderr).toContain("plan_validation_rejected");
-				}
-			}
-		});
-	});
-
-	it("rejects ambiguous arguments before state I/O and keeps retired forms write-free", () => {
+	it("rejects unknown imm-kernel arguments before state I/O and keeps worktree write-free", () => {
 		withRepo((root) => {
 			mkdirSync(join(root, ".imm", "memory"), { recursive: true });
 			writeFileSync(join(root, ".imm", "memory", "current_iteration.json"), "{ corrupt\n");
-			for (const wrapper of sourceAndPacked("plugins/immune-brain/bin/imm-plan")) {
+			for (const wrapper of sourceAndPacked("plugins/immune-brain/bin/imm-kernel")) {
 				const before = snapshotTree(root);
 				const index = git(root, ["ls-files", "-s"]);
 				const status = git(root, ["status", "--porcelain=v1"]);
 				const invalid = run(root, wrapper, ["--wat", "--json"]);
-				expect(invalid.status).toBe(2);
-				expect(invalid.stderr).toContain("invalid_plan_command");
-				assertNoWrites(root, before, index, status);
-				const retired = run(root, wrapper, ["docs/plans/fixture.md", "--sync"]);
-				expect(retired.status).toBe(1);
-				expect(retired.stderr).toContain("v3_storage_retired");
+				expect(invalid.status).not.toBe(0);
 				assertNoWrites(root, before, index, status);
 			}
 		});
 	});
 
-	it("keeps Plan validation advisory and TaskIntent validation independent", () => {
+	it("keeps routing-status and TaskIntent validation write-free in source and package", () => {
 		withRepo((root) => {
 			writeFileSync(join(root, POLICY), policyV1CanonicalBytes());
 			git(root, ["add", POLICY]);
 			writeFileSync(join(root, "docs/plans/invalid.intent.json"), "{}\n");
-			for (const [plan, kernel] of [
-				[SOURCE_PLAN, SOURCE_KERNEL],
-				[
-					join(packedRoot, "plugins/immune-brain/bin/imm-plan"),
-					join(packedRoot, "plugins/immune-brain/bin/imm-kernel"),
-				],
+			for (const kernel of [
+				SOURCE_KERNEL,
+				join(packedRoot, "plugins/immune-brain/bin/imm-kernel"),
 			]) {
 				const before = snapshotTree(root);
-				const valid = run(root, plan, ["docs/plans/fixture.md", "--json"]);
+				const valid = run(root, kernel, ["routing-status", "--json"]);
 				expect(valid.status).toBe(0);
 				expect(existsSync(join(root, ".imm", "tasks"))).toBe(false);
 				const invalidIntent = run(root, kernel, [

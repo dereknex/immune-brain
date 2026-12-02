@@ -25,13 +25,12 @@ var PHASE_ENTRY_RECOVERY = {
 };
 var PACKAGED = {
   "draw-up": "plan",
-  clarify: "plan",
   drive: "run"
 };
 var PLUGIN_PREFIX = "immune-brain:";
 var SKILL_PREFIX = "skill:";
 var ALIAS_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
-var SKILL_MENTION = /(?<![A-Za-z0-9_-])(?:\/(?:immune-brain:|skill:)?|immune-brain:|skill:)(draw-up|clarify|drive)(?![A-Za-z0-9_-])/g;
+var SKILL_MENTION = /(?<![A-Za-z0-9_-])(?:\/(?:immune-brain:|skill:)?|immune-brain:|skill:)(draw-up|drive)(?![A-Za-z0-9_-])/g;
 var EXPANDED = /^<command-message>[^<]*<\/command-message>\s*<command-name>\/([^\s<]+)<\/command-name>/;
 var RAW = /^\/(\S+)/;
 function packaged(name) {
@@ -759,6 +758,19 @@ function inspectIntentTokenPair(prior, current) {
   if (priorIdentity.canonical_root !== currentIdentity.canonical_root)
     throw new Error("intent token canonical root mismatch");
   return { prior: priorIdentity, current: currentIdentity };
+}
+function assertIntentTokenFileIdentity(priorToken, currentToken, options) {
+  const { prior, current } = inspectIntentTokenPair(priorToken, currentToken);
+  if (prior.sidecar_path !== options.expectedPath || current.sidecar_path !== options.expectedPath) {
+    throw new Error(options.pathMessage ?? "intent token sidecar path mismatch");
+  }
+  if (prior.path_dev !== current.path_dev || prior.path_ino !== current.path_ino || prior.fd_dev !== current.fd_dev || prior.fd_ino !== current.fd_ino) {
+    throw new Error(options.swapMessage ?? "intent sidecar identity changed between reads");
+  }
+  if (options.expectedContentHash !== undefined && (prior.intent_content_hash !== options.expectedContentHash || current.intent_content_hash !== options.expectedContentHash)) {
+    throw new Error(options.hashMessage ?? "intent token does not match the committed record intent");
+  }
+  return { prior, current };
 }
 function consumeIntentToken(token) {
   if (!isIntentIdentityToken(token))
@@ -1844,13 +1856,6 @@ function updateRunTerminal(db, runId, state, recordJson, proofJson, updatedAt) {
 			 WHERE run_id = ? AND state = 'active'`).run(state, recordJson, proofJson, updatedAt, updatedAt, runId);
   if (Number(result.changes) !== 1)
     throw new KernelStoreConflictError(`terminal settlement refused for run ${runId}: the run is not active`);
-}
-function setPendingRelocations(db, runId, relocationsJson) {
-  db.prepare("UPDATE runs SET pending_relocations_json = ? WHERE run_id = ?").run(relocationsJson, runId);
-}
-function listPendingRelocations(db) {
-  const rows = db.prepare("SELECT * FROM runs WHERE pending_relocations_json IS NOT NULL ORDER BY updated_at, task_id").all();
-  return rows.map(mapRunRow);
 }
 function markAuditExported(db, runId, at) {
   db.prepare("UPDATE runs SET audit_exported_at = ? WHERE run_id = ?").run(at, runId);
@@ -3596,34 +3601,6 @@ function convergeFile(root, relativePath, expectedRevision, nextContent) {
     throw new KernelStoreConflictError(`transaction conflict for ${relativePath}: expected ${expectedRevision} or ${nextRevision}, got ${actualRevision}`);
   return atomicCasWrite(root, relativePath, nextContent, expectedRevision);
 }
-function archiveArtifactPath(path) {
-  const matched = path.match(/^docs\/(plans|specs)\/([^/]+)$/);
-  return matched ? `docs/${matched[1]}/archive/${matched[2]}` : null;
-}
-function assertArtifactRelocation(relocation) {
-  if (!/^sha256:[a-f0-9]{64}$/.test(relocation.content_hash))
-    throw new KernelStoreSecurityError("artifact relocation content_hash is invalid");
-  if (archiveArtifactPath(relocation.from_path) !== relocation.to_path && archiveArtifactPath(relocation.to_path) !== relocation.from_path)
-    throw new KernelStoreSecurityError("artifact relocation paths must be one active/archive pair");
-}
-function convergeArtifactRelocation(root, relocation) {
-  assertArtifactRelocation(relocation);
-  const fromRevision = currentRevision(root, relocation.from_path);
-  const toRevision = currentRevision(root, relocation.to_path);
-  if (fromRevision === MISSING_REVISION && toRevision === relocation.content_hash)
-    return;
-  if (fromRevision !== relocation.content_hash || toRevision !== MISSING_REVISION)
-    throw new KernelStoreConflictError(`artifact relocation conflict for ${relocation.from_path} -> ${relocation.to_path}`);
-  const from = safeCandidate(root, relocation.from_path);
-  const to = safeCandidate(root, relocation.to_path);
-  ensureSecureDirectory(root, relative2(to.root, dirname3(to.path)));
-  assertNoSymlinkSegments(from.root, from.path);
-  assertNoSymlinkSegments(to.root, to.path);
-  renameSync2(from.path, to.path);
-  fsyncDirectory(dirname3(from.path));
-  if (dirname3(from.path) !== dirname3(to.path))
-    fsyncDirectory(dirname3(to.path));
-}
 var auditExportFaultForTest = null;
 function runAuditExportFault() {
   const hook = auditExportFaultForTest;
@@ -3864,14 +3841,6 @@ function retryPendingAuditExports(root, db) {
     markAuditExported(db, run.run_id, nowIso());
   }
 }
-function convergePendingRelocations(root, db) {
-  for (const run of listPendingRelocations(db)) {
-    const relocations = JSON.parse(run.pending_relocations_json ?? "[]");
-    for (const relocation of relocations)
-      convergeArtifactRelocation(root, relocation);
-    setPendingRelocations(db, run.run_id, null);
-  }
-}
 function readSettledTaskEvidence(root, taskId) {
   validateTaskId4(taskId);
   const localRun = withKernelRead(root, (db) => readRunRowByTask(db, taskId));
@@ -3902,7 +3871,6 @@ function withKernelStoreLockForTask(root, taskId, operation) {
   validateTaskId4(taskId);
   return withKernelTransaction(root, (db) => {
     assertNoRetiredFileStore(root, db, taskId);
-    convergePendingRelocations(root, db);
     retryPendingAuditExports(root, db);
     return operation();
   });
@@ -3926,7 +3894,6 @@ function withKernelStoreLock(root, operation) {
 }
 function retryStoreFollowUps(root) {
   withKernelTransaction(root, (db) => {
-    convergePendingRelocations(root, db);
     retryPendingAuditExports(root, db);
   });
 }
@@ -3959,7 +3926,7 @@ function requireActiveRun(db, taskId) {
     throw new KernelStoreConflictError(`task ${taskId} has no workspace claim to mutate`);
   return run;
 }
-function commitTaskRecordLocked(root, taskId, expectedRecordHash, nextRecord, expectedWorkspaceHash, nextWorkspace, artifactRelocations = [], capabilityRunId, preserveWorkspace = false) {
+function commitTaskRecordLocked(root, taskId, expectedRecordHash, nextRecord, expectedWorkspaceHash, nextWorkspace, capabilityRunId, preserveWorkspace = false) {
   validateTaskId4(taskId);
   const nextRecordContent = `${JSON.stringify(nextRecord, null, 2)}
 `;
@@ -3974,11 +3941,7 @@ function commitTaskRecordLocked(root, taskId, expectedRecordHash, nextRecord, ex
     const currentRevision = canonicalRecordHash(recordFromRun(run));
     if (currentRevision !== expectedRecordHash)
       throw new KernelStoreConflictError(`CAS mismatch for run ${run.run_id}: expected ${expectedRecordHash}, got ${currentRevision}`);
-    for (const relocation of artifactRelocations)
-      assertArtifactRelocation(relocation);
     updateRunRecord(db, run.run_id, run.revision, nextRecordContent, timestamp);
-    if (artifactRelocations.length > 0)
-      setPendingRelocations(db, run.run_id, JSON.stringify(artifactRelocations));
     const workspaceRevision = assertWorkspaceExpectation(db, expectedWorkspaceHash, "workspace");
     if (preserveWorkspace && readWorkspaceRow(db).current_run_id !== run.run_id)
       throw new KernelStoreConflictError("history-only mutation requires the current workspace owner");
@@ -4145,14 +4108,10 @@ function commitTerminalLocked(root, taskId, transaction, tombstone, capabilityRu
     const identity = runIdentity(db, run);
     assertRunBinding(identity, { task_id: taskId, run_id: run.run_id }, "terminal settlement");
     assertCapabilityRun(identity, capabilityRunId, "terminal settlement");
-    for (const relocation of transaction.artifact_relocations ?? [])
-      assertArtifactRelocation(relocation);
     const workspaceRevision = assertWorkspaceExpectation(db, transaction.expected_workspace_hash, "workspace");
     const lifecycle = terminalRecord.lifecycle === "done" ? "done" : "stopped";
     updateRunTerminal(db, run.run_id, lifecycle, transaction.next_record_content, proofBytes, tombstone.terminalized_at);
     writeWorkspaceRow(db, workspaceRevision, null, tombstone.terminalized_at);
-    if ((transaction.artifact_relocations ?? []).length > 0)
-      setPendingRelocations(db, run.run_id, JSON.stringify(transaction.artifact_relocations));
     insertOperationRow(db, {
       operation_id: operationId,
       kind: "terminal",
@@ -5908,7 +5867,7 @@ function assertNoEnvelopeEscape(root, stagedPaths, scope, taskId, outOfScope) {
     refuse(mixed);
 }
 function isRuntimeAuthorityPath(path) {
-  return path === ".imm/workspace.json" || path.startsWith(".imm/tasks/") || path.startsWith(".imm/memory/") || path.startsWith(".imm/state/") || path.startsWith(".imm/authority/") || path.startsWith(".imm/journal") || path === "HANDOFF.md";
+  return path === ".imm/workspace.json" || path.startsWith(".imm/tasks/") || path.startsWith(".imm/memory/") || path.startsWith(".imm/state/") || path.startsWith(".imm/authority/") || path.startsWith(".imm/journal");
 }
 function fileFingerprint(root, relativePath) {
   const absolutePath = resolve7(root, relativePath);
@@ -6907,16 +6866,19 @@ function applyTaskAction(input) {
         `action diff_hash ${action.diff_hash} does not match the trusted diff ${trustedDiff.diff_hash}`
       ]);
     const freshRead = readTaskIntent(root, task_id, current.record.intent_ref.path, current.record.intent_snapshot);
-    const { prior: priorIdentity, current: currentIdentity } = inspectIntentTokenPair(prior_intent_token, freshRead.token);
-    if (priorIdentity.sidecar_path !== freshRead.intent_ref.path || currentIdentity.sidecar_path !== freshRead.intent_ref.path)
-      throw new KernelInvariantError([
-        "intent token sidecar path mismatch"
-      ]);
-    if (priorIdentity.path_dev !== currentIdentity.path_dev || priorIdentity.path_ino !== currentIdentity.path_ino || priorIdentity.fd_dev !== currentIdentity.fd_dev || priorIdentity.fd_ino !== currentIdentity.fd_ino)
-      throw new KernelInvariantError([
-        "intent sidecar identity changed between reads"
-      ]);
     const isRevisionAction = action.type === "revise_intent" || action.type === "approve_breaking_intent_revision";
+    let priorIdentity;
+    try {
+      ({ prior: priorIdentity } = assertIntentTokenFileIdentity(prior_intent_token, freshRead.token, {
+        expectedPath: freshRead.intent_ref.path,
+        ...isRevisionAction ? {} : { expectedContentHash: current.record.intent_ref.content_hash }
+      }));
+    } catch (error) {
+      if (error instanceof Error && (error.message === "intent token sidecar path mismatch" || error.message === "intent sidecar identity changed between reads" || error.message === "intent token does not match the committed record intent")) {
+        throw new KernelInvariantError([error.message]);
+      }
+      throw error;
+    }
     if (isRevisionAction) {
       if (priorIdentity.intent_content_hash !== current.record.intent_ref.content_hash)
         throw new KernelInvariantError([
@@ -6925,11 +6887,6 @@ function applyTaskAction(input) {
       if (freshRead.content_hash !== canonicalIntentHash(action.next_intent) || action.next_intent_ref.content_hash !== freshRead.content_hash || action.next_intent.revision !== freshRead.intent.revision)
         throw new KernelInvariantError([
           "fresh intent token does not match the requested next intent"
-        ]);
-    } else {
-      if (priorIdentity.intent_content_hash !== current.record.intent_ref.content_hash || currentIdentity.intent_content_hash !== current.record.intent_ref.content_hash)
-        throw new KernelInvariantError([
-          "intent token does not match the committed record intent"
         ]);
     }
     const privileged = action.type === "record_approval" || action.type === "record_verification" || action.type === "record_review_verifier_dispute" || action.type === "approve_breaking_intent_revision" || action.type === "request_rework" || action.type === "authorize_rework" || action.type === "authorize_review_retry" || action.type === "accept_residual_risk" || action.type === "stop" || action.type === "resolve_user_decision";
@@ -7013,8 +6970,7 @@ function applyTaskAction(input) {
         next_record_content: `${JSON.stringify(nextRecord, null, 2)}
 `,
         expected_workspace_hash: workspace.revision,
-        next_workspace_content: serializeWorkspace(nextWorkspaceState),
-        ...input.artifact_transition ? { artifact_relocations: input.artifact_transition.relocations } : {}
+        next_workspace_content: serializeWorkspace(nextWorkspaceState)
       };
       commitTerminalLocked(root, task_id, transaction, tombstone, authorityRunId, terminalRequestDigest(action));
       return {
@@ -7026,7 +6982,7 @@ function applyTaskAction(input) {
         }
       };
     }
-    return commitTaskRecordLocked(root, task_id, current.revision, nextRecord, workspace.revision, nextWorkspaceState, input.artifact_transition?.relocations, authorityRunId, action.type === "authorize_review_retry");
+    return commitTaskRecordLocked(root, task_id, current.revision, nextRecord, workspace.revision, nextWorkspaceState, authorityRunId, action.type === "authorize_review_retry");
   });
 }
 
@@ -7161,7 +7117,6 @@ function transitionFor(root, record, direction, allowMissingSpec = false) {
     if (boundSpecPath(record.intent_snapshot) && !spec && !allowMissingSpec)
       throw new KernelInvariantError([`source_missing: ${boundSpecPath(record.intent_snapshot)}`]);
     return {
-      relocations: [],
       next_intent_path: activeIntent,
       next_artifact_state: "frozen"
     };
@@ -7169,7 +7124,6 @@ function transitionFor(root, record, direction, allowMissingSpec = false) {
   if (record.artifact_state !== "frozen")
     throw new KernelInvariantError(["artifact restore requires a frozen TaskRecord"]);
   return {
-    relocations: [],
     next_intent_path: activeIntent,
     next_artifact_state: "active"
   };
@@ -7189,9 +7143,20 @@ function createCanaryApplication(registry) {
       if (workspace.state.current_working !== input.task_id)
         throw new KernelInvariantError([`workspace is not owned by task ${input.task_id}`]);
       const fresh = readTaskIntent(input.root, input.task_id, current.record.intent_ref.path, current.record.intent_snapshot);
-      const pair = inspectIntentTokenPair(input.prior_intent_token, fresh.token);
-      if (pair.prior.intent_content_hash !== current.record.intent_ref.content_hash || pair.current.intent_content_hash !== current.record.intent_ref.content_hash || pair.prior.sidecar_path !== current.record.intent_ref.path || pair.current.sidecar_path !== current.record.intent_ref.path || pair.prior.path_dev !== pair.current.path_dev || pair.prior.path_ino !== pair.current.path_ino || pair.prior.fd_dev !== pair.current.fd_dev || pair.prior.fd_ino !== pair.current.fd_ino)
-        throw new KernelInvariantError(["intent token does not bind the active freeze artifact"]);
+      try {
+        assertIntentTokenFileIdentity(input.prior_intent_token, fresh.token, {
+          expectedPath: current.record.intent_ref.path,
+          expectedContentHash: current.record.intent_ref.content_hash,
+          pathMessage: "intent token does not bind the active freeze artifact",
+          swapMessage: "intent token does not bind the active freeze artifact",
+          hashMessage: "intent token does not bind the active freeze artifact"
+        });
+      } catch (error) {
+        if (error instanceof Error && error.message === "intent token does not bind the active freeze artifact") {
+          throw new KernelInvariantError([error.message]);
+        }
+        throw error;
+      }
       const transition = transitionFor(input.root, current.record, "freeze");
       consumeIntentToken(input.prior_intent_token);
       consumeIntentToken(fresh.token);
@@ -7212,7 +7177,7 @@ function createCanaryApplication(registry) {
           }
         ]
       });
-      return commitTaskRecordLocked(input.root, input.task_id, current.revision, nextRecord, workspace.revision, workspace.state, transition.relocations);
+      return commitTaskRecordLocked(input.root, input.task_id, current.revision, nextRecord, workspace.revision, workspace.state);
     });
   }
   function execute(input) {
@@ -7285,125 +7250,75 @@ function createCanaryApplication(registry) {
     };
     let action;
     let capability;
-    switch (operation.op) {
-      case "authorize_review_retry":
-        capability = operation.capability;
-        action = { ...base, type: "authorize_review_retry", intent_content_hash: operation.intent_content_hash, review_contract_hash: operation.review_contract_hash };
-        break;
-      case "record_review_incomplete": {
-        const expected = operation.snapshot;
-        if (expected.record_revision !== snapshot.record_revision || expected.workspace_revision !== snapshot.workspace_revision || expected.intent_content_hash !== snapshot.intent_content_hash || expected.diff_hash !== diffHash)
-          throw new KernelInvariantError(["Review incomplete snapshot changed"]);
-        action = { ...base, type: "record_review_incomplete", intent_content_hash: snapshot.intent_content_hash, turn_budget: operation.turn_budget, inspected_paths: operation.inspected_paths, reason: operation.reason, review_contract_hash: operation.review_contract_hash, ...operation.review_observation ? { review_observation: operation.review_observation } : {} };
-        break;
-      }
-      case "record_finding":
-        action = {
-          ...base,
-          type: "record_finding",
-          finding: {
-            ...operation.finding,
-            status: "open",
-            source: operation.finding.kind === "unresolved_user_decision" ? "kernel" : "execution",
-            review_round: null
-          }
-        };
-        break;
-      case "resolve_finding":
-        action = { ...base, type: "resolve_finding", finding_id: operation.finding_id };
-        break;
-      case "refute_finding":
-        action = {
-          ...base,
-          type: "refute_finding",
-          finding_id: operation.finding_id,
-          attestation_id: operation.attestation_id
-        };
-        break;
-      case "record_verification":
-        capability = operation.capability;
-        action = { ...base, type: "record_verification", verification: canonicalReviewVerification(operation.verification) };
-        break;
-      case "record_review_verifier_dispute":
-        capability = operation.capability;
-        action = {
-          ...base,
-          type: "record_review_verifier_dispute",
-          dispute: canonicalVerifierDispute(operation.dispute),
-          ...operation.verification ? { verification: canonicalReviewVerification(operation.verification) } : {}
-        };
-        break;
-      case "request_rework":
-        capability = operation.capability;
-        action = {
-          ...base,
-          type: "request_rework",
-          findings: operation.findings,
-          ...operation.review_revision ? { review_revision: canonicalReviewRevision(operation.review_revision) } : {},
-          ...operation.verification ? { verification: canonicalReviewVerification(operation.verification) } : {},
-          ...operation.review_observation ? { review_observation: operation.review_observation } : {}
-        };
-        break;
-      case "record_approval":
-        capability = operation.capability;
-        action = { ...base, type: "record_approval", approval: operation.approval, ...operation.review_observation ? { review_observation: operation.review_observation } : {} };
-        break;
-      case "revise_intent":
-        action = {
-          ...base,
-          type: "revise_intent",
-          next_intent: operation.next_intent,
-          next_intent_ref: {
-            path: isLocalIntentPath(snapshot.record.intent_ref.path) ? localIntentSidecarPath(operation.next_intent.task_id) : `docs/plans/${operation.next_intent.task_id}.intent.json`,
-            content_hash: canonicalIntentHash(operation.next_intent)
-          }
-        };
-        break;
-      case "approve_breaking_intent_revision":
-        capability = operation.capability;
-        action = {
-          ...base,
-          type: "approve_breaking_intent_revision",
-          next_intent: operation.next_intent,
-          next_intent_ref: {
-            path: isLocalIntentPath(snapshot.record.intent_ref.path) ? localIntentSidecarPath(operation.next_intent.task_id) : `docs/plans/${operation.next_intent.task_id}.intent.json`,
-            content_hash: canonicalIntentHash(operation.next_intent)
-          }
-        };
-        break;
-      case "complete":
-        action = { ...base, type: "complete" };
-        break;
-      case "stop":
-        capability = operation.capability;
-        action = { ...base, type: "stop", reason: operation.reason };
-        break;
-      case "authorize_rework":
-        capability = operation.capability;
-        action = {
-          ...base,
-          type: "authorize_rework",
-          ...operation.rounds !== undefined ? { rounds: operation.rounds } : {}
-        };
-        break;
-      case "accept_residual_risk":
-        capability = operation.capability;
-        action = { ...base, type: "accept_residual_risk", reason: operation.reason };
-        break;
-      case "resolve_user_decision":
-        capability = operation.capability;
-        action = {
-          ...base,
-          type: "resolve_user_decision",
-          finding_id: operation.finding_id,
-          resolution: operation.resolution
-        };
-        break;
-      default: {
-        const unreachable = operation;
-        throw new KernelInvariantError([
-          `unsupported canary operation: ${String(unreachable.op)}`
-        ]);
+    if ("capability" in operation) {
+      capability = operation.capability;
+      const next_intent_ref = operation.op === "approve_breaking_intent_revision" ? {
+        path: isLocalIntentPath(snapshot.record.intent_ref.path) ? localIntentSidecarPath(operation.next_intent.task_id) : `docs/plans/${operation.next_intent.task_id}.intent.json`,
+        content_hash: canonicalIntentHash(operation.next_intent)
+      } : undefined;
+      action = {
+        ...capabilityActionFor({
+          ...operation,
+          task_id: input.task_id,
+          at,
+          ...next_intent_ref ? { next_intent_ref } : {}
+        }),
+        expected_record_hash: snapshot.record_revision,
+        expected_workspace_hash: snapshot.workspace_revision,
+        diff_hash: diffHash
+      };
+    } else {
+      switch (operation.op) {
+        case "record_review_incomplete": {
+          const expected = operation.snapshot;
+          if (expected.record_revision !== snapshot.record_revision || expected.workspace_revision !== snapshot.workspace_revision || expected.intent_content_hash !== snapshot.intent_content_hash || expected.diff_hash !== diffHash)
+            throw new KernelInvariantError(["Review incomplete snapshot changed"]);
+          action = { ...base, type: "record_review_incomplete", intent_content_hash: snapshot.intent_content_hash, turn_budget: operation.turn_budget, inspected_paths: operation.inspected_paths, reason: operation.reason, review_contract_hash: operation.review_contract_hash, ...operation.review_observation ? { review_observation: operation.review_observation } : {} };
+          break;
+        }
+        case "record_finding":
+          action = {
+            ...base,
+            type: "record_finding",
+            finding: {
+              ...operation.finding,
+              status: "open",
+              source: operation.finding.kind === "unresolved_user_decision" ? "kernel" : "execution",
+              review_round: null
+            }
+          };
+          break;
+        case "resolve_finding":
+          action = { ...base, type: "resolve_finding", finding_id: operation.finding_id };
+          break;
+        case "refute_finding":
+          action = {
+            ...base,
+            type: "refute_finding",
+            finding_id: operation.finding_id,
+            attestation_id: operation.attestation_id
+          };
+          break;
+        case "revise_intent":
+          action = {
+            ...base,
+            type: "revise_intent",
+            next_intent: operation.next_intent,
+            next_intent_ref: {
+              path: isLocalIntentPath(snapshot.record.intent_ref.path) ? localIntentSidecarPath(operation.next_intent.task_id) : `docs/plans/${operation.next_intent.task_id}.intent.json`,
+              content_hash: canonicalIntentHash(operation.next_intent)
+            }
+          };
+          break;
+        case "complete":
+          action = { ...base, type: "complete" };
+          break;
+        default: {
+          const unreachable = operation;
+          throw new KernelInvariantError([
+            `unsupported canary operation: ${String(unreachable.op)}`
+          ]);
+        }
       }
     }
     return applyTaskAction({
@@ -14907,8 +14822,7 @@ async function runDeterministicQa(snapshot, descriptors, options = {}) {
     group.push({ id: item.id, index, descriptor });
     groups.set(key, group);
   }
-  const materialized = options.delivery === "materialized";
-  const baselineHead = materialized ? undefined : options._baseHead ?? (options._frozenTree ? undefined : recordForSnapshot(snapshot).git_base_head);
+  const baselineHead = options._baseHead ?? (options._frozenTree ? undefined : recordForSnapshot(snapshot).git_base_head);
   const baseline = baselineHead ? readQaBaseline(snapshot.root, baselineHead) : null;
   const totalChecks = snapshot.acceptance.length + (baseline?.checks.length ?? 0);
   for (const [offset, check] of (baseline?.checks ?? []).entries()) {
@@ -14918,7 +14832,7 @@ async function runDeterministicQa(snapshot, descriptors, options = {}) {
     groups.set(key, group);
   }
   const tree = options._frozenTree?.tree ?? deliveryTreeForSnapshot(snapshot);
-  const drift = materialized ? null : options._frozenTree ? options._frozenTree.drift ?? (() => []) : (() => {
+  const drift = options._frozenTree ? options._frozenTree.drift ?? (() => []) : (() => {
     const record = recordForSnapshot(snapshot);
     const branchDelivery = usesBranchDelivery(snapshot.root, snapshot.task_id);
     const paths = branchDelivery ? Object.keys(captureGitTaskRevisionSnapshot(snapshot.root, record.intent_snapshot.scope_hint, record.git_base_head, snapshot.task_id).changed_paths) : record.intent_snapshot.scope_hint;
@@ -14991,35 +14905,12 @@ async function runDeterministicQa(snapshot, descriptors, options = {}) {
       stdout_bytes: result ? Buffer.byteLength(result.stdout) : null,
       stderr_bytes: result ? Buffer.byteLength(result.stderr) : null
     }));
-    const delivery = (() => {
-      if (!materialized)
-        return { root: snapshot.root, seal: undefined, cleanup: () => {} };
-      let copy;
-      try {
-        copy = (options._materializeDeliveryWorkspace ?? materializeDeliveryWorkspace)(snapshot.root, tree, options.delivery_parent);
-        return { root: copy.root, seal: copy.seal, cleanup: copy.cleanup };
-      } catch {
-        let reason = "delivery_unavailable";
-        try {
-          copy?.cleanup();
-        } catch {
-          reason = "delivery_cleanup_failed";
-        }
-        throw new QaPreparationError("prepare", ids, reason, diagnostics("prepare", reason));
-      }
-    })();
     const clean = () => {
       let paths;
       try {
-        if (drift) {
-          paths = drift();
-          if (!paths.length)
-            return;
-        } else {
-          if (!options._materializeDeliveryWorkspace)
-            assertDeliveryClean(delivery.root, tree, delivery.seal, environment.writable_paths);
+        paths = drift();
+        if (!paths.length)
           return;
-        }
       } catch {
         paths = undefined;
       }
@@ -15033,13 +14924,13 @@ async function runDeterministicQa(snapshot, descriptors, options = {}) {
       clean();
       let frozen;
       try {
-        frozen = (options._resolveVerificationCommand ?? resolveVerificationCommand)(delivery.root, command, path);
+        frozen = (options._resolveVerificationCommand ?? resolveVerificationCommand)(snapshot.root, command, path);
       } catch {
         throw fail("resolution", "executable_or_cwd_unavailable");
       }
       let result;
       try {
-        result = await (options._runFixedVerification ?? runFixedVerification)(delivery.root, command, frozen, { signal: options.signal, path });
+        result = await (options._runFixedVerification ?? runFixedVerification)(snapshot.root, command, frozen, { signal: options.signal, path });
       } catch (error) {
         if (error instanceof VerificationAbortedError)
           throw error;
@@ -15067,54 +14958,46 @@ async function runDeterministicQa(snapshot, descriptors, options = {}) {
         throw fail("prepare", "execution_metadata_limit_exceeded");
       return result;
     };
+    clean();
+    if (environment.prepare) {
+      const prepareStarted = performance.now();
+      const result = await execute(environment.prepare, "prepare");
+      if (result.exit_code !== 0 || result.timed_out || result.output_limited)
+        throw new QaPreparationError("prepare", ids, result.timed_out ? "timeout" : result.output_limited ? "output_limit" : "nonzero_exit", diagnostics("prepare", result.timed_out ? "timeout" : result.output_limited ? "output_limit" : "nonzero_exit", group, "prepare", Math.round(performance.now() - prepareStarted), result), qaPrepareObservation(environment.prepare.timeout_ms, result.stderr, "working_directory"));
+    }
+    for (const item of group) {
+      const started = performance.now();
+      const progress = (phase, outcome, result) => options.onProgress?.({
+        index: item.index + 1,
+        total: totalChecks,
+        acceptance_id: item.id,
+        phase,
+        elapsed_ms: Math.round(performance.now() - started),
+        diagnostic: diagnostics("check", outcome, [item], "check", Math.round(performance.now() - started), result)[0]
+      });
+      progress("running", "running");
+      const result = await execute(item.descriptor.command, "check", [item]);
+      const failed = result.exit_code !== 0 || result.timed_out || result.output_limited;
+      progress(failed ? "failed" : "passed", result.timed_out ? "timeout" : result.output_limited ? "output_limit" : failed ? "nonzero_exit" : "passed", result);
+      if (failed) {
+        const finding = {
+          id: item.baseline ? qaBaselineFindingId(item.baseline, snapshotDigest(snapshot)) : qaFindingId(item.id, snapshotDigest(snapshot)),
+          kind: "blocking",
+          acceptance_id: item.baseline ? null : item.id,
+          summary: `${item.baseline ? `baseline check ${item.baseline} ` : ""}verification failed (exit ${result.exit_code}${result.timed_out ? ", timed out" : ""}${result.output_limited ? ", output limit" : ""}) stdout=${Buffer.byteLength(result.stdout)}B stderr=${Buffer.byteLength(result.stderr)}B`,
+          findings_digest: ""
+        };
+        findings.push(finding);
+        if (item.baseline)
+          baselineFailures.push({ item, finding, observed: { exit_code: result.exit_code, timed_out: result.timed_out, output_limited: result.output_limited } });
+      }
+    }
     try {
-      clean();
-      if (environment.prepare) {
-        const prepareStarted = performance.now();
-        const result = await execute(environment.prepare, "prepare");
-        if (result.exit_code !== 0 || result.timed_out || result.output_limited)
-          throw new QaPreparationError("prepare", ids, result.timed_out ? "timeout" : result.output_limited ? "output_limit" : "nonzero_exit", diagnostics("prepare", result.timed_out ? "timeout" : result.output_limited ? "output_limit" : "nonzero_exit", group, "prepare", Math.round(performance.now() - prepareStarted), result), qaPrepareObservation(environment.prepare.timeout_ms, result.stderr, materialized ? "isolated_materialization" : "working_directory"));
-      }
-      for (const item of group) {
-        const started = performance.now();
-        const progress = (phase, outcome, result) => options.onProgress?.({
-          index: item.index + 1,
-          total: totalChecks,
-          acceptance_id: item.id,
-          phase,
-          elapsed_ms: Math.round(performance.now() - started),
-          diagnostic: diagnostics("check", outcome, [item], "check", Math.round(performance.now() - started), result)[0]
-        });
-        progress("running", "running");
-        const result = await execute(item.descriptor.command, "check", [item]);
-        const failed = result.exit_code !== 0 || result.timed_out || result.output_limited;
-        progress(failed ? "failed" : "passed", result.timed_out ? "timeout" : result.output_limited ? "output_limit" : failed ? "nonzero_exit" : "passed", result);
-        if (failed) {
-          const finding = {
-            id: item.baseline ? qaBaselineFindingId(item.baseline, snapshotDigest(snapshot)) : qaFindingId(item.id, snapshotDigest(snapshot)),
-            kind: "blocking",
-            acceptance_id: item.baseline ? null : item.id,
-            summary: `${item.baseline ? `baseline check ${item.baseline} ` : ""}verification failed (exit ${result.exit_code}${result.timed_out ? ", timed out" : ""}${result.output_limited ? ", output limit" : ""}) stdout=${Buffer.byteLength(result.stdout)}B stderr=${Buffer.byteLength(result.stderr)}B`,
-            findings_digest: ""
-          };
-          findings.push(finding);
-          if (item.baseline)
-            baselineFailures.push({ item, finding, observed: { exit_code: result.exit_code, timed_out: result.timed_out, output_limited: result.output_limited } });
-        }
-      }
-      try {
-        for (const frozen of groupCommands)
-          if (frozen?.entry)
-            assertCommandIdentity(frozen);
-      } catch {
-        throw new QaPreparationError("integrity", ids, "command_identity_changed", diagnostics("integrity", "command_identity_changed"));
-      }
-    } finally {
-      try {
-        delivery.cleanup();
-      } catch {
-        throw new QaPreparationError("integrity", ids, "delivery_cleanup_failed", diagnostics("integrity", "delivery_cleanup_failed"));
-      }
+      for (const frozen of groupCommands)
+        if (frozen?.entry)
+          assertCommandIdentity(frozen);
+    } catch {
+      throw new QaPreparationError("integrity", ids, "command_identity_changed", diagnostics("integrity", "command_identity_changed"));
     }
   }
   live();
@@ -15232,12 +15115,9 @@ var REVIEW_BINARY = {
   pi: "pi",
   antigravity: "agy"
 };
-function reviewSkillPrompt(profile, briefPath) {
-  if (profile.host === "claude-code")
-    return `/immune-brain:authority-review ${briefPath}`;
-  if (profile.host === "pi")
-    return `/skill:authority-review ${briefPath}`;
-  return `/authority-review ${briefPath}`;
+function reviewContractPrompt(briefPath, moduleDir) {
+  const promptPath = resolveAuthorityReviewPromptPath(moduleDir);
+  return `Read the authority-review contract at ${promptPath} and the per-task review brief at ${briefPath}, follow every rule in the contract, and return your structured JSON verdict.`;
 }
 function verificationInstruction(packetPath) {
   return `Read ${packetPath} and do exactly what it says. Reply with only the JSON it asks for.`;
@@ -15286,12 +15166,12 @@ function reviewSessionRunner(env = process.env) {
   }
   let dir = dirname11(fileURLToPath4(import.meta.url));
   for (let level = 0;level < 5; level++) {
-    const candidate = join21(dir, "bin", "imm-session");
+    const candidate = join21(dir, "bin", "imm-kernel");
     if (existsSync11(candidate))
       return candidate;
     dir = dirname11(dir);
   }
-  throw new ReviewPreparationError("review_transport_unavailable", "imm-session is not shipped beside this runtime", "Reinstall the plugin, then call `advance_assurance`");
+  throw new ReviewPreparationError("review_transport_unavailable", "imm-kernel is not shipped beside this runtime", "Reinstall the plugin, then call `advance_assurance`");
 }
 function git4(root, argv) {
   return execFileSync13("git", argv, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
@@ -15324,7 +15204,7 @@ function agentReviewProfile(agents) {
   const role = agentRole(agents, "reviewer");
   if (!role)
     return null;
-  return { host: role.host, ...role.model ? { model: role.model } : {}, ...role.effort ? { effort: role.effort } : {}, transport: "herdr" };
+  return { host: role.host, ...role.model ? { model: role.model } : {}, ...role.effort ? { effort: role.effort } : {} };
 }
 function isAgentKeyPath(keyPath) {
   return keyPath === "agents" || keyPath.startsWith("agents.");
@@ -15338,10 +15218,9 @@ function withSlot(slot, build) {
   }
 }
 function sessionSpec(runner, label, input) {
-  const command = (verb, ...argv) => [runner, verb, "--provider", "herdr", ...argv].map(shellQuote).join(" ");
+  const command = (verb, ...argv) => [runner, "session", verb, "--provider", "herdr", ...argv].map(shellQuote).join(" ");
   const create = (...resume) => command("create", "--cwd", input.root, "--label", label, "--host", input.host, "--entry", input.entry, ...resume, ...input.hostArgs.length ? ["--", ...input.hostArgs] : []);
   return {
-    transport: "herdr",
     output_path: input.output,
     create_command: create(),
     resume_command: create("--resume", "<handle>"),
@@ -15372,7 +15251,7 @@ function sessionAwaitOutcome(awaitRecord) {
 function sessionPending(outcome, role, submit) {
   if (outcome && "blocked" in outcome)
     return `${role} session is blocked on a dialog: relay it to the user; once they answered it in the session's tab, run \`resume_command\` once if \`create_command\` printed \`entry_submitted: false\` (the entry was never delivered), then \`await_command\` again, then ${submit} once`;
-  return `${role === "reviewer" ? "review" : "verification"} session still running; await it with \`imm-session await\`, then ${submit} once`;
+  return `${role === "reviewer" ? "review" : "verification"} session still running; await it with \`imm-kernel session await\`, then ${submit} once`;
 }
 function sessionAborted(code, ended) {
   return `${code}: the session ended (${ended}) without submitting its receipt; inspect its tab for a denied or failed tool call before dispatching another session`;
@@ -15386,17 +15265,20 @@ function submitToOutput(slotId) {
 function receiptInstruction(host, slotId, output) {
   return host === "pi" ? writeToOutput(output) : submitToOutput(slotId);
 }
-function resolveAuthorityReviewSkillPath(moduleDir = dirname11(fileURLToPath4(import.meta.url))) {
+function resolveAuthorityReviewPromptPath(moduleDir = dirname11(fileURLToPath4(import.meta.url))) {
   const candidates = [
-    resolve18(moduleDir, "../../skills/authority-review/SKILL.md"),
-    resolve18(moduleDir, "../skills/authority-review/SKILL.md"),
-    resolve18(moduleDir, "skills/authority-review/SKILL.md")
+    resolve18(moduleDir, "../prompts/authority-review.md"),
+    resolve18(moduleDir, "../../runtime/prompts/authority-review.md"),
+    resolve18(moduleDir, "../role-prompts/authority-review.md"),
+    resolve18(moduleDir, "../../dist/role-prompts/authority-review.md"),
+    resolve18(moduleDir, "runtime/prompts/authority-review.md"),
+    resolve18(moduleDir, "dist/role-prompts/authority-review.md")
   ];
   for (const candidate of candidates) {
     if (existsSync11(candidate))
       return candidate;
   }
-  throw new Error(`authority-review skill not found from ${moduleDir}`);
+  throw new Error(`authority-review prompt not found from ${moduleDir}`);
 }
 function sessionHostArguments(profile, options = {}) {
   const model = options.model ?? profile.model;
@@ -15417,13 +15299,7 @@ function sessionHostArguments(profile, options = {}) {
       ...profile.effort ? ["--effort", profile.effort] : []
     ];
   if (profile.host === "pi") {
-    const explicitSkill = options.skillPath ?? resolveAuthorityReviewSkillPath();
     return [
-      "--no-extensions",
-      "--no-skills",
-      "--no-mcp",
-      "--skill",
-      explicitSkill,
       "--tools",
       "read,grep,find,ls,bash,write",
       ...modelFlag,
@@ -15522,7 +15398,7 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
     const session = withSlot(slot, () => sessionSpec(sessionRunner, `review ${request.taskId}`.slice(0, 32), {
       root,
       host: profile.host,
-      entry: `${reviewSkillPrompt(profile, slot.brief)}
+      entry: `${reviewContractPrompt(slot.brief)}
 
 ${receiptInstruction(profile.host, slotId, slot.result)}`,
       hostArgs: sessionHostArguments(profile, { pluginDir: runtimeClaudePluginDir() }),

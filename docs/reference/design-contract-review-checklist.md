@@ -1,6 +1,6 @@
 # Design Contract Review Checklist
 
-This checklist gives the `design-review` Skill and the `imm-ui-review` role one
+This checklist gives the standalone `design-review` guide (`examples/standalone-skills/design-review/SKILL.md`) and the `imm-ui-review` role one
 project-specific, read-only review source for design-contract enforcement,
 whole-page composition, implementation hygiene, and style-neutral anti-slop
 review.

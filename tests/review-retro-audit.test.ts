@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { run } from "../plugins/immune-brain/skills/revisit/scripts/review_retro.ts";
+import { run } from "../examples/standalone-skills/revisit/scripts/review_retro.ts";
 
 const REPO = resolve(import.meta.dir, "..");
 const AUDIT_FIXTURES = resolve(import.meta.dir, "fixtures/review-retro-audit/audit");
@@ -226,7 +226,7 @@ describe("revisit input selection", () => {
 
 describe("revisit boundary contract", () => {
 	const adr = readFileSync(join(REPO, "docs/adr/0032-revisit-reads-committed-audit.md"), "utf8");
-	const dist = readFileSync(join(REPO, "plugins/immune-brain/dist/revisit.md"), "utf8");
+	const dist = readFileSync(join(REPO, "examples/standalone-skills/revisit/SKILL.md"), "utf8");
 	const boundary = /## Boundary\n([\s\S]*?)\n## /.exec(dist)![1]!;
 
 	test("ADR 0032 is accepted and states the committed-audit boundary", () => {

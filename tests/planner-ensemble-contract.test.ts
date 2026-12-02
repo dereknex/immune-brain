@@ -34,13 +34,9 @@ describe("planner ensemble contract", () => {
 		expect(content).toContain("strong-model blockers");
 	});
 
-	it("keeps Brainstorm ensemble authority in the packaged contract without local model config", () => {
-		const source = read("plugins/immune-brain/skills/clarify/SKILL.md");
-		// the loader only routes; ensemble authority lives in the canonical contract
-		expect(source).toContain("Brainstorm Ensemble Advisory");
-		expect(source).not.toContain("workflow_models.brainstorm_ensemble");
-
-		const content = read("plugins/immune-brain/dist/clarify.md");
+	it("keeps Brainstorm ensemble authority in the standalone clarify skill without local model config", () => {
+		const content = read("examples/standalone-skills/clarify/SKILL.md");
+		expect(content).toContain("Brainstorm Ensemble Advisory");
 		expect(content).toContain("Brainstorm ensemble");
 		expect(content).not.toContain("workflow_models.brainstorm_ensemble");
 		expect(content).toContain("advisory-only");

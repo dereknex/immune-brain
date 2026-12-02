@@ -1,6 +1,6 @@
 # Resume a single-task Lane batch after an in-Lane intent revision
 
-**Status**: Candidate; plan-only, not enrolled.
+**Status**: Retired — unattended batch/lane subsystem retired (ADR 0043 / v12); kept in place to preserve historical links.
 **Design risk**: High — changes what the persisted batch authorization binding (`plan_digest`) covers after a literal-user revision, adds a validated field to the batch run state record, and changes the resume projection that compares against that binding.
 **Execution posture**: test-first. The parked-resume regression in Issue #500 is reproducible at an existing seam, `tests/single-task-lane-decision.test.ts`, and must fail before the fix lands.
 **Document language**: English, following the Planner document-language default.

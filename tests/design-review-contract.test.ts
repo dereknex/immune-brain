@@ -10,7 +10,7 @@ const read = (path: string): string => readFileSync(resolve(ROOT, path), "utf8")
 /** Whitespace-folded text, so a rule wrapped across lines still matches. */
 const flat = (path: string): string => read(path).replace(/\s+/g, " ");
 
-const CONTRACT = `${PLUGIN}/dist/design-review.md`;
+const CONTRACT = "examples/standalone-skills/design-review/SKILL.md";
 const UX = "docs/reference/ux-heuristic-checklist.md";
 const REVIEW_CHECKLIST = "docs/reference/design-contract-review-checklist.md";
 const AUDIT_RUBRIC = "docs/reference/design-contract-audit-rubric.md";
@@ -246,11 +246,11 @@ describe("design-review orchestration contract", () => {
 			"Method: solo (<reason>)",
 			"inherit_context: false",
 			"sequential",
-			"subagent-dispatch-protocol.md",
+			"subagent dispatch protocol",
 		]);
 		expectAll(section(CONTRACT, "Composition and UX Lens"), ["CRAP", "Gestalt", "Laws of UX", "design-contract-review-checklist.md", "ux-heuristic-checklist.md"]);
-		expectAll(section(CONTRACT, "Contract and Hygiene Lens"), ["DESIGN.md", "dead i18n", "i18n-review-checklist.md", "design-contract-review-checklist.md"]);
-		expect(section(CONTRACT, "Contract Audit Mode")).toContain("design-contract-audit-rubric.md");
+		expectAll(section(CONTRACT, "Contract and Hygiene Lens"), ["DESIGN.md", "dead i18n", "i18n review checklist", "design-contract-review-checklist.md"]);
+		expect(section(CONTRACT, "Contract Audit Mode")).toContain("Design Contract Audit Rubric");
 	});
 
 	test("synthesizes by root cause with hard escalation triggers and the minimal-fix ladder", () => {
@@ -275,30 +275,21 @@ describe("design-review orchestration contract", () => {
 	});
 
 	test("names no outbound report or telemetry endpoint and no write step", () => {
-		for (const path of [CONTRACT, `${PLUGIN}/skills/design-review/SKILL.md`]) {
-			expect(read(path), path).not.toMatch(/https?:\/\//);
-			expect(read(path), path).not.toMatch(/imm-kernel|imm_kernel|submit_review|submit_assurance/);
-		}
+		expect(read(CONTRACT), CONTRACT).not.toMatch(/https?:\/\//);
+		expect(read(CONTRACT), CONTRACT).not.toMatch(/imm-kernel|imm_kernel|submit_review|submit_assurance/);
 	});
 
-	test("relative reference links in the contract and its loaders resolve to a file and heading inside dist", () => {
-		const slug = (heading: string): string =>
-			heading.trim().toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replace(/\s/g, "-");
-		const anchors = (file: string): Set<string> =>
-			new Set(readFileSync(file, "utf8").split("\n").filter((line) => /^#{1,6} /.test(line)).map((line) => slug(line.replace(/^#+ /, ""))));
-		for (const host of [PLUGIN, "plugins/immune-brain-antigravity"]) {
-			const dist = resolve(ROOT, host, "dist");
-			for (const source of [`${host}/dist/design-review.md`, `${host}/skills/design-review/SKILL.md`]) {
-				const base = resolve(ROOT, source, "..");
-				const links = [...read(source).matchAll(/\]\(([^)\s#]+)(?:#([^)\s]*))?\)/g)];
-				expect(links.length, source).toBeGreaterThan(0);
-				for (const [, target, anchor] of links) {
-					const file = resolve(base, target!);
-					expect(file.startsWith(dist), `${source} -> ${target}`).toBe(true);
-					expect(existsSync(file), `${source} -> ${target}`).toBe(true);
-					if (anchor) expect(anchors(file).has(anchor), `${source} -> ${target}#${anchor}`).toBe(true);
-				}
-			}
+	test("standalone design-review contract names only existing reference docs under docs/reference/", () => {
+		const text = read(CONTRACT);
+		for (const doc of [
+			"design-contract-review-checklist.md",
+			"ux-heuristic-checklist.md",
+		]) {
+			expect(text).toContain(doc);
+			expect(existsSync(resolve(ROOT, "docs/reference", doc)), doc).toBe(true);
+		}
+		for (const doc of [UX, REVIEW_CHECKLIST, AUDIT_RUBRIC]) {
+			expect(existsSync(resolve(ROOT, doc)), doc).toBe(true);
 		}
 	});
 });

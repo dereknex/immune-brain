@@ -35,7 +35,9 @@ function read(path: string): string {
 
 describe("internal role-prompt bridge", () => {
 	it("keeps canonical and packaged prompt bytes identical for every Loop role", () => {
-		expect([...ROLE_PROMPT_FILES]).toEqual(ROLES.map((role) => `${role}.md`));
+		expect([...ROLE_PROMPT_FILES].filter((file) => file !== "authority-review.md")).toEqual(ROLES.map((role) => `${role}.md`));
+		expect(ROLE_PROMPT_FILES).toContain("authority-review.md");
+		expect(read("plugins/immune-brain/dist/role-prompts/authority-review.md")).toBe(read("plugins/immune-brain/runtime/prompts/authority-review.md"));
 		for (const role of ROLES) {
 			const source = read(`plugins/immune-brain/runtime/prompts/${role}.md`);
 			const packaged = read(`plugins/immune-brain/dist/role-prompts/${role}.md`);
@@ -48,7 +50,8 @@ describe("internal role-prompt bridge", () => {
 		for (const role of ROLES) {
 			const prompt = loadRolePrompt(role);
 			expect(prompt.toLowerCase()).toContain(`internal role: ${role}`);
-			expect(prompt).not.toContain("skills/");
+			expect(prompt).not.toMatch(/skills\/[^/\s]+\/SKILL\.md/);
+			if (role !== "fix-pr") expect(prompt).not.toContain("skills/");
 		}
 	});
 
@@ -258,7 +261,7 @@ describe("internal role-prompt bridge", () => {
 	it("keeps canonical Loop role dispatch on the internal bridge", () => {
 		const content = read("plugins/immune-brain/dist/drive.md");
 		expect(content.replace(/\s+/g, " ")).toContain("role-boundary route");
-		expect(content.replace(/\s+/g, " ")).toContain("standalone `fix-pr`, `prune-docs`, `slim`, and `prune-tests` are host-native");
+		expect(content.replace(/\s+/g, " ")).toContain("standalone `fix-pr` is a host-native repair entry");
 		expect(content).toContain("never dispatched as the Loop role");
 		expect(content).not.toMatch(/public\s+Skills\s+remain available as rollback shims/);
 		expect(content).not.toContain("dispatch an isolated read-only `imm-qa`");
@@ -288,7 +291,7 @@ describe("internal role-prompt bridge", () => {
 	// promises automatic Lane deletion or recreation, and the restoration gate stays recorded.
 	it("keeps lane preferences out of tracked instruction files and ignores the preset", () => {
 		expect(read(".gitignore").split("\n")).toContain(".imm/lanes.local.json");
-		for (const file of ["AGENTS.md", "IMMUNE.md", "README.md", "README.zh-CN.md"]) {
+		for (const file of ["AGENTS.md", "README.md", "docs/README.zh-CN.md"]) {
 			const content = read(file);
 			for (const retired of ["Lane max parallel", "Lane Executor Host:", "Lane Executor model:", "Lane Executor effort:", "Batch final verification"])
 				expect({ file, retired, present: content.includes(retired) }).toEqual({ file, retired, present: false });

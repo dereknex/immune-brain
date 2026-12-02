@@ -31,23 +31,37 @@ cannot bypass that boundary, QA, Review, authorization, or completion.
 
 ## Clarification supplement
 
-Planner consumes an upstream Brainstorm manifest as closed-world framing and
-must not repeat, reopen, or rewrite confirmed decisions. Consult relevant ADRs
-and rejected Learnings only when an architectural decision, known historical
+Planner owns proportionate inline clarification: resolve repository facts and
+ordinary delegated technical choices directly, and ask only material unresolved
+user-owned decisions. When the user supplies an optional upstream Brainstorm or
+clarification manifest (`BR-*`), consume it as closed-world framing and do not
+repeat, reopen, or rewrite confirmed decisions. Consult relevant ADRs and
+rejected Learnings only when an architectural decision, known historical
 constraint, or conflict with the existing design makes them relevant. Reuse
-upstream evidence; absent relevant history is not a planning blocker. It resolves repository facts, performs reference closure, and owns
-ordinary technical choices:
-component boundaries, internal interfaces, failure behavior, compatibility,
-migration, recovery and rollback, Verification, execution slices, dependencies,
-scope, and delivery risk. Persist that design in the candidate Spec and
-TaskIntent rather than copying the question transcript.
+existing evidence; absent history is not a planning blocker.
 
-Planner may ask only when concrete new evidence exposes an omission, repository
-conflict, or invalidated assumption. Ask the focused decision delta, cite the
-upstream `BR-*` item and new evidence when available, and preserve all unaffected
-decisions. Resolve a local delta here. If the answer reopens multiple product
-branches or changes the overall goal or Scope, stop and return to
-`clarify`.
+For a clear request with no unresolved material decisions, use the zero-question
+fast path without seeding an artificial interview. Otherwise classify each
+unresolved node inline as:
+- **Repository fact**: resolve with bounded, on-demand read-only evidence (or
+  record a blocked fact without turning it into a user preference);
+- **Delegated technical choice** (component boundaries, internal interfaces,
+  failure behavior, compatibility, migration, recovery and rollback,
+  Verification, execution slices, dependencies, scope, and delivery risk):
+  resolve using existing conventions, reversible local probes, or recorded
+  decisions unless it changes the goal, scope, observable behavior,
+  compatibility, risk acceptance, or a protected effect;
+- **Material user-owned decision**: ask every independent question on the
+  currently unblocked frontier together, numbered with grounded options, one
+  recommended answer and reason, accepting bulk approval with explicit
+  exceptions. Hold downstream questions until prerequisites are decided, and
+  persist only settled decisions in the Spec and TaskIntent.
+
+When concrete new evidence exposes an omission, repository conflict, or
+invalidated assumption, ask the focused decision delta inline, cite any
+provided `BR-*` item and new evidence when available, and preserve all
+unaffected decisions. Resolve both local deltas and multi-branch goal or Scope
+changes inline with the user before writing or freezing candidates.
 
 Before handoff, run one handoff completeness check over the closed-world
 manifest: map every upstream item and every required phase exactly once, report
@@ -56,8 +70,8 @@ confirmed outcome and its phases are actually delivered. Upstream items close as
 covered, decisioned, deferred, or out with a reason; a required phase is the
 confirmed outcome itself, so it must be delivered rather than closed out with a
 reason. A reason excuses an upstream item, never a still-required phase: dropping
-one is exactly the silent narrowing this check exists to catch, and the genuine
-reduction is a user decision that returns to `clarify` and changes what
+one is the silent narrowing this check exists to catch, and a genuine scope
+reduction is a user decision clarified inline with the user, which changes what
 was required. The check fails, and the candidate is not handoff-ready, when a
 required phase or upstream item has no mapping, or when the plan conserves a
 smaller deliverable than the confirmed outcome. An outcome-narrowing
@@ -68,14 +82,10 @@ them instead of accepting the reduced deliverable. Coverage is independent of
 question count, so a clear request and an already-confirmed decision still pass
 the same check without acquiring an extra confirmation.
 
-Direct Planner entry remains valid for a clear request and does not require a
-Brainstorm pass. Resolve facts and derive technical design; if an unresolved
-user-owned product decision appears, return to `clarify` rather than
-silently choosing it or starting a second exhaustive interview. A zero-question
-fast path is valid when no clarification supplement is required. Present an
-unchanged result summary as a non-blocking correction window and do not ask the
-user to reconfirm existing decisions. If the summary itself introduces or
-changes a user decision, confirm only that decision delta before finalizing.
+Present an unchanged result summary as a non-blocking correction window and do
+not ask the user to reconfirm existing decisions. If the summary itself
+introduces or changes a user decision, confirm only that decision delta before
+finalizing.
 
 ## Kernel TaskIntent Routing
 
@@ -84,11 +94,10 @@ read-only work remains host-native; file count and local verifier count do not
 create Managed authority. Do not create a planning artifact merely to record
 that a non-mutating request was classified outside Managed.
 
-Before producing a new managed planning artifact, resolve the canonical wrappers
-from the declared Skill location: `../../bin/imm-plan` and
-`../../bin/imm-kernel`. Invoke `imm-plan --routing-status --json` through that
-resolved wrapper and use the resolved `imm-kernel` wrapper for every Kernel
-command below. Do not assume either bare command is available on shell `PATH`.
+Before producing a new managed planning artifact, resolve the canonical CLI
+wrapper from the declared Skill location: `../../bin/imm-kernel`. Invoke
+`imm-kernel routing-status --json` and every Kernel command below through that
+resolved wrapper. Do not assume the bare command is available on shell `PATH`.
 Then route deterministically:
 
 When `intent author` reports `layout_migration_required`, run the resolved
@@ -157,7 +166,7 @@ perform these steps without a separate enablement question:
 2. Run `git add -- docs/plans/managed-task-routing-policy.json` only for the file
    created in this activation. Preserve all other worktree and index changes;
    do not commit, force-add an ignored file, or alter Git configuration.
-3. Re-run `imm-plan --routing-status --json` through the resolved wrapper.
+3. Re-run `imm-kernel routing-status --json` through the resolved wrapper.
    Continue canonical TaskIntent authoring only when `policy_status: active`,
    `route: kernel_task_intent`, and `ownership: tracked_clean` all hold. Report
    automatic activation briefly and continue planning in the same turn.
@@ -277,8 +286,8 @@ per dependency, and report its `overlaps` (each shared entry pair) and
 `parallel_groups`. Parallel recommendations follow that output, which uses the
 same projection as the Batch Plan. Never write "disjoint" or "verified" for
 scopes by hand; when the output shows an overlap the Slices run serially unless
-a revised `scope_hint` removes it. Resolve `../bin/imm-tracker` from this packaged contract; do not assume a bare command is on `PATH`. Submit the entire approved set once through
-`imm-tracker publish-initiative --stdin --json`. Its input contains the confirmed
+a revised `scope_hint` removes it. Resolve `../../bin/imm-kernel` from this packaged contract; do not assume a bare command is on `PATH`. Submit the entire approved set once through
+`imm-kernel tracker publish-initiative --stdin --json`. Its input contains the confirmed
 Initiative slug and goal, Parent projection, and every Child's `slice_id`,
 canonical TaskIntent path, bounded public `acceptance` summaries, and public
 projection. The Parent projection requires
@@ -401,7 +410,7 @@ is closed as completed, the tracker closes the Parent as completed; an open, sto
 or parked Child keeps it open.
 
 For amending an already-published Initiative, the same
-`imm-tracker publish-initiative --stdin --json` operation accepts an optional
+`imm-kernel tracker publish-initiative --stdin --json` operation accepts an optional
 `amendment` input after the literal user approves the changed pending frontier.
 Provide the complete approved pending Tasks plus the complete read-only
 historical Child list, each binding the observed `issue_number`, title, body,
@@ -498,10 +507,10 @@ acceptance.
 ## Core Responsibilities
 
 - **Decomposition**: Convert requirements into one or more TaskIntents. Add a Spec under `docs/specs/` only for complex work. Treat Technical Design as one TaskIntent decomposition dimension alongside outcome, Verification, dependency, risk, rollback, compatibility, and authority.
-- **Outcome Conservation**: The plan conserves the complete confirmed outcome and its required phases. A required phase is delivered, not closed out with a reason; a genuine reduction changes what the user confirmed and returns to `clarify`. A generalized substitution such as full integration becoming a pairwise CLI, or `prototype first` becoming `prototype only`, is a completeness-check failure rather than a valid plan. Each Slice reports its closable result and the remaining gap so an omitted phase is visible instead of implied.
+- **Outcome Conservation**: The plan conserves the complete confirmed outcome and its required phases. A required phase is delivered, not closed out with a reason; a genuine reduction changes what the user confirmed through explicit inline clarification rather than Planner narrowing. A generalized substitution such as full integration becoming a pairwise CLI, or `prototype first` becoming `prototype only`, is a completeness-check failure rather than a valid plan. Each Slice reports its closable result and the remaining gap so an omitted phase is visible instead of implied.
 - **Outcome Focus**: Each TaskIntent owns one independently verifiable outcome. Implementation batches are Executor work, not separately authorized read/edit/run Steps.
 - **Planning granularity**: Keep a coherent outcome together when acceptance, risk, rollback, and authority can settle together. Use the TaskIntent decomposition rules below for independent outcomes. Tokens, compactions, elapsed time, and review rounds are evidence for judgment, not universal gates; candidate file estimates follow the Slice size cap below.
-- **Historical artifacts**: v3 prose Plan mutation is retired. `imm-plan` is a read-only validator for archived Plans; create no new Roadmap, Phase, successor Plan, or State Ledger.
+- **Historical artifacts**: v3 prose Plan and `imm-plan` mutation/validation are retired; create no new Roadmap, Phase, successor Plan, or State Ledger.
 - **Risk-Triggered Exploration**: Before authoring a TaskIntent, resolve only unknowns that could change scope, design, or verification using targeted read-only probes. Internal `arch-explorer` and explicit-lens `advisory-reviewer` roles return evidence without writing the Spec, TaskIntent, or workflow state. Stop probing when outcome, scope, and verification are concrete. Do not use retired Plan termination flags to classify discovery failures.
 - **Simplicity**: Apply the BASELINE Workflow Activation gate first. Non-mutating host-native work creates no Planner artifact. The user's request for a Spec, Plan, or TaskIntent, by slash command or in natural language, starts this Planner phase; other host input stays host-native. Create one coherent outcome instead of expanding ceremony. Ship the smallest edit that solves the problem, and take complexity out before adding anything.
 - **Design-Depth Classification**: Classify change design risk with the smallest sufficient tier: **Low risk** (copy, configuration, trivial rename, or contained local fix) may omit a separate Technical Design; **Medium risk** (non-trivial single-module behavior or internal contract) records affected components, decisions, invariants, failure behavior, and verification implications; **High risk** (cross-module/API/data-flow/state-machine, security, migration, concurrency, architecture ownership, cross-runtime/package-contract, or persisted-state work) records boundaries, interfaces or flow, alternatives, invariants, rollback/compatibility, and verification implications. Medium and High risk require Technical Design in the Spec. Do not classify a change as Low risk when it has a contract, ownership, security, persistence, compatibility, or multi-component concern. Every new or revised Spec records `**Design risk**: Low|Medium|High` with an adjacent rationale.
@@ -601,9 +610,8 @@ states principles; enumeration of cases belongs in tests.
 ## Planning Rules
 
 - **Entry Contract**: Use when Spec/TaskIntent planning is needed. An already enrolled owner remains on its current Kernel authority and resumes only through explicit `drive`; a validated candidate still needs native Enrollment, which only an explicit `drive` entry opens.
-- **Output Language Gate**: Before writing or revising any Spec or Plan, read the project output language policy from `AGENTS.md`, `IMMUNE.md`, or Immune-Brain plugin config. Default Spec and Plan prose to English unless the current user request, project instructions, or host/user preference contains an explicit document-language instruction. A reply-language instruction does not change document language. Keep schema fields, CLI commands, file paths, code identifiers, enum values, JSON keys, and canonical terms such as `Step`, `Plan`, `Spec`, `Verification`, `Discovery cache`, and `Devil's Advocate Audit` literal.
-- **Clarification Supplement**: If an upstream `clarify` manifest exists, verify that every `BR-Q-*` item is resolved and every confirmed framing decision is represented; must not repeat, reopen, or rewrite confirmed decisions. Ask only a focused omission, repository-conflict, or invalidated-assumption delta tied to concrete evidence. Resolve a local delta here; return to `clarify` when it reopens multiple product branches or changes the overall goal or Scope. Finalization requires no unresolved supplement and no unconfirmed decision introduced by Planner.
-- **Planning Bootstrap**: When no upstream `clarify` manifest exists, preserve Direct Planner entry by resolving repository facts and deriving ordinary technical choices. An already-clear request takes the zero-question fast path to a non-blocking correction summary. Discovery of an unresolved user-owned goal, user, scope, behavior, compatibility preference, risk acceptance, or success criterion returns to `clarify`; Planner does not convert product uncertainty into a silent assumption or duplicate Brainstorm's interview.
+- **Output Language Gate**: Before writing or revising any Spec or Plan, read the project output language policy from `AGENTS.md` or Immune-Brain plugin config. Default Spec and Plan prose to English unless the current user request, project instructions, or host/user preference contains an explicit document-language instruction. A reply-language instruction does not change document language. Keep schema fields, CLI commands, file paths, code identifiers, enum values, JSON keys, and canonical terms such as `Step`, `Plan`, `Spec`, `Verification`, `Discovery cache`, and `Devil's Advocate Audit` literal.
+- **Clarification Supplement**: When an optional upstream `BR-*` manifest is supplied, verify that every `BR-Q-*` item is resolved and every confirmed framing decision is represented without repeating, reopening, or rewriting settled decisions. When no upstream manifest exists, resolve repository facts and delegated technical choices directly, take the zero-question fast path for clear requests, and resolve any unresolved material user decision or goal/Scope delta inline with the user before finalizing. Finalization requires zero unresolved clarification items and zero unconfirmed Planner decisions.
 - **Small-scope budget discipline**: Read the named files first for small or
   fixture-sized planning tasks. Read relevant orientation documents and follow
   caller, test, or generated-reference links when a concrete missing fact requires
@@ -634,8 +642,8 @@ states principles; enumeration of cases belongs in tests.
   one.
 - **Layering rules**: When the target repository declares layers, follow `docs/reference/layering-rules.md`. Slice Port work by Port method group, each with its conformance test; state the dependency direction in the slice's acceptance; require an ADR first for a new layer, shared location, or cross-layer dependency; converge mapping to one canonical form plus one projection per host, by subtraction or pointer. For new-host work sequence seams before state machines before packaging. A repository that declares no layers incurs no finding.
 - **Review Mapping**: In-scope rework stays with the enrolled TaskIntent and explicit `drive` entry. Cross-scope findings become a Planner decision delta with concrete missing paths and verification evidence; do not create a successor prose Plan.
-- **Decision Provenance**: Every Spec decision and every acceptance names exactly one source: an upstream `BR-*` ID, repository evidence with a concrete path, or a delegated technical choice as defined by Clarification supplement. The rule applies with or without an upstream Brainstorm manifest, and the source does not have to be a `BR-DEC` item: Direct Planner entry and delegated technical choices stay legitimate sources. A user-owned decision — goal, user, scope, observable behavior, compatibility preference, risk acceptance, or success criterion — that names no source is a defect the Planner removes or returns for clarification under the existing Clarification supplement routes. Simple TaskIntent-only work satisfies the rule when each acceptance traces to the request text and adds no table.
-- **Brainstorm Manifest Mapping**: Record every upstream `BR-*` item in a Spec `Brainstorm Trace` when the work is complex, otherwise on the TaskIntent, mapped to acceptance, a captured decision, or an explicit reason for deferral or exclusion. Resolve every `BR-Q-*` item before handoff. Do not silently narrow confirmed framing. A Spec for work with a user-observable change has a `User scenarios` section. Each scenario keeps its upstream `BR-SCN-<n>` ID; on direct entry each scenario is confirmed in clarification and recorded as Spec-local `SCN-<n>` sourced to that confirmation, and a scenario with no source is a defect the Planner removes or returns for clarification. Each scenario is tagged `automated` with at least one acceptance ID, or `manual` with the reason it cannot be automated; a `manual` scenario may name no acceptance, and the mapping is one-way — an acceptance need not serve a scenario. In a multi-TaskIntent Initiative a scenario belongs to exactly one Slice, the one that first makes it observable, and an `automated` scenario maps only to that Slice's acceptance. `BR-SCN-*` items fall under the existing handoff completeness check like every other `BR-*` item. When the work has no user-observable change, record `no user-visible change` with a one-line reason — in the Spec for complex work, on the TaskIntent goal for simple work — write no scenario section, and `no user-visible change` requires a recorded reason.
+- **Decision Provenance**: Every Spec decision and every acceptance names a grounded source: an optional upstream `BR-*` ID, a confirmed inline clarification choice, repository evidence with a concrete path, or a delegated technical choice as defined by Clarification supplement. A user-owned decision — goal, user, scope, observable behavior, compatibility preference, risk acceptance, or success criterion — that names no source is a defect the Planner removes or clarifies inline before handoff. Simple TaskIntent-only work satisfies the rule when each acceptance traces to the request text and adds no table.
+- **Requirement & Scenario Mapping**: Record every confirmed requirement (and any supplied upstream `BR-*` item) in a Spec trace when the work is complex, otherwise on the TaskIntent, mapped to acceptance, a captured decision, or an explicit reason for deferral or exclusion. Resolve every open question before handoff without silently narrowing confirmed framing. A Spec for work with a user-observable change has a `User scenarios` section. Each scenario keeps its upstream `BR-SCN-<n>` ID when supplied, or uses Spec-local `SCN-<n>` sourced to confirmation, and a scenario with no source is a defect the Planner removes or clarifies inline. Each scenario is tagged `automated` with at least one acceptance ID, or `manual` with the reason it cannot be automated; a `manual` scenario may name no acceptance, and the mapping is one-way — an acceptance need not serve a scenario. In a multi-TaskIntent Initiative a scenario belongs to exactly one Slice, the one that first makes it observable, and an `automated` scenario maps only to that Slice's acceptance. Supplied `BR-SCN-*` items fall under the existing handoff completeness check like every other confirmed item. When the work has no user-observable change, record `no user-visible change` with a one-line reason — in the Spec for complex work, on the TaskIntent goal for simple work — write no scenario section, and `no user-visible change` requires a recorded reason.
 - **Handoff Completeness Check**: Before reporting a candidate as handoff-ready, confirm every upstream item and required phase is mapped exactly once, that required phases are delivered rather than excused by a reason, and that no confirmed outcome was conserved as a smaller deliverable. Reject a narrowed deliverable as a completeness failure; ask again only for a new material delta, never to reconfirm an unchanged clear request or an already-confirmed decision.
 - **Session Lifecycle Ownership**: The user chooses the current or a new session. Tokens, compactions, tool counts, elapsed time, and review rounds never trigger automatic session creation or termination. Recovery uses TaskRecord and the fresh Kernel projection.
 - **Subagents**: Only when optional research is needed, read Research Dispatch and its shared dispatch reference. Default to inline evidence gathering. Plan conditional reviewers such as `security-reviewer` only if their trigger surfaces are explicit; do not manufacture them.
@@ -653,7 +661,7 @@ operation that may have partially succeeded is inspected before it is retried fo
 only its unfinished part. Telemetry and tool-call counts are observational: they
 never justify dropping evidence the question requires, and they are not comparable
 to another session's numbers unless the inputs and environment match.
-- **Planning Quality Gate**: For elevated-risk complex work, verify contract surfaces, compatibility, interruption recovery, rollback, verification strength, and Brainstorm traceability in the Spec. A Medium/High risk Spec also runs the advisory false-compromise check in [docs/reference/planning-quality-gate.md](docs/reference/planning-quality-gate.md) before it is finalized. Simple TaskIntent-only work verifies those properties on the Intent. Do not invoke retired Plan mutation or State Ledger synchronization.
+- **Planning Quality Gate**: For elevated-risk complex work, verify contract surfaces, compatibility, interruption recovery, rollback, verification strength, and requirement traceability in the Spec. A Medium/High risk Spec also runs the advisory false-compromise check in [docs/reference/planning-quality-gate.md](docs/reference/planning-quality-gate.md) before it is finalized. Simple TaskIntent-only work verifies those properties on the Intent. Do not invoke retired Plan mutation or State Ledger synchronization.
 - **Parallel Probes**: Optional read-only probes must have bounded non-overlapping scopes, expected evidence, and no file or authority writes. They are advisory discovery, not persisted Step annotations. Probe failure falls back to inline investigation with a recorded reason.
 
 ## Research Dispatch
@@ -664,7 +672,7 @@ A discovery path that leaves the repository — an external model/provider call 
 
 Use the invoking Host's read-only role-boundary route for bounded
 `arch-explorer` and explicit-lens `advisory-reviewer` routing. Invoke the returned foreground Agent envelope
-exactly. The Parent owns Spec/TaskIntent synthesis, Brainstorm traceability,
+exactly. The Parent owns Spec/TaskIntent synthesis, requirement traceability,
 acceptance, and scope; children return evidence only. On Pi the `arch-explorer` envelope
 uses `subagent_type: "Explore"`; invoke the returned envelope rather than
 constructing another Agent call. On the Claude Host a read-only role is dispatched
@@ -698,9 +706,9 @@ immutable content identity, not by archive relocation. The Spec records outcome,
 decisions, assumptions, Technical Design when required, output language,
 the Medium/High risk Devil's Advocate Audit, and acceptance/test mapping. Low
 risk records outcome, boundary, and concrete verification without the empty
-ceremony. Include a complete Spec `Brainstorm Trace` for complex work that consumes a Brainstorm manifest; simple TaskIntent-only work records the same coverage on the Intent. TaskIntent is authored
+ceremony. Include a complete Spec trace for complex work when consuming an optional upstream manifest; simple TaskIntent-only work records the same coverage on the Intent. TaskIntent is authored
 and validated through `imm-kernel`; do not write a prose iteration Plan or sync
-a State Ledger. Keep historical Plan validation strictly read-only.
+a State Ledger. Keep historical Plan documentation strictly read-only.
 
 ## Output style
 
@@ -713,9 +721,9 @@ a State Ledger. Keep historical Plan validation strictly read-only.
 | Skip TaskIntent validation | Author, stage, and validate the canonical candidate before native Enrollment. |
 | Split one outcome into read/edit/run micro-steps | One TaskIntent owns one closable outcome; Executor owns implementation batches. |
 | Append repair outside scope | Return the complete known scope delta for Kernel revision; do not widen execution. |
-| Drop a brainstorm-confirmed item as "out of scope" without saying so | Closed-world handoff: every `BR-*` ID must be covered, decisioned, deferred, scoped out with reason, or resolved as an assumption. |
+| Drop a confirmed requirement or upstream item as "out of scope" without saying so | Closed-world handoff: every confirmed requirement or supplied `BR-*` ID must be covered, decisioned, deferred, scoped out with reason, or resolved as an assumption. |
 | Conserve a narrower deliverable than the confirmed outcome | **Conservation failure**: a full integration is not a pairwise CLI and `prototype first` is not `prototype only`; the handoff completeness check rejects the reduced deliverable instead of accepting a reason for it. |
-| Finalize dependent planning while brainstorm questions are open | **Clarification Barrier**: Finalization and dependent commitments are blocked until required `BR-Q-*` items are answered. Independent investigation and explicitly unapproved alternative drafts may continue; silence is not consent. |
+| Finalize dependent planning while clarification questions are open | **Clarification Barrier**: Finalization and dependent commitments are blocked until unresolved material user questions are answered inline. Independent investigation and explicitly unapproved alternative drafts may continue; silence is not consent. |
 | Skip adversarial self-review on Medium/High risk because the plan is small | **Devil's Advocate** audit still checks rollback resilience, verification vanity, and spec dilution before the plan is treated as execution-ready. |
 
 ## Red Flags
@@ -725,7 +733,7 @@ a State Ledger. Keep historical Plan validation strictly read-only.
 - An acceptance descriptor names no negative or bound control for its invariant, or its required prerequisite (dependency, simulator, preparation) is absent and still counted as a pass.
 - A required check matches zero tests or is skipped and the run is reported as passing.
 - New work depends on a prose Plan validator, Step activation, or State Ledger.
-- A Brainstorm manifest lacks complete `BR-*` coverage on the Spec (complex) or TaskIntent (simple).
+- A supplied manifest or confirmed requirement lacks complete coverage on the Spec (complex) or TaskIntent (simple).
 - A user-owned Spec decision or acceptance names no source, or names one nobody made.
 - The handoff completeness check passed while a required phase or upstream item is unmapped, or while the plan delivers only part of the confirmed outcome.
 - A Medium/High risk Spec lacks a `Devil's Advocate Audit` covering rollback resilience, verification vanity, and spec dilution detection.
@@ -738,12 +746,12 @@ a State Ledger. Keep historical Plan validation strictly read-only.
 ## Verification
 
 - Validate every candidate through `imm-kernel intent validate <path> --json` after authoring and staging. Require `valid: true` and `enrollment_ready: true` before Enrollment. When `git_base_initialization_required: true`, report that the repository needs its first commit before `drive`, which refuses an unborn HEAD with `git_head_unreadable`. An invalid `git_base` blocks Enrollment and requires Git repair.
-- For complex work, verify Spec design metadata, document language, reference closure, concrete descriptor paths, and complete Brainstorm traceability before handoff. Simple TaskIntent-only work verifies those properties on the Intent.
+- For complex work, verify Spec design metadata, document language, reference closure, concrete descriptor paths, and complete requirement traceability before handoff. Simple TaskIntent-only work verifies those properties on the Intent.
 - Enrollment validates descriptor structure only. Deterministic QA owns descriptor execution after implementation; planning does not run the acceptance suite.
 - Managed execution handoff is Git-tracked TaskIntent author/validate; current-Host native Enrollment follows in `drive`. Do not sync a v3 State Ledger or invoke a missing dispatcher.
 
 ## Next Action
 
-- Gate: Reference closure and clarification are complete; every upstream `BR-*` item is represented; no unresolved user decision remains; Planner-introduced decision deltas are confirmed; the candidate is Git-tracked and validates with `valid: true` and `enrollment_ready: true`; each acceptance has concrete focused verification. Plan-only requests stop here, and so does every other Planner request.
+- Gate: Reference closure and inline clarification are complete; every confirmed requirement (and supplied `BR-*` item) is represented; no unresolved user decision remains; Planner-introduced decision deltas are confirmed; the candidate is Git-tracked and validates with `valid: true` and `enrollment_ready: true`; each acceptance has concrete focused verification. Plan-only requests stop here, and so does every other Planner request.
 - If gates pass: report the validated candidate (and, for an Initiative, the recommended first Task) and name a literal-user `drive` entry as the only next step. Do not invoke the current Host's native Enrollment Tool: Enrollment is the first step of `drive`, and a confirmation of the plan is not that entry.
 - If gates are not met: state which validation failures, unresolved verification paths, or material decision deltas remain; do not name a next skill.

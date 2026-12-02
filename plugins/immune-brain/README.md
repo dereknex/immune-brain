@@ -3,16 +3,13 @@
 Lifecycle skills for agentic engineering: planning, execution, review, QA, and
 learning capture, backed by a deterministic TypeScript workflow runtime.
 
-Each of the nine public Skills is a compact `skills/<name>/SKILL.md`
+Each of the three packaged Skills is a compact `skills/<name>/SKILL.md`
 trigger shim that loads its full instructions from `dist/<name>.md` only on
 invocation. Execution, review, QA, and learning capabilities remain internal
-runtime roles or tools. `fix-pr` is the standalone host-native repair
-entry, `prune-docs` is the standalone host-native document maintenance
-entry, `slim` is the standalone host-native
-agent-instruction maintenance entry, `prune-tests` is the standalone
-host-native test-suite maintenance entry, and `design-review` is the standalone
-host-native read-only UI/UX and design-contract critique entry; Loop's repair
-role remains internal.
+runtime roles or tools, while `fix-pr` is the standalone host-native repair
+entry; Loop's repair role remains internal. Six optional standalone guides
+(`clarify`, `design-review`, `prune-docs`, `slim`, `prune-tests`, `revisit`)
+live separately under `examples/standalone-skills/` outside the runtime package.
 Shared rules live in [`BASELINE.md`](BASELINE.md); current workflow behavior
 lives in the focused modules under [`runtime/`](runtime/), including the Kernel
 authority in `runtime/kernel/` and the assurance coordinator in
@@ -22,27 +19,22 @@ and repair roles; it is not a QA or style-only gate.
 
 ## Public Skill surface
 
-The package exposes nine Skills: `clarify`, `draw-up`, `drive`,
-`fix-pr`, `prune-docs`, `slim`, `prune-tests`, `revisit`, and `design-review`. The first three enter or continue the Managed Path;
-`fix-pr` repairs one PR directly, `prune-docs` prunes stale current
-documentation, `slim` minimizes tracked agent-instruction
-context, `prune-tests` prunes redundant tests without weakening assertions,
-`revisit` reports workflow health from session logs, and `design-review` critiques
-interfaces and design contracts read-only, all without Managed authority. Internal roles
-are dispatched by the runtime through packaged prompts under
-`dist/role-prompts/`; Skill loading never discovers them. Skills use the project's existing files and create only the artifacts
-the user explicitly requested.
+The package exposes three Skills: `draw-up`, `drive`, and `fix-pr`. `draw-up`
+and `drive` enter or continue the Managed Path, while `fix-pr` repairs one PR
+directly without Managed authority. Internal roles are dispatched by the runtime
+through packaged prompts under `dist/role-prompts/` (including
+`authority-review.md`); Skill loading never discovers them. Skills use the
+project's existing files and create only the artifacts the user explicitly
+requested.
 
-Managed Path starts only from explicit `clarify`, `draw-up`, or
-`drive` entry; ordinary host input and standalone `fix-pr`,
-`prune-docs`, `slim`, `prune-tests`, `revisit`, and `design-review` stay
-host-native and are not classified by natural-language routing. `draw-up`
-and `clarify` also start on the user's request for a Spec, Plan,
-TaskIntent or requirement clarification, by slash command or in natural
-language; `drive` starts only from a literal-user entry.
+Managed Path starts only from explicit `draw-up` or `drive` entry; ordinary
+host input and standalone `fix-pr` stay host-native and are not classified by
+natural-language routing. `draw-up` also starts on the user's request for a
+Spec, Plan, TaskIntent, or inline requirement clarification, by slash command or
+in natural language; `drive` starts only from a literal-user entry.
 
 - An active Assurance projection remains authoritative and resumes only when the user explicitly enters `drive`.
-- `clarify` frames ambiguity and `draw-up` plans clear work, each on the user's request.
+- `draw-up` resolves material ambiguity inline and plans repository changes on the user's request.
 - `drive` consumes validated plans and active task recovery; Planner artifacts remain candidates for later literal-user Enrollment in the current Host's native gate.
 - Fast-Track compresses Managed Path without bypassing TaskIntent scope, Enrollment, QA, Review, authorization, or completion.
 - A single-task `drive` enrolls in place in the current worktree through the Host's native confirmation; the unattended batch and its Lanes are retired (ADR 0043 Slice 3), so a multi-task Initiative runs one Child `drive` at a time. See [Execution Loop](dist/drive.md#execution-loop).
@@ -50,7 +42,7 @@ language; `drive` starts only from a literal-user entry.
 ```mermaid
 flowchart LR
   request[request] --> explicit{explicit Managed Skill?}
-  explicit -->|yes| skill[clarify / draw-up / drive]
+  explicit -->|yes| skill[draw-up / drive]
   explicit -->|no| host[host-native]
   owner[active Assurance owner] --> loop[drive recovery]
   skill --> native[Current Host native Enrollment]
@@ -127,19 +119,13 @@ in the next major release.
 
 | Entry | Role | Boundary |
 | ------- | ---- | -------- |
-| `clarify` | brainstorm; framing; canonical | Problem framing only; no implementation or QA closure. |
 | `draw-up` | plan; authority; canonical | Owns plan creation and revision; no executor edits. |
 | `drive` | coordinate; coordinator; canonical | Coordinate the validated plan through execution, review, and settlement; no planning bypass. |
 | `fix-pr` | execute; repair; canonical | Repair one GitHub PR directly; no Managed authority mutation or scope expansion. |
-| `prune-docs` | execute; repair; canonical | Prune stale current documentation after explicit manifest approval; no Managed authority mutation or authority-artifact deletion. |
-| `slim` | execute; repair; canonical | Minimize tracked agent-instruction context after explicit manifest approval; no Managed authority mutation, contract installation, or reference-document creation. |
-| `prune-tests` | execute; repair; canonical | Audit and prune redundant tests after explicit manifest approval; no Managed authority mutation, production-source change, or assertion weakening. |
-| `revisit` | execute; discovery; canonical | Workflow-friction diagnosis from pi session logs and committed audit evidence. Read-only. No Managed Path mutation. |
-| `design-review` | execute; discovery; canonical | Read-only UI/UX and design-contract critique across code, diffs, screenshots, live pages, and DESIGN.md. No source edits or Managed Path mutation. |
 <!-- END GENERATED: skill-registry-role-map -->
 
 The authoritative public role manifest is [`skills/registry.yaml`](skills/registry.yaml).
-It contains the nine user-facing Skill entries; internal role authority
+It contains the three user-facing Skill entries; internal role authority
 and transitions live in the runtime bridge.
 
 ## Review gates
@@ -156,21 +142,21 @@ round before another Review.
 
 ## CLI runtime
 
-`bin/*` wrappers shell into the v4-only CLI entrypoint
-`runtime/v4_runtime.ts` via Bun. The v4 runtime keeps the Kernel
-`imm-kernel` surface (intent author/validate, status, inspect, explicit legacy audit)
-and read-only legacy validation, and keeps the retired `imm-plan` *option*
-wall (`--sync`, `--terminate-current`, …) with its stable `drain_required` /
-`v3_storage_retired` diagnostic. Common entry points:
+`bin/imm-kernel` shells into the single v4-only CLI entrypoint
+`runtime/v4_runtime.ts` via Bun (`imm-plan`, `imm-session`, `imm-tracker`, and
+`imm-pr-diag` are retired as top-level bins; `imm-pr-diag` is internalized under
+`skills/fix-pr/scripts/imm-pr-diag`). Common subcommands:
 
 | Command | Purpose |
 | --------- | --------- |
 | `bin/imm-kernel intent author/validate` | Author or validate host-neutral TaskIntent drafts (sole new-managed-work surface). |
 | `bin/imm-kernel status --json` | Read-only layout and claim status. |
 | `bin/imm-kernel inspect --json` | Read-only Inspect Projection of current Kernel facts. |
+| `bin/imm-kernel routing-status --json` | Read-only Git-owned routing-policy projection. |
+| `bin/imm-kernel session <verb>` | Supervised Session Port CLI for Herdr Review/Verification sessions. |
+| `bin/imm-kernel tracker publish-initiative` | Opt-in, one-way GitHub Issue projection; never grants Kernel authority. |
+| `bin/imm-kernel stats [--json]` | Committed `.imm/audit/` and local SQLite terminal metrics. |
 | `bin/imm-kernel audit --legacy` | Explicit read-only legacy audit projection. |
-| `bin/imm-plan <plan> [--json]` | Read-only legacy validation (mutation `--sync` is retired). |
-| `bin/imm-tracker publish-initiative` | Opt-in, one-way GitHub Issue projection; never grants Kernel authority. |
 
 The eight retired v3 mutating command names and their `bin/` wrappers are fully
 removed, so invoking one now returns the generic

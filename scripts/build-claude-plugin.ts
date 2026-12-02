@@ -17,9 +17,9 @@ const SRC = "plugins/immune-brain/runtime/claude/mcp_server.ts";
 const OUT = "plugins/immune-brain/dist/claude/mcp-server.mjs";
 
 /**
- * The `code-review` role prompt the `authority-review` skill is generated from.
+ * The `code-review` role prompt that `runtime/prompts/authority-review.md` is generated from.
  *
- * The CLI reviewer loads that skill; its body is this prompt plus the static
+ * The CLI reviewer loads that runtime prompt; its body is this prompt plus the static
  * review rules the runtime composes into every Review prompt — which include the
  * `inspected_paths` statement. Nothing is restated by hand, so the skill cannot
  * drift from the instructions a dispatched reviewer is meant to carry.
@@ -27,7 +27,7 @@ const OUT = "plugins/immune-brain/dist/claude/mcp-server.mjs";
 const REVIEWER_PROMPT_SRC = "plugins/immune-brain/runtime/prompts/code-review.md";
 const VERIFIER_PROMPT_SRC = "plugins/immune-brain/runtime/prompts/review-verifier.md";
 const VERIFIER_DEFINITION_OUT = "plugins/immune-brain/agents/immune-brain-review-verifier.md";
-const AUTHORITY_REVIEW_SKILL_OUT = "plugins/immune-brain/skills/authority-review/SKILL.md";
+const AUTHORITY_REVIEW_SKILL_OUT = "plugins/immune-brain/runtime/prompts/authority-review.md";
 
 export function generateVerifierDefinition(root: string): string {
 	return [
@@ -37,23 +37,16 @@ export function generateVerifierDefinition(root: string): string {
 }
 
 /**
- * The packaged `authority-review` skill a CLI reviewer loads (D12).
+ * The runtime `authority-review.md` prompt a CLI reviewer reads (v12).
  *
  * Its body is the `code-review` role prompt and the static review rules — the
  * same inputs `currentReviewContractHash()` hashes — so a reviewer reading the
- * skill carries exactly the contract the Kernel bound. The CLI reviewer loads it
- * through `--plugin-dir` from the runtime's own build, so no in-band contract
- * self-check is needed (#565 retired ADR 0037 D8).
+ * prompt carries exactly the contract the Kernel bound. The CLI reviewer reads it
+ * from the runtime's own build, so no in-band contract self-check is needed (#565).
  */
 export function generateAuthorityReviewSkill(root: string): string {
 	const rolePrompt = readFileSync(resolve(root, REVIEWER_PROMPT_SRC), "utf8").trim();
 	return [
-		[
-			"---",
-			"name: authority-review",
-			"description: Invoked by the drive Review stage with one per-task review brief path. Read that brief and return its structured verdict.",
-			"---",
-		].join("\n"),
 		rolePrompt,
 		...STATIC_REVIEW_RULES,
 		"The brief states the revision to diff, the Review turn budget and the verdict shapes. Return exactly one JSON object, never prose around it; if coverage cannot finish inside the turn budget, return the incomplete shape instead of a coverage finding.",

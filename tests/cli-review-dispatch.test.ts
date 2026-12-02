@@ -15,7 +15,7 @@ import { ClaudeRuntime } from "../plugins/immune-brain/runtime/claude/kernel_por
 import { AntigravityRuntime } from "../plugins/immune-brain/runtime/antigravity/kernel_ports";
 import { PiRuntime } from "../plugins/immune-brain/.pi-extension/pi-host-runtime";
 import { runtimeClaudePluginDir } from "../plugins/immune-brain/runtime/plugin_source_skew";
-import { CLAUDE_REVIEW_SETTINGS, CliReviewHost, REVIEW_GIT_ALLOWED_TOOLS, SESSION_RESULT_ALLOWED_TOOL, resolveAuthorityReviewSkillPath, resolveReviewProfile, sessionHostArguments } from "../plugins/immune-brain/runtime/assurance/cli_review";
+import { CLAUDE_REVIEW_SETTINGS, CliReviewHost, REVIEW_GIT_ALLOWED_TOOLS, SESSION_RESULT_ALLOWED_TOOL, resolveAuthorityReviewPromptPath, resolveReviewProfile, sessionHostArguments } from "../plugins/immune-brain/runtime/assurance/cli_review";
 import type { AssuranceHostPort, HostReviewReservation, ReviewRequest, ReviewSessionSpec, VerificationRequest } from "../plugins/immune-brain/runtime/assurance/host_port";
 import { submitMediatedReview } from "../plugins/immune-brain/runtime/assurance/review_mediation";
 import { digestOfReviewerBytes } from "../plugins/immune-brain/runtime/assurance/review_mediation";
@@ -372,7 +372,8 @@ describe("#426 plain-cwd git instruction", () => {
 	const read = (rel: string) => readFileSync(join(import.meta.dir, "..", rel), "utf8").replace(/\s+/g, " ");
 
 	test.each([
-		"plugins/immune-brain/skills/authority-review/SKILL.md",
+		"plugins/immune-brain/runtime/prompts/authority-review.md",
+		"plugins/immune-brain/dist/role-prompts/authority-review.md",
 		"plugins/immune-brain/runtime/prompts/code-review.md",
 		"plugins/immune-brain/runtime/prompts/review-verifier.md",
 		"plugins/immune-brain/dist/role-prompts/code-review.md",
@@ -805,7 +806,7 @@ describe("cli only dispatch", () => {
 		const env = { ...ROOT_ENV, [RETIRED_SWITCH]: "subagent" };
 		for (const ready of [await piAdvance(root, env), await claudeAdvance(root, env), await antigravityAdvance(root, env)]) {
 			expect(ready).toMatchObject({ state: "review_ready", review_profile: { host: "pi", model: "model-x" } });
-			expect(reviewSessionOf(ready).transport).toBe("herdr");
+			expect(reviewSessionOf(ready).create_command).toContain("--provider' 'herdr'");
 			expect(ready).not.toHaveProperty("agent_params");
 		}
 	});
@@ -856,14 +857,13 @@ describe("explicit review session", () => {
 		const verdict = passVerdict(kernel.snapshot);
 		const state = enterHerdr();
 		onPath([fakeReviewer("exit 0"), join(__dirname, "fixtures/fake-herdr")].join(":"));
-		const ready = await kernel.coordinator.advance(TASK, ctx(root)) as { state: string; review_session?: ReviewSessionSpec; review_command?: string; review_profile?: { transport?: string } };
+		const ready = await kernel.coordinator.advance(TASK, ctx(root)) as { state: string; review_session?: ReviewSessionSpec; review_command?: string; review_profile?: { host?: string } };
 
 		expect(ready.state).toBe("review_ready");
 		expect(ready).not.toHaveProperty("review_command");
-		expect(ready.review_profile).toMatchObject({ host: "pi", transport: "herdr" });
+		expect(ready.review_profile).toMatchObject({ host: "pi" });
 		const session = ready.review_session!;
-		expect(session.transport).toBe("herdr");
-		expect(session.create_command).toMatch(/bin\/imm-session' 'create' '--provider' 'herdr' '--cwd' '\S+' '--label' 'review cli-review-task' '--host' 'pi' '--entry' /);
+		expect(session.create_command).toMatch(/bin\/imm-kernel' 'session' 'create' '--provider' 'herdr' '--cwd' '\S+' '--label' 'review cli-review-task' '--host' 'pi' '--entry' /);
 		// `await` copies its result beside the receipt, so a stopped session is told from a running one.
 		expect(session.await_command).toMatch(/'await' '--provider' 'herdr' '<handle>' \| tee '\S+\/session-await\.json'$/);
 		// A startup dialog holds the entry back; resume submits it in the same session, before the Host arguments.
@@ -1017,18 +1017,18 @@ describe("explicit session launch arguments", () => {
 		expect(argv).not.toContain("--print");
 	});
 
-	test("pi isolates extensions, ambient skills, and MCP with explicit authority-review skill (#572), and antigravity carries only the profile's model and effort (#456)", () => {
-		const skillPath = resolveAuthorityReviewSkillPath();
-		expect(existsSync(skillPath)).toBe(true);
+	test("pi keeps extensions, skills, and MCP and narrows tools (ADR 0044 amendment) with authority-review contract prompt, and antigravity carries only the profile's model and effort (#456)", () => {
+		const promptPath = resolveAuthorityReviewPromptPath();
+		expect(existsSync(promptPath)).toBe(true);
 		expect(sessionHostArguments({ host: "pi", model: "m", effort: "high" }, {}))
-			.toEqual(["--no-extensions", "--no-skills", "--no-mcp", "--skill", skillPath, "--tools", "read,grep,find,ls,bash,write", "--model", "m", "--thinking", "high"]);
+			.toEqual(["--tools", "read,grep,find,ls,bash,write", "--model", "m", "--thinking", "high"]);
 		expect(sessionHostArguments({ host: "antigravity", model: "m", effort: "high" }, {}))
 			.toEqual(["--model", "m", "--effort", "high"]);
 		expect(sessionHostArguments({ host: "pi" }, { model: "verifier-m" }))
-			.toEqual(["--no-extensions", "--no-skills", "--no-mcp", "--skill", skillPath, "--tools", "read,grep,find,ls,bash,write", "--model", "verifier-m"]);
+			.toEqual(["--tools", "read,grep,find,ls,bash,write", "--model", "verifier-m"]);
 		// A host with no configured model keeps its own default; the sentinel is never a model flag.
-		expect(sessionHostArguments({ host: "pi" }, { model: "host-default", skillPath: "/custom/SKILL.md" }))
-			.toEqual(["--no-extensions", "--no-skills", "--no-mcp", "--skill", "/custom/SKILL.md", "--tools", "read,grep,find,ls,bash,write"]);
+		expect(sessionHostArguments({ host: "pi" }, { model: "host-default" }))
+			.toEqual(["--tools", "read,grep,find,ls,bash,write"]);
 		expect(sessionHostArguments({ host: "claude-code" }, { model: "host-default" })).not.toContain("--model");
 		expect(sessionHostArguments({ host: "claude-code" }, { pluginDir: "/plugin" })).toContain("--plugin-dir");
 	});
@@ -1069,7 +1069,9 @@ describe("explicit session launch arguments", () => {
 		expect(session.create_command).toContain(`submit_session_result with slot_id "${dirname(session.output_path).split("/").pop()}"`);
 	});
 
-	test("the configured reviewer runs on Herdr", () => {
-		expect(resolveReviewProfile(reviewRepo("pi"))).toMatchObject({ host: "pi", transport: "herdr" });
+	test("the configured reviewer resolves its profile host without transport field", () => {
+		const profile = resolveReviewProfile(reviewRepo("pi"));
+		expect(profile).toMatchObject({ host: "pi" });
+		expect(profile).not.toHaveProperty("transport");
 	});
 });

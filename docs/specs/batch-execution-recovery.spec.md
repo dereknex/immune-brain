@@ -1,6 +1,6 @@
 # Batch execution and recovery
 
-**Status**: candidate; planning and GitHub projection only, not execution authority.
+**Status**: Retired — unattended batch/lane subsystem retired (ADR 0043 / v12); kept in place to preserve historical links.
 **Initiative**: 批次执行与恢复闭环
 **Immutable slug**: `batch-execution-recovery`
 **Carrier**: GitHub, from the repository root `AGENTS.md`.

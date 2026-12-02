@@ -65,6 +65,7 @@ export const DIST_DOCS_DIR = "plugins/immune-brain/dist/docs";
 export const ROLE_PROMPT_SOURCE_DIR = "plugins/immune-brain/runtime/prompts";
 export const ROLE_PROMPT_DIST_DIR = "plugins/immune-brain/dist/role-prompts";
 export const ROLE_PROMPT_FILES = [
+	"authority-review.md",
 	"qa.md",
 	"code-review.md",
 	"review-verifier.md",
@@ -111,14 +112,6 @@ export interface PackagedContractEntry {
 
 export const SKILL_OWNED_ENTRIES: PackagedContractEntry[] = [
 	{
-		packaged: "clarify.md",
-		source: null,
-		kind: "owned",
-		reason:
-			"Packaged contract is its own authoring source; plugins/immune-brain/skills/clarify/SKILL.md is a minimal loader that references it. Legitimate size difference, no byte identity.",
-		skill: "clarify",
-	},
-	{
 		packaged: "drive.md",
 		source: null,
 		kind: "owned",
@@ -141,46 +134,6 @@ export const SKILL_OWNED_ENTRIES: PackagedContractEntry[] = [
 		reason:
 			"Packaged contract is its own authoring source; plugins/immune-brain/skills/fix-pr/SKILL.md is a minimal loader that references it. Legitimate size difference, no byte identity.",
 		skill: "fix-pr",
-	},
-	{
-		packaged: "prune-docs.md",
-		source: null,
-		kind: "owned",
-		reason:
-			"Packaged contract is its own authoring source; plugins/immune-brain/skills/prune-docs/SKILL.md is a minimal loader that references it. Legitimate size difference, no byte identity.",
-		skill: "prune-docs",
-	},
-	{
-		packaged: "slim.md",
-		source: null,
-		kind: "owned",
-		reason:
-			"Packaged contract is its own authoring source; plugins/immune-brain/skills/slim/SKILL.md is a minimal loader that references it. Legitimate size difference, no byte identity.",
-		skill: "slim",
-	},
-	{
-		packaged: "prune-tests.md",
-		source: null,
-		kind: "owned",
-		reason:
-			"Packaged contract is its own authoring source; plugins/immune-brain/skills/prune-tests/SKILL.md is a minimal loader that references it. Legitimate size difference, no byte identity.",
-		skill: "prune-tests",
-	},
-	{
-		packaged: "revisit.md",
-		source: null,
-		kind: "owned",
-		reason:
-			"Packaged contract is its own authoring source; plugins/immune-brain/skills/revisit/SKILL.md is a minimal loader that references it. Legitimate size difference, no byte identity.",
-		skill: "revisit",
-	},
-	{
-		packaged: "design-review.md",
-		source: null,
-		kind: "owned",
-		reason:
-			"Packaged contract is its own authoring source; plugins/immune-brain/skills/design-review/SKILL.md is a minimal loader that references it. Legitimate size difference, no byte identity.",
-		skill: "design-review",
 	},
 ];
 

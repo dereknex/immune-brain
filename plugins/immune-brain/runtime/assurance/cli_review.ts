@@ -41,11 +41,10 @@ const REVIEW_BINARY: Record<ReviewProfile["host"], string> = {
 	antigravity: "agy",
 };
 
-/** The skill invocation that carries the review contract to a Host; one spelling per Host. */
-export function reviewSkillPrompt(profile: ReviewProfile, briefPath: string): string {
-	if (profile.host === "claude-code") return `/immune-brain:authority-review ${briefPath}`;
-	if (profile.host === "pi") return `/skill:authority-review ${briefPath}`;
-	return `/authority-review ${briefPath}`;
+/** The prompt instruction that carries the review contract and brief to a supervised Host session. */
+export function reviewContractPrompt(briefPath: string, moduleDir?: string): string {
+	const promptPath = resolveAuthorityReviewPromptPath(moduleDir);
+	return `Read the authority-review contract at ${promptPath} and the per-task review brief at ${briefPath}, follow every rule in the contract, and return your structured JSON verdict.`;
 }
 
 /** The verifier's single instruction: the packet carries the whole role contract. */
@@ -110,7 +109,7 @@ interface ReviewTreeState {
 }
 
 /**
- * The `imm-session` wrapper every Authority Review and findings Verification runs
+ * The `imm-kernel session` wrapper every Authority Review and findings Verification runs
  * in. It names its provider; outside Herdr preparation fails closed, because the
  * hidden `--print` process transport is retired.
  */
@@ -122,12 +121,12 @@ function reviewSessionRunner(env: NodeJS.ProcessEnv = process.env): string {
 	}
 	let dir = dirname(fileURLToPath(import.meta.url));
 	for (let level = 0; level < 5; level++) {
-		const candidate = join(dir, "bin", "imm-session");
+		const candidate = join(dir, "bin", "imm-kernel");
 		if (existsSync(candidate)) return candidate;
 		dir = dirname(dir);
 	}
 	throw new ReviewPreparationError("review_transport_unavailable",
-		"imm-session is not shipped beside this runtime", "Reinstall the plugin, then call `advance_assurance`");
+		"imm-kernel is not shipped beside this runtime", "Reinstall the plugin, then call `advance_assurance`");
 }
 
 function git(root: string, argv: string[]): string {
@@ -173,7 +172,7 @@ export function resolveReviewProfile(root: string): ReviewProfile | null {
 function agentReviewProfile(agents: AgentsSection): ReviewProfile | null {
 	const role = agentRole(agents, "reviewer");
 	if (!role) return null;
-	return { host: role.host, ...(role.model ? { model: role.model } : {}), ...(role.effort ? { effort: role.effort } : {}), transport: "herdr" };
+	return { host: role.host, ...(role.model ? { model: role.model } : {}), ...(role.effort ? { effort: role.effort } : {}) };
 }
 
 /** A diagnostic key path under an `agents` table, in any layer (Spec review-config-invalid D1). */
@@ -207,11 +206,10 @@ function sessionSpec(runner: string, label: string, input: {
 	awaitRecord: string;
 }): ReviewSessionSpec {
 	const command = (verb: string, ...argv: string[]) =>
-		[runner, verb, "--provider", "herdr", ...argv].map(shellQuote).join(" ");
+		[runner, "session", verb, "--provider", "herdr", ...argv].map(shellQuote).join(" ");
 	const create = (...resume: string[]) => command("create", "--cwd", input.root, "--label", label, "--host", input.host,
 		"--entry", input.entry, ...resume, ...(input.hostArgs.length ? ["--", ...input.hostArgs] : []));
 	return {
-		transport: "herdr",
 		output_path: input.output,
 		create_command: create(),
 		resume_command: create("--resume", "<handle>"),
@@ -245,7 +243,7 @@ function sessionAwaitOutcome(awaitRecord: string): SessionAwaitOutcome {
 function sessionPending(outcome: SessionAwaitOutcome, role: "reviewer" | "verifier", submit: string): string {
 	if (outcome && "blocked" in outcome)
 		return `${role} session is blocked on a dialog: relay it to the user; once they answered it in the session's tab, run \`resume_command\` once if \`create_command\` printed \`entry_submitted: false\` (the entry was never delivered), then \`await_command\` again, then ${submit} once`;
-	return `${role === "reviewer" ? "review" : "verification"} session still running; await it with \`imm-session await\`, then ${submit} once`;
+	return `${role === "reviewer" ? "review" : "verification"} session still running; await it with \`imm-kernel session await\`, then ${submit} once`;
 }
 
 /** The reason a session that ended without its receipt releases its round (D8). */
@@ -271,19 +269,22 @@ function receiptInstruction(host: ReviewProfile["host"], slotId: string, output:
 }
 
 /**
- * Resolves the explicit absolute path to authority-review SKILL.md so isolated Pi
- * reviewer sessions (`--no-skills`) still load the authoritative review contract (#572).
+ * Resolves the explicit absolute path to the runtime `authority-review.md`
+ * contract prompt so supervised reviewer sessions on any Host read it directly.
  */
-export function resolveAuthorityReviewSkillPath(moduleDir: string = dirname(fileURLToPath(import.meta.url))): string {
+export function resolveAuthorityReviewPromptPath(moduleDir: string = dirname(fileURLToPath(import.meta.url))): string {
 	const candidates = [
-		resolve(moduleDir, "../../skills/authority-review/SKILL.md"),
-		resolve(moduleDir, "../skills/authority-review/SKILL.md"),
-		resolve(moduleDir, "skills/authority-review/SKILL.md"),
+		resolve(moduleDir, "../prompts/authority-review.md"),
+		resolve(moduleDir, "../../runtime/prompts/authority-review.md"),
+		resolve(moduleDir, "../role-prompts/authority-review.md"),
+		resolve(moduleDir, "../../dist/role-prompts/authority-review.md"),
+		resolve(moduleDir, "runtime/prompts/authority-review.md"),
+		resolve(moduleDir, "dist/role-prompts/authority-review.md"),
 	];
 	for (const candidate of candidates) {
 		if (existsSync(candidate)) return candidate;
 	}
-	throw new Error(`authority-review skill not found from ${moduleDir}`);
+	throw new Error(`authority-review prompt not found from ${moduleDir}`);
 }
 
 /**
@@ -292,15 +293,16 @@ export function resolveAuthorityReviewSkillPath(moduleDir: string = dirname(file
  * extra directory is added and no trust dialog opens (#565).
  * On Claude Code that is the read-only tool set, the git allowlist, the one receipt
  * tool and `dontAsk`, with user hooks off so no rewrite escapes the allowlist
- * (D5, #426 F11). Pi disables ambient extensions, discovered skills, and MCP
- * (`--no-extensions --no-skills --no-mcp`, #572) while explicitly loading `authority-review`
- * via `--skill` and allowing read-only tools plus `write`. Antigravity carries no CLI tool
- * restriction flag (`review_host: antigravity` is read-only by post-hoc tree guard, #456);
- * the D6 tree guard still backs every Host.
+ * (D5, #426 F11). Pi keeps the user's extensions, skills, and MCP so extension-registered
+ * model providers resolve (ADR 0044 amendment, reverting the #572 isolation flags) and
+ * narrows tools to read-only tools plus `write`; the reviewer entry points at the
+ * resolved `authority-review.md` contract.
+ * Antigravity carries no CLI tool restriction flag (`review_host: antigravity` is
+ * read-only by post-hoc tree guard, #456); the D6 tree guard still backs every Host.
  */
 export function sessionHostArguments(
 	profile: ReviewProfile,
-	options: { model?: string; pluginDir?: string | null; skillPath?: string } = {},
+	options: { model?: string; pluginDir?: string | null } = {},
 ): string[] {
 	const model = options.model ?? profile.model;
 	// The sentinel is not a model name; never pass it as one.
@@ -308,7 +310,7 @@ export function sessionHostArguments(
 	if (profile.host === "claude-code")
 		return [
 			"--settings", CLAUDE_REVIEW_SETTINGS,
-			// The skill must come from the plugin the Kernel runs, not an older user install (#426 F13).
+			// The MCP server comes from the plugin the Kernel runs, not an older user install (#426 F13).
 			...(options.pluginDir ? ["--plugin-dir", options.pluginDir] : []),
 			"--tools", "Read,Grep,Glob,Bash",
 			"--allowedTools", ...REVIEW_GIT_ALLOWED_TOOLS, SESSION_RESULT_ALLOWED_TOOL,
@@ -317,13 +319,7 @@ export function sessionHostArguments(
 			...(profile.effort ? ["--effort", profile.effort] : []),
 		];
 	if (profile.host === "pi") {
-		const explicitSkill = options.skillPath ?? resolveAuthorityReviewSkillPath();
 		return [
-			"--no-extensions",
-			"--no-skills",
-			"--no-mcp",
-			"--skill",
-			explicitSkill,
 			"--tools",
 			"read,grep,find,ls,bash,write",
 			...modelFlag,
@@ -464,7 +460,7 @@ export class CliReviewHost implements AssuranceHostPort {
 		const session = withSlot(slot, () => sessionSpec(sessionRunner, `review ${request.taskId}`.slice(0, 32), {
 			root,
 			host: profile.host,
-			entry: `${reviewSkillPrompt(profile, slot.brief)}\n\n${receiptInstruction(profile.host, slotId, slot.result)}`,
+			entry: `${reviewContractPrompt(slot.brief)}\n\n${receiptInstruction(profile.host, slotId, slot.result)}`,
 			hostArgs: sessionHostArguments(profile, { pluginDir: runtimeClaudePluginDir() }),
 			output: slot.result,
 			awaitRecord,

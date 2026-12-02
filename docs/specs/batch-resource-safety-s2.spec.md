@@ -1,6 +1,6 @@
 # Batch resource safety — S2: retain Lanes without trusted exit evidence
 
-**Status**: Candidate, user-approved option A; no execution authority.
+**Status**: Retired — unattended batch/lane subsystem retired (ADR 0043 / v12); kept in place to preserve historical links.
 **Design risk**: High — destructive resource lifecycle, interruption recovery and completion reporting span shared runtime paths.
 **Execution posture**: characterization-first; preserve observable safety with regression tests before changing shared logic.
 **Design views**: interfaces, state transitions and temporal recovery.

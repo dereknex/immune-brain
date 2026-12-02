@@ -13,7 +13,7 @@ import { taskDeliveryIdentity } from "../workspace_scope";
 import { canonicalIntentHash, readTaskIntent } from "./intent";
 import { readRiskFloor } from "./risk_floor";
 import {
-	inspectIntentTokenPair,
+	assertIntentTokenFileIdentity,
 	consumeIntentToken,
 	type TaskIntentIdentityToken,
 } from "./intent_token_registry";
@@ -34,7 +34,6 @@ import {
 	withKernelStoreLock,
 	type WorkspaceState,
 	type WorkspaceTransactionV2,
-	type ArtifactRelocationV1,
 } from "./storage";
 import type {
 	AuthorityAuditDescriptor,
@@ -65,7 +64,6 @@ export interface ApplyTaskActionInput {
 		terminalized_at: string;
 	};
 	artifact_transition?: {
-		relocations: ArtifactRelocationV1[];
 		next_intent_path: string;
 		next_artifact_state: "active" | "frozen";
 	};
@@ -98,32 +96,34 @@ export function applyTaskAction(
 				`action diff_hash ${action.diff_hash} does not match the trusted diff ${trustedDiff.diff_hash}`,
 			]);
 
-		// Fresh secure reread of the sidecar inside the same lock.
+		// Fresh secure reread of the sidecar inside the same lock (with A->B->A swap detection).
 		const freshRead = readTaskIntent(root, task_id, current.record.intent_ref.path, current.record.intent_snapshot);
-		const { prior: priorIdentity, current: currentIdentity } =
-			inspectIntentTokenPair(prior_intent_token, freshRead.token);
-		if (
-			priorIdentity.sidecar_path !== freshRead.intent_ref.path ||
-			currentIdentity.sidecar_path !== freshRead.intent_ref.path
-		)
-			throw new KernelInvariantError([
-				"intent token sidecar path mismatch",
-			]);
-		// A→B→A swap detection: the prior token must represent the same file
-		// identity as the fresh reread, even when the content hash is equal.
-		if (
-			priorIdentity.path_dev !== currentIdentity.path_dev ||
-			priorIdentity.path_ino !== currentIdentity.path_ino ||
-			priorIdentity.fd_dev !== currentIdentity.fd_dev ||
-			priorIdentity.fd_ino !== currentIdentity.fd_ino
-		)
-			throw new KernelInvariantError([
-				"intent sidecar identity changed between reads",
-			]);
-
 		const isRevisionAction =
 			action.type === "revise_intent" ||
 			action.type === "approve_breaking_intent_revision";
+		let priorIdentity;
+		try {
+			({ prior: priorIdentity } = assertIntentTokenFileIdentity(
+				prior_intent_token,
+				freshRead.token,
+				{
+					expectedPath: freshRead.intent_ref.path,
+					...(isRevisionAction
+						? {}
+						: { expectedContentHash: current.record.intent_ref.content_hash }),
+				},
+			));
+		} catch (error) {
+			if (
+				error instanceof Error &&
+				(error.message === "intent token sidecar path mismatch" ||
+					error.message === "intent sidecar identity changed between reads" ||
+					error.message === "intent token does not match the committed record intent")
+			) {
+				throw new KernelInvariantError([error.message]);
+			}
+			throw error;
+		}
 
 		if (isRevisionAction) {
 			// Prior token must bind the old committed record identity.
@@ -143,17 +143,6 @@ export function applyTaskAction(
 			)
 				throw new KernelInvariantError([
 					"fresh intent token does not match the requested next intent",
-				]);
-		} else {
-			// Both tokens must bind the committed record intent identity.
-			if (
-				priorIdentity.intent_content_hash !==
-					current.record.intent_ref.content_hash ||
-				currentIdentity.intent_content_hash !==
-					current.record.intent_ref.content_hash
-			)
-				throw new KernelInvariantError([
-					"intent token does not match the committed record intent",
 				]);
 		}
 
@@ -296,7 +285,6 @@ export function applyTaskAction(
 				next_record_content: `${JSON.stringify(nextRecord, null, 2)}\n`,
 				expected_workspace_hash: workspace.revision,
 				next_workspace_content: serializeWorkspace(nextWorkspaceState),
-				...(input.artifact_transition ? { artifact_relocations: input.artifact_transition.relocations } : {}),
 			};
 			commitTerminalLocked(
 				root,
@@ -326,7 +314,6 @@ export function applyTaskAction(
 			nextRecord,
 			workspace.revision,
 			nextWorkspaceState,
-			input.artifact_transition?.relocations,
 			authorityRunId,
 			action.type === "authorize_review_retry",
 		);

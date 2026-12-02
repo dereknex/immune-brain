@@ -9,14 +9,14 @@ import {
 	readSession,
 	resolveHosts,
 	run,
-} from "../plugins/immune-brain/skills/revisit/scripts/review_retro.ts";
+} from "../examples/standalone-skills/revisit/scripts/review_retro.ts";
 
 const ROOT = resolve(import.meta.dir, "fixtures/review-retro");
 const CLAUDE_ROOT = resolve(import.meta.dir, "fixtures/review-retro-claude");
 const ANTIGRAVITY_BRAIN_ROOT = resolve(import.meta.dir, "fixtures/review-retro-antigravity/brain");
 const CONTRACT_ROOT = resolve(import.meta.dir, "fixtures/review-retro-contract");
 const QUALITY_ROOT = resolve(import.meta.dir, "fixtures/review-retro-quality");
-const SCRIPT_PATH = resolve(import.meta.dir, "../plugins/immune-brain/skills/revisit/scripts/review_retro.ts");
+const SCRIPT_PATH = resolve(import.meta.dir, "../examples/standalone-skills/revisit/scripts/review_retro.ts");
 const WIDE_WINDOW = { cutMs: 0, project: "", exclude: [] };
 
 function turn(timestamp: unknown, call: { name: string; id: string; arguments?: unknown }, model = "m1"): string {

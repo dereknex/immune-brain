@@ -23,6 +23,7 @@ function read(path: string): string {
 describe("Loop execution and repair routing", () => {
 	it("ships canonical and packaged prompts for every execution role", () => {
 		expect([...ROLE_PROMPT_FILES]).toEqual([
+			"authority-review.md",
 			"qa.md",
 			"code-review.md",
 			"review-verifier.md",

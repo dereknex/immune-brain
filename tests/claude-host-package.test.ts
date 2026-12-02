@@ -75,6 +75,7 @@ function packageInputs() {
   expect(paths.length).toBeGreaterThan(0);
   return [...paths, index.stdout.trim()].map(path => {
     const file = resolve(ROOT, path);
+    if (!existsSync(file)) return [path, "missing", "missing"];
     return [path, statSync(file, { bigint: true }).mtimeNs.toString(), createHash("sha256").update(readFileSync(file)).digest("hex")];
   });
 }
@@ -353,8 +354,8 @@ describe("claude host package", () => {
     expect(files.filter((path: string) => /imm-loop|loop_daemon|decision_model|loop_interactions/.test(path))).toEqual([]);
   });
 
-  it("the authority-review skill states the inspected_paths requirement and its read-before-claim rule", () => {
-    const reviewer = readFileSync(resolve(PLUGIN_ROOT, "skills/authority-review/SKILL.md"), "utf8").replace(/\s+/g, " ");
+  it("the authority-review role prompt states the inspected_paths requirement and its read-before-claim rule", () => {
+    const reviewer = readFileSync(resolve(PLUGIN_ROOT, "runtime/prompts/authority-review.md"), "utf8").replace(/\s+/g, " ");
     expect(reviewer).toContain("A pass verdict's approval must carry `inspected_paths`");
     expect(reviewer).toContain("A path may be listed only after its diff was read");
     expect(reviewer).toContain("deleted paths included");
@@ -362,8 +363,8 @@ describe("claude host package", () => {
     expect(reviewer).toContain("duplicates a path");
   });
 
-  it("carries the agreed-seam coverage rule into the packaged authority-review skill", () => {
-    const definition = readFileSync(resolve(PLUGIN_ROOT, "skills/authority-review/SKILL.md"), "utf8");
+  it("carries the agreed-seam coverage rule into the packaged authority-review prompt", () => {
+    const definition = readFileSync(resolve(PLUGIN_ROOT, "runtime/prompts/authority-review.md"), "utf8");
     const rolePrompt = readFileSync(resolve(PLUGIN_ROOT, "runtime/prompts/code-review.md"), "utf8").trim();
     const flat = (text: string) => text.replace(/\s+/g, " ");
 
@@ -373,8 +374,8 @@ describe("claude host package", () => {
     expect(flat(definition)).toContain("names an agreed seam");
   });
 
-  it("carries the automated-scenario Then coverage rule into the packaged authority-review skill", () => {
-    const definition = readFileSync(resolve(PLUGIN_ROOT, "skills/authority-review/SKILL.md"), "utf8");
+  it("carries the automated-scenario Then coverage rule into the packaged authority-review prompt", () => {
+    const definition = readFileSync(resolve(PLUGIN_ROOT, "runtime/prompts/authority-review.md"), "utf8");
     const flat = (text: string) => text.replace(/\s+/g, " ");
 
     expect(flat(definition)).toContain(
@@ -490,10 +491,10 @@ describe("claude host package", () => {
   });
 });
 
-describe("authority-review skill", () => {
+describe("authority-review prompt", () => {
 	it("ships the generated body without a contract stamp or mismatch line", () => {
 		const generated = generateAuthorityReviewSkill(ROOT);
-		expect(readFileSync(resolve(PLUGIN_ROOT, "skills/authority-review/SKILL.md"), "utf8")).toBe(generated);
+		expect(readFileSync(resolve(PLUGIN_ROOT, "runtime/prompts/authority-review.md"), "utf8")).toBe(generated);
 		expect(generated).not.toContain(currentReviewContractHash());
 		expect(generated).not.toContain("Review contract hash:");
 		expect(generated).not.toContain("REVIEW_CONTRACT_MISMATCH");
@@ -502,10 +503,10 @@ describe("authority-review skill", () => {
 
 	it("a packaged copy that dropped one static rule fails the generated comparison", () => {
 		withPackageFixture((root) => {
-			const skill = resolve(root, "plugins/immune-brain/skills/authority-review/SKILL.md");
-			const committed = readFileSync(skill, "utf8");
+			const prompt = resolve(root, "plugins/immune-brain/runtime/prompts/authority-review.md");
+			const committed = readFileSync(prompt, "utf8");
 			expect(committed).toContain(STATIC_REVIEW_RULES[0]);
-			writeFileSync(skill, committed.replace(STATIC_REVIEW_RULES[0], ""));
+			writeFileSync(prompt, committed.replace(STATIC_REVIEW_RULES[0], ""));
 			expect(authorityReviewSkillDrift(root)).toContain("drifted from a fresh generate");
 		});
 	});
@@ -522,23 +523,25 @@ describe("retired reviewer agent", () => {
 		"immune-brain-ui-review.md",
 	];
 
-	it("ships the authority-review skill and only the shipped agent definitions", () => {
-		expect(existsSync(resolve(PLUGIN_ROOT, "skills/authority-review/SKILL.md"))).toBe(true);
+	it("ships the authority-review role prompt and only the shipped agent definitions", () => {
+		expect(existsSync(resolve(PLUGIN_ROOT, "runtime/prompts/authority-review.md"))).toBe(true);
+		expect(existsSync(resolve(PLUGIN_ROOT, "skills/authority-review/SKILL.md"))).toBe(false);
 		expect(existsSync(resolve(PLUGIN_ROOT, "agents/immune-brain-review-verifier.md"))).toBe(true);
 		expect(readdirSync(resolve(PLUGIN_ROOT, "agents")).sort()).toEqual(SHIPPED_AGENTS);
 		expect(reviewerDefinitionDrift(ROOT)).toBeNull();
 	});
 
-	it("derived-files lists the packaged skill and only the shipped agent definitions", () => {
+	it("derived-files lists the packaged authority-review prompt and only the shipped agent definitions", () => {
 		const derived = JSON.parse(readFileSync(resolve(ROOT, "docs/agents/derived-files.json"), "utf8")) as { entries: Array<{ outputs: string[] }> };
 		const outputs = derived.entries.flatMap((entry) => entry.outputs);
-		expect(outputs).toContain("plugins/immune-brain-antigravity/skills/authority-review/SKILL.md");
+		expect(outputs).toContain("plugins/immune-brain-antigravity/dist/role-prompts/authority-review.md");
+		expect(outputs).toContain("plugins/immune-brain-antigravity/runtime/prompts/authority-review.md");
 		expect(outputs.filter((path) => path.includes("/agents/")).sort())
 			.toEqual(SHIPPED_AGENTS.map((name) => `plugins/immune-brain-antigravity/agents/${name}`));
 	});
 
 	it("permits multi-path read-only git diff in authority-review while prohibiting -C, pipes, and redirection", () => {
-		const skill = readFileSync(resolve(PLUGIN_ROOT, "skills/authority-review/SKILL.md"), "utf8").replace(/\s+/g, " ");
+		const skill = readFileSync(resolve(PLUGIN_ROOT, "runtime/prompts/authority-review.md"), "utf8").replace(/\s+/g, " ");
 		expect(skill).toContain("git --no-pager diff <base_head> <review_commit> -- <path1> <path2>");
 		expect(skill).toContain("with no `-C`, no pipes and no redirection");
 	});

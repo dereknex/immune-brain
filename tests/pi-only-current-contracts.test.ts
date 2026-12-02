@@ -85,7 +85,7 @@ describe("current Pi-only contracts", () => {
       });
     }
     expect(readFileSync(resolve(ROOT, "README.md"), "utf8")).toContain("Pi, Claude Code, and Antigravity (`plugins/immune-brain-antigravity/`) are the supported hosts");
-    expect(readFileSync(resolve(ROOT, "README.zh-CN.md"), "utf8")).toContain("Pi、Claude Code 与 Antigravity（`plugins/immune-brain-antigravity/`）是支持的宿主");
+    expect(readFileSync(resolve(ROOT, "docs/README.zh-CN.md"), "utf8")).toContain("Pi、Claude Code 与 Antigravity（`plugins/immune-brain-antigravity/`）是支持的宿主");
     expect(readFileSync(resolve(ROOT, "plugins/immune-brain/USER_GUIDE.md"), "utf8")).toContain("Pi 与 Claude Code 工作流");
     expect(readFileSync(resolve(ROOT, "plugins/immune-brain/USER_GUIDE.md"), "utf8")).toContain("host native Review");
     expect(readFileSync(resolve(ROOT, "plugins/immune-brain/README.md"), "utf8")).toContain("Pi host extension or the Claude Code plugin");
@@ -115,19 +115,19 @@ describe("current Pi-only contracts", () => {
 
   it("keeps both READMEs on current skill names and workflow-health semantics", () => {
     const retiredSkill = /\bimm-(?:brainstorm|planner|run|retro|doc-slim|doc-prune|test-prune|pr-fix)(?![a-z0-9-])/;
-    for (const path of ["README.md", "README.zh-CN.md"]) {
+    for (const path of ["README.md", "docs/README.zh-CN.md"]) {
       const content = readFileSync(resolve(ROOT, path), "utf8");
       expect({ path, retired: content.match(retiredSkill)?.[0] }).toEqual({ path, retired: undefined });
     }
-    const chinese = readFileSync(resolve(ROOT, "README.zh-CN.md"), "utf8");
-    for (const skill of ["clarify", "draw-up", "drive", "fix-pr", "prune-docs", "slim", "prune-tests", "revisit", "design-review"]) {
+    const chinese = readFileSync(resolve(ROOT, "docs/README.zh-CN.md"), "utf8");
+    for (const skill of ["draw-up", "drive", "fix-pr"]) {
       expect(chinese).toContain(`\`${skill}\``);
     }
     expect(chinese).not.toContain("按模型排名");
   });
 
   it("keeps both READMEs on in-place single-task drive and retired unattended batches", () => {
-    for (const path of ["README.md", "README.zh-CN.md"]) {
+    for (const path of ["README.md", "docs/README.zh-CN.md"]) {
       const content = readFileSync(resolve(ROOT, path), "utf8");
       for (const token of [
         "imm-batch/",
@@ -145,9 +145,9 @@ describe("current Pi-only contracts", () => {
         expect({ path, token, present: content.includes(token) }).toEqual({ path, token, present: false });
       }
       expect(content).toContain("## Initiatives");
-      expect(content).toContain("docs/adr/0043-loop-daemon-freeze-and-extraction.md");
+      expect(content).toContain("adr/0043-loop-daemon-freeze-and-extraction.md");
     }
-    const chinese = readFileSync(resolve(ROOT, "README.zh-CN.md"), "utf8");
+    const chinese = readFileSync(resolve(ROOT, "docs/README.zh-CN.md"), "utf8");
     for (const token of ["串行批次", "单分支串行", "单工作区串行", "在一个 batch 分支上串行", "在同一 Host 串行执行"]) {
       expect(chinese).not.toContain(token);
     }
@@ -155,7 +155,7 @@ describe("current Pi-only contracts", () => {
 
   it("documents valid Pi native research subagent invocations", () => {
     for (const path of [
-      "plugins/immune-brain/dist/clarify.md",
+      "examples/standalone-skills/clarify/SKILL.md",
       "plugins/immune-brain/dist/draw-up.md",
     ]) {
       const content = readFileSync(resolve(ROOT, path), "utf8");

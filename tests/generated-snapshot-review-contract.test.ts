@@ -38,7 +38,7 @@ const snapshot: SnapshotDescriptor = {
 describe("generated snapshot Review coverage contract", () => {
 	test("both Hosts receive the same narrowly scoped, fail-closed proof rules", () => {
 		const pi = buildReviewPrompt(snapshot, { beyond_estimate: [], outside_routine_allowlist: [], outcomes: {} });
-		const claude = read("plugins/immune-brain/skills/authority-review/SKILL.md");
+		const claude = read("plugins/immune-brain/runtime/prompts/authority-review.md");
 		for (const prompt of [pi, claude]) {
 			expect(prompt).toContain(role);
 			for (const rule of STATIC_REVIEW_RULES) expect(prompt).toContain(rule);
@@ -70,7 +70,7 @@ describe("generated snapshot Review coverage contract", () => {
 
 	test("deletion and derived-output proofs are fail-closed and reach both Hosts", () => {
 		const pi = buildReviewPrompt(snapshot, { beyond_estimate: [], outside_routine_allowlist: [], outcomes: {} });
-		const claude = read("plugins/immune-brain/skills/authority-review/SKILL.md");
+		const claude = read("plugins/immune-brain/runtime/prompts/authority-review.md");
 		const proof = role.slice(role.indexOf("### Whole-file deletion and declared derived-bundle proof"), role.indexOf("A required check that is skipped"));
 		for (const prompt of [pi, claude]) {
 			expect(prompt).toContain(proof);

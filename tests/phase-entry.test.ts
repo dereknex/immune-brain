@@ -24,6 +24,7 @@ import { claudeLocalNames } from "../plugins/immune-brain/runtime/claude/lane_gu
 const ALIASES: Record<string, string> = {
 	planner: "Plan a Spec or TaskIntent using `/draw-up`.\n\nArguments: $ARGUMENTS\n",
 	brain: "Clarify requirements with immune-brain:clarify.\n",
+	drawup_alias: "Plan with /immune-brain:draw-up.\n",
 	go: "Execute with `/drive`.\n",
 	pi: "/skill:drive ${@:-resume}\n",
 	both: "Use `/draw-up`, then `/drive`.\n",
@@ -59,8 +60,10 @@ describe("phase entry recognition", () => {
 			expect(recognize("/skill:drive task-a", host)).toBe("run");
 			expect(recognize("/draw-up", host)).toBe("plan");
 			expect(recognize("/immune-brain:draw-up add a gate", host)).toBe("plan");
-			expect(recognize("/skill:clarify", host)).toBe("plan");
-			expect(recognize("/clarify\nmore text", host)).toBe("plan");
+			expect(recognize("/skill:draw-up", host)).toBe("plan");
+			expect(recognize("/draw-up\nmore text", host)).toBe("plan");
+			expect(recognize("/skill:clarify", host)).toBeNull();
+			expect(recognize("/clarify\nmore text", host)).toBeNull();
 		}
 	});
 
@@ -68,7 +71,8 @@ describe("phase entry recognition", () => {
 		expect(recognize("/go")).toBe("run");
 		expect(recognize("/pi task-a")).toBe("run");
 		expect(recognize("/planner")).toBe("plan");
-		expect(recognize("/brain an idea")).toBe("plan");
+		expect(recognize("/drawup_alias")).toBe("plan");
+		expect(recognize("/brain an idea")).toBeNull();
 		// Marking the same Skill twice, in two forms, is still exactly one Skill.
 		expect(recognize("/repeat")).toBe("run");
 	});
@@ -80,11 +84,12 @@ describe("phase entry recognition", () => {
 	});
 
 	test("a same-named local command is read as an alias, never as the packaged name", () => {
-		const shadow: Record<string, string> = { drive: "Ship it with `/immune-brain:drive`.\n", clarify: "No phase mention here.\n" };
+		const shadow: Record<string, string> = { drive: "Ship it with `/immune-brain:drive`.\n", "draw-up": "No phase mention here.\n" };
 		const names: LocalNames = { alias: (name) => shadow[name] ?? null, skill: () => false };
 		expect(recognizePhaseEntry("/drive", names, "claude")).toBe("run");
-		expect(recognizePhaseEntry("/clarify", names, "pi")).toBeNull();
-		expect(recognizePhaseEntry("/immune-brain:clarify", names, "claude")).toBe("plan");
+		expect(recognizePhaseEntry("/draw-up", names, "pi")).toBeNull();
+		expect(recognizePhaseEntry("/immune-brain:draw-up", names, "claude")).toBe("plan");
+		expect(recognizePhaseEntry("/immune-brain:clarify", names, "claude")).toBeNull();
 	});
 
 	test("a same-named local skill shadows the bare name on both Hosts and skill: on Pi only", () => {
@@ -154,10 +159,11 @@ describe("phase entry recognition", () => {
 		expect(recognizePhaseEntry("/immune-brain:drive", skillThrows, "claude")).toBe("run");
 	});
 
-	test("only the three packaged phase Skills are phase Skills", () => {
+	test("only the two packaged phase Skills are phase Skills (clarify retired)", () => {
 		expect(packagedPhaseSkill("drive")).toBe("drive");
 		expect(packagedPhaseSkill("immune-brain:draw-up")).toBe("draw-up");
-		expect(packagedPhaseSkill("/immune-brain:clarify")).toBe("clarify");
+		expect(packagedPhaseSkill("/immune-brain:clarify")).toBeNull();
+		expect(packagedPhaseSkill("clarify")).toBeNull();
 		expect(packagedPhaseSkill(" drive\n")).toBe("drive");
 		expect(packagedPhaseSkill("immune-brain:revisit")).toBeNull();
 		expect(packagedPhaseSkill("planner")).toBeNull();
@@ -207,7 +213,7 @@ describe("phase entry admission", () => {
 	const batch = { kind: "tool", name: "start_unattended_batch" } as const;
 	const retire = { kind: "tool", name: "retire_stale_batch" } as const;
 	const enroll = { kind: "tool", name: "enroll" } as const;
-	const skill = (name: "drive" | "draw-up" | "clarify") => ({ kind: "skill", skill: name }) as const;
+	const skill = (name: "drive" | "draw-up") => ({ kind: "skill", skill: name }) as const;
 
 	test("enrollment, batch start and batch retirement need a live run entry", () => {
 		for (const operation of [enroll, batch, retire]) {
@@ -239,11 +245,9 @@ describe("phase entry admission", () => {
 		}
 	});
 
-	test("the Planner and Brainstorm Skills are never refused, for a fresh, a live, a revoked and an unreadable state", () => {
-		for (const name of ["draw-up", "clarify"] as const) {
-			for (const state of [NO_PHASE_ENTRY, after("run"), after("run", null, null), after("run", "plan"), after("plan"), null]) {
-				expect(admitPhaseOperation(skill(name), state)).toEqual({ ok: true });
-			}
+	test("the Planner Skill (draw-up) is never refused, for a fresh, a live, a revoked and an unreadable state", () => {
+		for (const state of [NO_PHASE_ENTRY, after("run"), after("run", null, null), after("run", "plan"), after("plan"), null]) {
+			expect(admitPhaseOperation(skill("draw-up"), state)).toEqual({ ok: true });
 		}
 	});
 

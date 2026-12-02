@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { dirname, resolve } from "node:path"
 
@@ -11,7 +11,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 // retired with `dist/drive-batch.md` itself (retire-unattended-batch).
 const SOURCES = {
   drive: "plugins/immune-brain/dist/drive.md",
-  skill: "plugins/immune-brain/skills/authority-review/SKILL.md",
+  skill: "plugins/immune-brain/runtime/prompts/authority-review.md",
   executor: "plugins/immune-brain/runtime/prompts/executor.md",
 } as const
 
@@ -110,5 +110,33 @@ describe("prompt dedupe contract", () => {
     const corpus = readCorpus()
     corpus[dropped.source] = corpus[dropped.source].replace(dropped.phrase, "")
     expect(violations(corpus)).toEqual([`kept I17 is missing: ${dropped.phrase}`])
+  })
+
+  it("V12-S4-A4: marks 14 retired batch/lane specs Retired, removes dead evals, and removes C2/C3/C4 dead branches", () => {
+    const retiredSpecs = [
+      "batch-execution-recovery",
+      "batch-plan-reconfirmation",
+      "batch-resource-safety-s1",
+      "batch-resource-safety-s2",
+      "batch-runtime-skew-refusal",
+      "lane-preferences-local-preset",
+      "lane-rebind-resume",
+      "lane-runtime-contract-check",
+      "parallel-batch-lanes",
+      "pi-batch-acceptance",
+      "reconcile-v4-plan-control-plane",
+      "remaining-first-batch-runtime-activation",
+      "single-task-batch-finalization",
+      "stale-batch-disposition",
+    ]
+    for (const spec of retiredSpecs) {
+      const content = readFileSync(resolve(REPO_ROOT, "docs/specs", `${spec}.spec.md`), "utf8")
+      expect(content.split("\n").slice(0, 6).join("\n")).toContain("**Status**: Retired")
+    }
+    expect(existsSync(resolve(REPO_ROOT, "benchmark-results/review-eval"))).toBe(false)
+    expect(existsSync(resolve(REPO_ROOT, "docs/reports/decision-eval"))).toBe(false)
+    expect(existsSync(resolve(REPO_ROOT, "plugins/immune-brain/runtime/session/provider_registry.ts"))).toBe(false)
+    expect(readFileSync(resolve(REPO_ROOT, "plugins/immune-brain/runtime/assurance/qa.ts"), "utf8")).not.toContain('delivery?: "materialized"')
+    expect(readFileSync(resolve(REPO_ROOT, "plugins/immune-brain/runtime/kernel/storage.ts"), "utf8")).not.toContain("convergePendingRelocations")
   })
 })

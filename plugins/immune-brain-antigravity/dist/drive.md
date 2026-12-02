@@ -125,8 +125,8 @@ read-only boundary remains prompt text; the Pi dispatch rules are unchanged.
 
 Before a child dispatch, read the [Subagent Dispatch Protocol](docs/reference/subagent-dispatch-protocol.md#authorization-authority).
 Never load an internal role as a public Skill or spawn another loop process;
-The standalone `fix-pr`, `prune-docs`, `slim`, and `prune-tests`
-are host-native maintenance entries, never dispatched as the Loop role. Internal
+The standalone `fix-pr`
+is a host-native repair entry, never dispatched as the Loop role. Internal
 `test-fixer` and `fix-pr` repairs remain bounded by the enrolled TaskIntent.
 
 ## Execution Loop
@@ -377,8 +377,8 @@ Authority Review is a separate explicit Code Agent session, not an Agent call.
 The runtime writes the review brief into the session's ignored result slot
 `.imm/state/sessions/review-<operation>/` inside the task's working directory
 and returns `review_session` with `review_profile`; `create_command` opens one
-interactive reviewer in that directory, invoking the packaged
-`authority-review` skill on the brief. The brief names `base_head` and the
+interactive reviewer in that directory, loading the runtime
+`authority-review.md` contract (`runtime/prompts/authority-review.md` / `dist/role-prompts/authority-review.md`) and the brief. The brief names `base_head` and the
 immutable `review_commit`, and the reviewer reads the diff with read-only Git.
 The slot is inside the working directory, so the reviewer Host asks no
 directory-trust question. `await_command`

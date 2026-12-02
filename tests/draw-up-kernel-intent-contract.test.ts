@@ -28,14 +28,14 @@ describe("draw-up kernel intent contract", () => {
 		}
 	});
 
-	test("Planner resolves packaged wrappers without assuming shell PATH", () => {
+	test("Planner resolves packaged wrapper without assuming shell PATH", () => {
 		for (const path of PLANNER_CONTRACTS) {
 			const contract = readFileSync(path, "utf8").replace(/\s+/g, " ");
 			expect(contract).toContain("declared Skill location");
-			expect(contract).toContain("../../bin/imm-plan");
+			expect(contract).not.toContain("../../bin/imm-plan");
 			expect(contract).toContain("../../bin/imm-kernel");
 			expect(contract).toContain(
-				"Do not assume either bare command is available on shell `PATH`",
+				"Do not assume the bare command is available on shell `PATH`",
 			);
 		}
 	});
@@ -63,7 +63,8 @@ describe("draw-up kernel intent contract", () => {
 
 	test("canonical contract teaches routing-status-first deterministic routing", () => {
 		const skill = readFileSync(DIST_PATH, "utf8");
-		expect(skill).toContain("imm-plan --routing-status --json");
+		expect(skill).toContain("imm-kernel routing-status --json");
+		expect(skill).not.toContain("imm-plan --routing-status --json");
 		expect(skill).toContain("kernel_task_intent");
 		expect(skill).toContain("routing_policy_invalid");
 		expect(skill).toContain("drive");
@@ -172,7 +173,8 @@ describe("draw-up kernel intent contract", () => {
 
 	test("dist mirror carries the same contract", () => {
 		const dist = readFileSync(DIST_PATH, "utf8");
-		expect(dist).toContain("imm-plan --routing-status --json");
+		expect(dist).toContain("imm-kernel routing-status --json");
+		expect(dist).not.toContain("imm-plan --routing-status --json");
 		expect(dist).toContain("imm-kernel intent author");
 		expect(dist).toContain("Do not invoke the current Host's native Enrollment Tool");
 		expect(dist).not.toContain("/imm-canary-new");

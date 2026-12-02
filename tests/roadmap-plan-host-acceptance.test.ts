@@ -162,20 +162,19 @@ describe("Roadmap shipped host and package acceptance", () => {
 
 	it("runs the copied plugin outside checkout through terminal U1 semantics", () => {
 		withCopiedPlugin(({ pluginRoot, targetRoot, home, runtime }) => {
-			// v4 storage retirement: the removed v3 mutating names are unknown to the
-			// copied runtime, while the retired imm-plan option wall stays in place.
-			const plan = run(pluginRoot, targetRoot, "imm-plan", [PLAN_PATH, "--sync"], home);
-			expect(plan.status).toBe(1);
-			expect(plan.stderr).toMatch(/v3_storage_retired|drain_required/);
-
-			for (const command of ["imm-work", "imm-review", "imm-finish"]) {
-				const removed = runCli(pluginRoot, targetRoot, command, ["status"], home);
+			for (const [command, args] of [
+				["imm-plan", [PLAN_PATH, "--sync"]],
+				["imm-work", ["status"]],
+				["imm-review", ["status"]],
+				["imm-finish", ["status"]],
+			] as Array<[string, string[]]>) {
+				const removed = runCli(pluginRoot, targetRoot, command, args, home);
 				expect(removed.status).toBe(2);
 				expect(removed.stderr).toContain(`Unknown Immune-Brain v4 command: ${command}`);
 			}
 
-			const status = run(pluginRoot, targetRoot, "imm-plan", [PLAN_PATH, "--json"], home);
-			expect([0, 1]).toContain(status.status);
+			const routing = run(pluginRoot, targetRoot, "imm-kernel", ["routing-status", "--json"], home);
+			expect([0, 1]).toContain(routing.status);
 		});
 	});
 

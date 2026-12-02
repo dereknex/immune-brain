@@ -139,10 +139,10 @@ describe("risk-tiered Technical Design conformance contract", () => {
   it("requires one named source per decision and acceptance in both contracts", () => {
     expectAll(PLANNER, [
       "Decision Provenance",
-      "Every Spec decision and every acceptance names exactly one source",
-      "an upstream `BR-*` ID, repository evidence with a concrete path, or a delegated technical choice",
-      "with or without an upstream Brainstorm manifest",
-      "removes or returns for clarification",
+      "Every Spec decision and every acceptance names a grounded source",
+      "an optional upstream `BR-*` ID, a confirmed inline clarification choice, repository evidence with a concrete path, or a delegated technical choice",
+      "optional upstream `BR-*`",
+      "removes or clarifies inline",
     ], [
       "the source must be a `BR-DEC` item",
     ])

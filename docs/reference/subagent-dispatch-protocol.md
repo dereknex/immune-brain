@@ -1,6 +1,6 @@
 # Pi Subagent Dispatch Protocol
 
-本文档定义 Immune-Brain workflow role 在 Pi 中调度 advisory child 的唯一可执行协议。公共 `clarify`、`draw-up`、`drive` 和 runtime 内部 roles 引用本协议，不内联另一套宿主分支。Claude Host 的 read-only role 派发见 [Claude Host Read-Only Agent Dispatch](#claude-host-read-only-agent-dispatch)；Pi 的调度规则不因该节改变。
+本文档定义 Immune-Brain workflow role 在 Pi 中调度 advisory child 的唯一可执行协议。公共 `draw-up`、`drive` 和 runtime 内部 roles 引用本协议，不内联另一套宿主分支。Claude Host 的 read-only role 派发见 [Claude Host Read-Only Agent Dispatch](#claude-host-read-only-agent-dispatch)；Pi 的调度规则不因该节改变。
 
 ## Claude Host Read-Only Agent Dispatch
 
@@ -24,8 +24,8 @@ second definition would fork a boundary the Host owns.
 
 `code-review` is not in this table. The authoritative Review is not an
 in-process agent: the Parent runs the returned `review_session` in the task's
-working directory, one explicit Code Agent session that loads the packaged
-`authority-review` skill (ADR 0037). Findings verification after such a Review
+working directory, one explicit Code Agent session that loads the runtime
+`authority-review.md` prompt contract (ADR 0037). Findings verification after such a Review
 is an explicit session as well (ADR 0039): the Parent runs the returned
 `verification_session` the same way. It keeps the verifier's read-only boundary
 because it must run
@@ -179,7 +179,7 @@ the index and tracked content) releases it without a Review round.
 
 Supervised Session Port (ADR 0038, #426 S2). This applies only when
 the resolved `advisory-reviewer` role carries the `herdr` transport and
-`imm-session probe --provider herdr` succeeds; otherwise the in-process dispatch above applies, and nothing is
+`imm-kernel session probe --provider herdr` succeeds; otherwise the in-process dispatch above applies, and nothing is
 detected or substituted. It applies to `advisory-reviewer` and `arch-explorer`
 alone: `qa`, `ui-review`, findings verification and the authority Review keep
 their own transports. Eligibility, authorization, trigger matching, the
@@ -187,7 +187,7 @@ candidate budget and result synthesis are unchanged; only where the child runs
 and how its text returns differ.
 
 1. Create the child's session, which opens a tab the user can watch:
-   `imm-session create --provider herdr --cwd <repository or Lane> --label <role> --host <Parent Host> --entry "<dispatch text> <instruction>" -- <host arguments>`.
+   `imm-kernel session create --provider herdr --cwd <repository or Lane> --label <role> --host <Parent Host> --entry "<dispatch text> <instruction>" -- <host arguments>`.
    The dispatch text is the same bounded packet an in-process child receives
    (role, objective, path shard, `boundary: advisory-only`). `<instruction>` is
    the fixed sentence `ADVISORY_RESULT_INSTRUCTION` in
@@ -197,19 +197,19 @@ and how its text returns differ.
    `--tools Read,Grep,Glob --permission-mode dontAsk`, which bound the session to
    the role's read-only allowlist; on Pi and Antigravity the boundary stays the
    prompt contract, as for their in-process children.
-2. Wait in the foreground with `imm-session await <handle> --provider herdr
+2. Wait in the foreground with `imm-kernel session await <handle> --provider herdr
    --timeout-ms <the child's remaining budget>`. `blocked` is a dialog the user
    answers; the Parent sends it nothing and reports it.
-3. Read the result with `imm-session read <handle> --provider herdr --source
+3. Read the result with `imm-kernel session read <handle> --provider herdr --source
    scrollback --lines 2000 --extract advisory`. Its `result` is the child's
    output. `result: null` (no complete marked block), a `timeout` or `exited`
    is `result_untrusted`: the output is discarded and never retried
    automatically, exactly as a failed in-process child.
 4. A follow-up question to the same child, within the same budget, goes through
-   `imm-session send <handle> --provider herdr --text "<question> <instruction>"`,
+   `imm-kernel session send <handle> --provider herdr --text "<question> <instruction>"`,
    then steps 2 and 3 again.
 5. When the result is consumed, stop the child's session with
-   `imm-session stop <handle> --provider herdr`. An advisory session is the
+   `imm-kernel session stop <handle> --provider herdr`. An advisory session is the
    Parent's own and holds no Lane; the Lane rules that keep Executor sessions
    open do not apply to it.
 

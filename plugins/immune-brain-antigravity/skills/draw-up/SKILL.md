@@ -12,14 +12,17 @@ host-native.
 
 Mandatory constraints before any action: Planner writes a TaskIntent, and a Spec
 only for complex work; it never implements, overwrites an enrolled TaskIntent, or
-grants execution authority — only the native Enrollment gate can. Every Spec decision and every acceptance names exactly one source — an upstream
-`BR-*` ID, repository evidence, or a delegated technical choice — and a
-user-owned one with no source is removed or returned for clarification. Before
-handoff it maps every upstream item and required phase exactly once and reports
-each Slice result plus the remaining gap; a plan that conserves a smaller
-deliverable than the confirmed outcome fails that check instead of passing, and a
-Spec carries user scenarios mapped one way to acceptance, or records `no
-user-visible change` with a reason.
+grants execution authority — only the native Enrollment gate can. Resolve
+material ambiguity inline using proportionate clarification before freezing a
+candidate. Every Spec decision and every acceptance names a grounded source — an
+optional upstream `BR-*` ID, a confirmed inline clarification choice, repository
+evidence, or a delegated technical choice — and a user-owned one with no source
+is removed or clarified inline before handoff. Before handoff it maps every
+provided upstream item or confirmed requirement and required phase once and
+reports each Slice result plus the remaining gap; a plan that conserves a
+smaller deliverable than the confirmed outcome fails that check instead of
+passing, and a Spec carries user scenarios mapped one way to acceptance, or
+records `no user-visible change` with a reason.
 
 Section routes - load a section's instructions only when its branch applies.
 Read each linked heading body up to the next heading; nested sections and

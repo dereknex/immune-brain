@@ -1,6 +1,6 @@
 # Reconcile v4 Plan Control Plane
 
-**Status**: Completed
+**Status**: Retired — unattended batch/lane subsystem retired (ADR 0043 / v12); kept in place to preserve historical links.
 **Task**: `2026-08-15-018-reconcile-v4-plan-control-plane`
 **Roadmap**: `docs/specs/host-native-lightweight-workflow-roadmap.spec.md`, Phase 5 R4
 **Output Language**: English prose; preserve CLI commands, paths, schema keys, contract names, and code identifiers literally.

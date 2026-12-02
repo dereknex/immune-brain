@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -64,5 +65,44 @@ describe("Canary Slash Command retirement", () => {
 		expect(releaseNotes).toMatch(/Slash Commands.*removed/i);
 		// The 2.2.0 release note is a historical record and keeps the Skill's old name.
 		expect(releaseNotes).toContain("imm-loop");
+	});
+
+	test("V12-S4-A2: collapses CLI surface to imm-kernel routing session/tracker/stats and internalizes imm-pr-diag", () => {
+		const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+			bin: Record<string, string>;
+			files: string[];
+		};
+		expect(Object.keys(pkg.bin)).toEqual(["imm-kernel"]);
+		expect(pkg.files).not.toContain("plugins/immune-brain/runtime/plan_core.ts");
+		expect(pkg.files).toContain("plugins/immune-brain/runtime/audit_stats.ts");
+
+		for (const retiredBin of ["imm-plan", "imm-session", "imm-tracker", "imm-pr-diag"]) {
+			expect(existsSync(join(ROOT, "plugins/immune-brain/bin", retiredBin))).toBe(false);
+		}
+		expect(existsSync(join(ROOT, "plugins/immune-brain/runtime/plan_core.ts"))).toBe(false);
+
+		const internalDiag = join(ROOT, "plugins/immune-brain/skills/fix-pr/scripts/imm-pr-diag");
+		expect(existsSync(internalDiag)).toBe(true);
+		expect((statSync(internalDiag).mode & 0o111) !== 0).toBe(true);
+
+		const v4Runtime = readFileSync(join(ROOT, "plugins/immune-brain/runtime/v4_runtime.ts"), "utf8");
+		expect(v4Runtime).toContain('sub === "session"');
+		expect(v4Runtime).toContain('sub === "tracker"');
+		expect(v4Runtime).toContain('sub === "stats"');
+
+		const kernelFiles = ["storage.ts", "application.ts", "canary_application.ts", "enrollment.ts", "reducer.ts"];
+		for (const f of kernelFiles) {
+			const src = readFileSync(join(ROOT, "plugins/immune-brain/runtime/kernel", f), "utf8");
+			expect(src).not.toMatch(/github_issue_tracker|\.\.\/session\/|audit_stats/);
+		}
+
+		const stats = spawnSync(join(ROOT, "plugins/immune-brain/bin/imm-kernel"), ["stats", "--json"], {
+			cwd: ROOT,
+			encoding: "utf8",
+		});
+		expect(stats.status).toBe(0);
+		expect(JSON.parse(stats.stdout)).toMatchObject({
+			contract: "assurance_kernel/audit_stats/v1",
+		});
 	});
 });

@@ -85,17 +85,11 @@ describe("v3 island deletion", () => {
 		expect(offenders).toEqual([]);
 	});
 
-	it("keeps the retired plan_core exports out of every production file", () => {
-		// The protected property is the closure of what production reaches, not a
-		// test file's spelling of a module path: no production file may import a
-		// symbol retired with the island, whether the module is renamed, a dead
-		// test is retired, or a path spelling moves. The two live names are the
-		// symbols runtime/v4_runtime.ts imports.
-		const liveSurface = new Set(["PlanValidationError", "projectPlanValidation"]);
+	it("keeps every retired plan_core export out of every production file", () => {
+		const liveSurface = new Set<string>();
 		const offenders: string[] = [];
 		for (const path of productionSourceFiles()) {
 			const rel = relative(ROOT, path).split(sep).join("/");
-			if (rel === "plugins/immune-brain/runtime/plan_core.ts") continue;
 			const source = readFileSync(path, "utf8");
 			for (const statement of source.matchAll(
 				/(?:import|export)\s+([^;]*?)\s+from\s+["'][^"']*\/plan_core(?:\.ts)?["']/g,

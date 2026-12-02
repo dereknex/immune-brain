@@ -53,15 +53,14 @@ describe("host runtime cutover", () => {
 		expect(existsSync(resolve(PLUGIN_ROOT, "runtime/claude/mcp_server.ts"))).toBe(true);
 	});
 
-	it("list-commands returns the CLI command manifest", () => {
+	it("list-commands returns the single imm-kernel CLI command manifest", () => {
 		const result = spawnSync("bun", [TS_RUNTIME, "list-commands", "--json"], {
 			encoding: "utf-8",
 			cwd: REPO_ROOT,
 		});
 		expect(result.status).toBe(0);
 		const commands = JSON.parse(result.stdout).commands;
-		expect(commands.map((command: any) => command.name)).toContain("imm-kernel");
-		expect(commands.map((command: any) => command.name)).toContain("imm-plan");
+		expect(commands.map((command: any) => command.name)).toEqual(["imm-kernel"]);
 		const kernel = commands.find(
 			(command: any) => command.name === "imm-kernel",
 		);
@@ -71,21 +70,17 @@ describe("host runtime cutover", () => {
 		expect(JSON.stringify(commands)).not.toContain("mcpServers");
 	});
 
-	it("bin imm-plan validates a plan via the v4 runtime", () => {
-		const wrapper = resolve(BIN_DIR, "imm-plan");
-		const planPath =
-			"docs/plans/archive/2026-06-29-001-feat-bun-typescript-runtime-migration-plan.md";
-		const result = spawnSync(wrapper, [planPath, "--json"], {
+	it("bin imm-kernel routing-status runs via the v4 runtime and retired imm-plan is absent", () => {
+		expect(existsSync(resolve(BIN_DIR, "imm-plan"))).toBe(false);
+		const wrapper = resolve(BIN_DIR, "imm-kernel");
+		const result = spawnSync(wrapper, ["routing-status", "--json"], {
 			encoding: "utf-8",
 			cwd: REPO_ROOT,
 		});
-		// v4 runtime: genuine read-only validation of the explicit Plan.
 		expect(result.status).toBe(0);
 		const json = JSON.parse(result.stdout);
-		expect(json.summary).toContain("Bun");
-		expect(json.steps.length).toBeGreaterThan(0);
-		expect(json.origin_coverage).toBeDefined();
-		expect(json.contract).toBeUndefined();
+		expect(json).toHaveProperty("policy_status");
+		expect(json).toHaveProperty("ownership");
 	});
 
 	it("retired command names are absent and fall through to the generic unknown-command response", () => {

@@ -12,8 +12,6 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const BIN_DIR = resolve(REPO_ROOT, "plugins/immune-brain/bin");
 const LOOPS = "plugins/immune-brain/runtime/loop_contract.ts";
 const PLAN_CORE = "plugins/immune-brain/runtime/plan_core.ts";
-const VALID_ARCHIVE_PLAN =
-	"docs/plans/archive/2026-06-29-001-feat-bun-typescript-runtime-migration-plan.md";
 
 const RETIRED_WRAPPERS = [
 	"imm-autowork",
@@ -21,7 +19,11 @@ const RETIRED_WRAPPERS = [
 	"imm-finish",
 	"imm-heal",
 	"imm-migrate",
+	"imm-plan",
+	"imm-pr-diag",
 	"imm-review",
+	"imm-session",
+	"imm-tracker",
 	"imm-work",
 ];
 
@@ -47,23 +49,18 @@ describe("partially live runtime trim", () => {
 		expect(loop).not.toContain("QA_FIELDS");
 		expect(loop).not.toContain("REVIEW_FIELDS");
 
-		const planCore = read(PLAN_CORE);
-		expect(planCore).not.toContain("planSupportsFastTrack");
-		expect(planCore).not.toContain("buildExecutionContractSignature");
-		expect(planCore).not.toContain("buildLegacyPlanSignature");
+		expect(existsSync(resolve(REPO_ROOT, PLAN_CORE))).toBe(false);
 
 		expect(existsSync(join(BIN_DIR, "imm-activation-plan"))).toBe(false);
 		expect(existsSync(join(BIN_DIR, "imm-retired"))).toBe(false);
 	});
 
-	it("keeps the live halves intact: imm-plan projection and Loop action routing", () => {
-		const plan = spawnWrapper("imm-plan", [VALID_ARCHIVE_PLAN, "--json"]);
-		expect(plan.status).toBe(0);
-		const payload = JSON.parse(plan.stdout);
-		expect(typeof payload.summary).toBe("string");
-		expect(Array.isArray(payload.steps)).toBe(true);
-		expect(payload.steps.length).toBeGreaterThan(0);
-		expect(payload.origin_coverage.complete).toBe(true);
+	it("keeps the live halves intact: imm-kernel routing-status and Loop action routing", () => {
+		const routing = spawnWrapper("imm-kernel", ["routing-status", "--json"]);
+		expect(routing.status).toBe(0);
+		const payload = JSON.parse(routing.stdout);
+		expect(payload).toHaveProperty("policy_status");
+		expect(payload).toHaveProperty("ownership");
 
 		// The direct parsePlan/normalizePlan/buildPlanSignature calls retired with
 		// their export surface: the plan signature has no production caller, so the
@@ -104,8 +101,7 @@ describe("partially live runtime trim", () => {
 			"assurance_kernel/status/v1",
 		);
 
-		for (const name of ["imm-pr-diag", "imm-kernel", "imm-plan"]) {
-			expect(existsSync(join(BIN_DIR, name))).toBe(true);
-		}
+		expect(existsSync(join(BIN_DIR, "imm-kernel"))).toBe(true);
+		expect(existsSync(resolve(REPO_ROOT, "plugins/immune-brain/skills/fix-pr/scripts/imm-pr-diag"))).toBe(true);
 	});
 });

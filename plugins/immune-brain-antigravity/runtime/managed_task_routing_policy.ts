@@ -3,7 +3,7 @@
  *
  * The optional project policy at `docs/plans/managed-task-routing-policy.json`
  * is a strict, canonical, Git-owned routing contract evaluated at the
- * `imm-plan --sync` central boundary. This module owns the policy reader and
+ * `imm-kernel routing-status --json` / central Kernel boundary. This module owns the policy reader and
  * read-only status projection. The runtime never stages or commits policy
  * bytes; activating a policy is an explicit `git add` integration action.
  *
@@ -75,9 +75,6 @@ export type RoutingPolicyOwnership =
 export interface RoutingPolicyProjection {
 	policy_status: RoutingPolicyStatus;
 	route: "kernel_task_intent" | null;
-	v3_new_plan_sync: "retired" | "allowed";
-	legacy_v3_mode: "drain_read_only" | null;
-	terminal_import: "disabled" | null;
 	worktree_sha256: string | null;
 	index_sha256: string | null;
 	ownership: RoutingPolicyOwnership;
@@ -243,9 +240,6 @@ function invalidProjection(
 	return {
 		policy_status: "invalid",
 		route: null,
-		v3_new_plan_sync: "allowed",
-		legacy_v3_mode: null,
-		terminal_import: null,
 		worktree_sha256: null,
 		index_sha256: null,
 		ownership,
@@ -292,9 +286,6 @@ export function inspectRoutingPolicy(root: string): RoutingPolicyProjection {
 		return {
 			policy_status: "legacy_v3",
 			route: null,
-			v3_new_plan_sync: "allowed",
-			legacy_v3_mode: null,
-			terminal_import: null,
 			worktree_sha256: null,
 			index_sha256: null,
 			ownership: "absent",
@@ -307,9 +298,6 @@ export function inspectRoutingPolicy(root: string): RoutingPolicyProjection {
 		return {
 			policy_status: "invalid",
 			route: null,
-			v3_new_plan_sync: "allowed",
-			legacy_v3_mode: null,
-			terminal_import: null,
 			worktree_sha256: null,
 			index_sha256: indexBytes === null ? null : sha256(indexBytes),
 			ownership: "tracked_deleted",
@@ -401,9 +389,6 @@ export function inspectRoutingPolicy(root: string): RoutingPolicyProjection {
 		return {
 			policy_status: "invalid",
 			route: null,
-			v3_new_plan_sync: "allowed",
-			legacy_v3_mode: null,
-			terminal_import: null,
 			worktree_sha256: worktreeHash,
 			index_sha256: sha256(indexBytes),
 			ownership: "worktree_index_drift",
@@ -421,9 +406,6 @@ export function inspectRoutingPolicy(root: string): RoutingPolicyProjection {
 	return {
 		policy_status: "active",
 		route: "kernel_task_intent",
-		v3_new_plan_sync: "retired",
-		legacy_v3_mode: "drain_read_only",
-		terminal_import: "disabled",
 		worktree_sha256: worktreeHash,
 		index_sha256: sha256(indexBytes),
 		ownership: "tracked_clean",

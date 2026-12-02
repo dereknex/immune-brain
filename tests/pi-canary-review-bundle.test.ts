@@ -12,7 +12,7 @@ import {
 	reconcileReviewRefs,
 } from "../plugins/immune-brain/.pi-extension/pi-canary-review-bundle.ts";
 import { ANTIGRAVITY_CAPABILITY } from "../plugins/immune-brain/runtime/antigravity/capability.ts";
-import { resolveAuthorityReviewSkillPath, sessionHostArguments } from "../plugins/immune-brain/runtime/assurance/cli_review.ts";
+import { resolveAuthorityReviewPromptPath, sessionHostArguments } from "../plugins/immune-brain/runtime/assurance/cli_review.ts";
 import { captureGitTaskRevisionSnapshot, taskRevisionDiffHash } from "../plugins/immune-brain/runtime/workspace_scope.ts";
 
 function repo(): string {
@@ -220,19 +220,12 @@ describe("native canary review evidence", () => {
 		}
 	});
 
-	test("reviewer isolation enforces Pi --no-extensions/--no-skills/--no-mcp/--skill (#572) and documents Antigravity guard-only P5 (#456)", () => {
-		const skillPath = resolveAuthorityReviewSkillPath();
-		expect(existsSync(skillPath)).toBe(true);
+	test("Pi reviewer keeps extensions/skills/mcp so extension model providers resolve (ADR 0044 amendment) with authority-review prompt contract and documents Antigravity guard-only P5 (#456)", () => {
+		const promptPath = resolveAuthorityReviewPromptPath();
+		expect(existsSync(promptPath)).toBe(true);
 		const piArgv = sessionHostArguments({ host: "pi", model: "m", effort: "medium" });
-		expect(piArgv.slice(0, 7)).toEqual([
-			"--no-extensions",
-			"--no-skills",
-			"--no-mcp",
-			"--skill",
-			skillPath,
-			"--tools",
-			"read,grep,find,ls,bash,write",
-		]);
+		expect(piArgv.slice(0, 2)).toEqual(["--tools", "read,grep,find,ls,bash,write"]);
+		for (const flag of ["--no-extensions", "--no-skills", "--no-mcp"]) expect(piArgv).not.toContain(flag);
 		expect(ANTIGRAVITY_CAPABILITY.ports.P5.level).toBe("guard-only");
 		expect(ANTIGRAVITY_CAPABILITY.ports.P5.evidence).toContain("#456");
 	});

@@ -33,7 +33,7 @@ const BASELINE = read("plugins/immune-brain/BASELINE.md");
 const BASELINE_DIST = read("plugins/immune-brain/dist/BASELINE.md");
 const BASELINE_SKILLS = read("plugins/immune-brain/skills/BASELINE.md");
 const LOOP = read("plugins/immune-brain/dist/drive.md");
-const BRAINSTORM = read("plugins/immune-brain/dist/clarify.md");
+const BRAINSTORM = read("examples/standalone-skills/clarify/SKILL.md");
 const PLANNER = read("plugins/immune-brain/dist/draw-up.md");
 
 /** The distinct effects the workflow separates. */

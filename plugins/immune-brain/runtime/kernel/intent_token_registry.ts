@@ -68,7 +68,39 @@ export function inspectIntentTokenPair(
 	return { prior: priorIdentity, current: currentIdentity };
 }
 
-/** Consume one token irreversibly. Returns its identity. */
+/** Verify prior and current intent tokens bind the same regular file identity (path, dev/ino, and optional content hash). */
+export function assertIntentTokenFileIdentity(
+	priorToken: TaskIntentIdentityToken,
+	currentToken: TaskIntentIdentityToken,
+	options: {
+		expectedPath: string;
+		expectedContentHash?: string;
+		pathMessage?: string;
+		swapMessage?: string;
+		hashMessage?: string;
+	},
+): { prior: TokenIdentity; current: TokenIdentity } {
+	const { prior, current } = inspectIntentTokenPair(priorToken, currentToken);
+	if (prior.sidecar_path !== options.expectedPath || current.sidecar_path !== options.expectedPath) {
+		throw new Error(options.pathMessage ?? "intent token sidecar path mismatch");
+	}
+	if (
+		prior.path_dev !== current.path_dev ||
+		prior.path_ino !== current.path_ino ||
+		prior.fd_dev !== current.fd_dev ||
+		prior.fd_ino !== current.fd_ino
+	) {
+		throw new Error(options.swapMessage ?? "intent sidecar identity changed between reads");
+	}
+	if (
+		options.expectedContentHash !== undefined &&
+		(prior.intent_content_hash !== options.expectedContentHash ||
+			current.intent_content_hash !== options.expectedContentHash)
+	) {
+		throw new Error(options.hashMessage ?? "intent token does not match the committed record intent");
+	}
+	return { prior, current };
+}
 export function consumeIntentToken(token: TaskIntentIdentityToken): TokenIdentity {
 	if (!isIntentIdentityToken(token))
 		throw new Error("intent identity token is required");

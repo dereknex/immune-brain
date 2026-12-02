@@ -50,7 +50,6 @@ export interface HostReviewReservation {
  * authority module imports `runtime/session/` (BR-OUT-1).
  */
 export interface ReviewSessionSpec {
-	transport: "herdr";
 	/** The result-slot file inside the session cwd the session writes; its bytes are the receipt. */
 	output_path: string;
 	/** Launch it; the printed JSON names the `handle` the other verbs take. */

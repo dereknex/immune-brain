@@ -50,17 +50,15 @@ describe("foreground assurance progression", () => {
 		expect(result).toHaveProperty("review_session");
 		expect(result).not.toHaveProperty("review_command");
 		expect(result).not.toHaveProperty("agent_params");
-		// The packet carries the complete prompt: role contract plus every static rule.
-		const briefPath = /authority-review (\S*\/brief\.md)/.exec(session!.create_command)![1]!;
+		// The packet carries the role contract path and this dispatch's snapshot facts (#565: no contract stamp).
+		const briefPath = /per-task review brief at (\S*\/brief\.md)/.exec(session!.create_command)![1]!;
 		const prompt = readFileSync(briefPath, "utf8");
-		// The skill carries the role contract and the static rules; the brief
-		// carries only this dispatch's snapshot facts (#565: no contract stamp).
 		expect(prompt).not.toContain("review_contract_hash:");
 		expect(prompt).toContain("A1: the contract holds");
-		const skill = readFileSync("plugins/immune-brain/skills/authority-review/SKILL.md", "utf8");
-		expect(skill).toContain("imm-code-review");
-		expect(skill).toContain("Do not edit files, create files, run mutating commands, or change Git state");
-		expect(skill).toContain("Reserve the final turn for exactly one strict JSON verdict");
+		const promptDoc = readFileSync("plugins/immune-brain/runtime/prompts/authority-review.md", "utf8");
+		expect(promptDoc).toContain("imm-code-review");
+		expect(promptDoc).toContain("Do not edit files, create files, run mutating commands, or change Git state");
+		expect(promptDoc).toContain("Reserve the final turn for exactly one strict JSON verdict");
 		expect(updates.some((item) => JSON.stringify(item).includes("verifying"))).toBe(true);
 		expect(h.counts().applyCount).toBe(1);
 	});

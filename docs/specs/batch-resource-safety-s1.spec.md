@@ -1,6 +1,6 @@
 # Batch resource safety — S1: ownership before resource reuse
 
-**Status**: Candidate; no execution authority. S2 is separately specified in `docs/specs/batch-resource-safety-s2.spec.md` under the user's approved conservative-retention option A.
+**Status**: Retired — unattended batch/lane subsystem retired (ADR 0043 / v12); kept in place to preserve historical links.
 **Design risk**: High — Git resource ownership, persisted batch provenance, and interruption recovery cross shared runtime boundaries.
 **Execution posture**: characterization-first, then regression tests before the smallest shared fix.
 **Design views**: interfaces, data flow, and temporal recovery.

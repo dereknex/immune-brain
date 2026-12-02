@@ -1,63 +1,30 @@
 /**
  * Immune-Brain v4-only shipped CLI runtime.
  *
- * This module is the SINGLE shipped CLI entrypoint after v4 storage
- * retirement. It exposes:
- *   - `imm-kernel` intent author/validate (host-neutral TaskIntent drafts)
- *   - `imm-kernel status --json` (read-only v3 legacy shadow status)
+ * This module is the SINGLE shipped CLI entrypoint (`imm-kernel`) after v12 CLI consolidation.
+ * It exposes:
+ *   - `imm-kernel intent author|validate` (host-neutral TaskIntent drafts)
+ *   - `imm-kernel status --json` (read-only TaskRecord status)
  *   - `imm-kernel inspect --json` (read-only Inspect Projection)
+ *   - `imm-kernel routing-status --json` (strict Git-owned route projection)
+ *   - `imm-kernel session <verb> ...` (Supervised Session Port surface)
+ *   - `imm-kernel tracker <verb> ...` (opt-in, one-way GitHub Issue projection)
+ *   - `imm-kernel stats [--json]` (committed `.imm/audit/` and local SQLite terminal metrics)
  *   - `imm-kernel audit --legacy` (explicit read-only legacy audit)
- *   - `imm-plan --routing-status --json` (strict Git-owned route projection)
- *   - `imm-plan <plan-path> [--json]` (read-only Plan validation)
- *   - `imm-tracker` (opt-in, one-way, non-authoritative GitHub Issue projection)
+ *   - `imm-kernel migrate` / `config` / `approve`
  *
- * Every retired v3 mutating command (`imm-work`, `imm-review`, `imm-migrate`,
- * `imm-finish`, `imm-autowork`, `imm-heal`, `imm-check-child-output`,
- * `imm-retire-stale-wrapper`) and its `bin/` wrapper is fully removed: the name
- * falls through to the generic unknown-command response instead of a
- * per-command diagnostic. Only the retired *option* wall on `imm-plan` remains.
- *
- * v3 State Ledger mutations, migrations, authority receipts, automatic
- * observations, and TaskRecord v1 writers are NOT reachable from any shipped
- * entrypoint. The legacy runtime module remains for
- * test fixtures and historical parsing only and is never imported by any shipped entrypoint.
+ * Legacy top-level wrappers (`imm-plan`, `imm-session`, `imm-tracker`,
+ * `imm-pr-diag`) and `plan_core.ts` are retired.
  */
 import { fileURLToPath } from "node:url";
 import process from "node:process";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { runKernelApproveCommand, runKernelCommand } from "./commands/kernel";
 import { resolveConfig } from "./config/layered_config.ts";
 import {
 	inspectRoutingPolicy,
 	type RoutingPolicyProjection,
 } from "./managed_task_routing_policy";
-import {
-	PlanValidationError,
-	projectPlanValidation,
-} from "./plan_core";
 import { runGithubTrackerCli } from "./github_issue_tracker";
-
-// The retired *option* wall on imm-plan: the command stays available for
-// read-only validation, while its v3 mutating options keep this rejection.
-const RETIRED_PLAN_OPTIONS = new Set([
-	"--sync",
-	"--terminate-current",
-	"--approve-successor",
-	"--expected-current-plan",
-	"--expected-ledger-revision",
-	"--user-confirmed",
-	"--status",
-	"--reason",
-	"--reason-code",
-	"--stage",
-	"--invalidated-assumption",
-	"--avoidable",
-]);
-
-function hasRetiredPlanOption(args: string[]): boolean {
-	return args.some((arg) => RETIRED_PLAN_OPTIONS.has(arg.split("=", 1)[0]));
-}
 
 function jsonOutput(payload: unknown): string {
 	return `${JSON.stringify(payload, null, 2)}\n`;
@@ -67,105 +34,11 @@ function unavailableRoutingProjection(): RoutingPolicyProjection {
 	return {
 		policy_status: "invalid",
 		route: null,
-		v3_new_plan_sync: "allowed",
-		legacy_v3_mode: null,
-		terminal_import: null,
 		worktree_sha256: null,
 		index_sha256: null,
 		ownership: "unavailable",
 		reason_code: "policy_read_unavailable",
 	};
-}
-
-// The read-only v3 option wall: retired plan options keep this exact
-// rejection, so the message shape is deliberately not a parameter of the
-// caller's option name or arguments.
-function retiredPlanOptionResponse(root: string): {
-	stdout: string;
-	stderr: string;
-	returncode: number;
-} {
-	// A nonterminal v3 owner requires the operator to drain or terminate it
-	// using the prior runtime before any v4 write.
-	let requiresDrain = false;
-	try {
-		const statePath = resolve(root, ".imm/memory/current_iteration.json");
-		const raw = JSON.parse(readFileSync(statePath, "utf8")) as {
-			runtime_status?: unknown;
-			plan_terminal?: unknown;
-		};
-		requiresDrain =
-			raw &&
-			(typeof raw.runtime_status === "string"
-				? raw.runtime_status !== "idle"
-				: false) &&
-			raw.plan_terminal === null;
-	} catch {
-		requiresDrain = false;
-	}
-	const code = requiresDrain ? "drain_required" : "v3_storage_retired";
-	const hint = requiresDrain
-		? "drain or terminate the active v3 Plan using the prior runtime before upgrading"
-		: "v3 State Ledger mutations are retired; author a host-neutral TaskIntent and enroll it through the Pi TUI";
-	return {
-		stdout: "",
-		stderr: `Immune-Brain v3 mutation rejected (${code}): ${hint}\n`,
-		returncode: 1,
-	};
-}
-
-function runPlanCli(args: string[], root: string): {
-	stdout: string;
-	stderr: string;
-	returncode: number;
-} {
-	if (hasRetiredPlanOption(args)) return retiredPlanOptionResponse(root);
-	if (
-		args.length === 2 &&
-		args[0] === "--routing-status" &&
-		args[1] === "--json"
-	) {
-		let projection: RoutingPolicyProjection;
-		try {
-			projection = inspectRoutingPolicy(root);
-		} catch {
-			projection = unavailableRoutingProjection();
-		}
-		return { stdout: jsonOutput(projection), stderr: "", returncode: 0 };
-	}
-	const planPath = args[0];
-	const json = args.length === 2 && args[1] === "--json";
-	if (
-		!planPath ||
-		planPath.startsWith("-") ||
-		(args.length !== 1 && !json)
-	) {
-		return {
-			stdout: "",
-			stderr:
-				"invalid_plan_command: use imm-plan --routing-status --json or imm-plan <plan-path> [--json]\n",
-			returncode: 2,
-		};
-	}
-	try {
-		const projection = projectPlanValidation(planPath, root);
-		if (json) {
-			return { stdout: jsonOutput(projection), stderr: "", returncode: 0 };
-		}
-		return {
-			stdout: `Plan validation passed.\nSummary: ${projection.summary}\nSteps: ${projection.steps.length}\n`,
-			stderr: "",
-			returncode: 0,
-		};
-	} catch (error) {
-		const message =
-			error instanceof PlanValidationError ? error.message : "unexpected failure";
-		return {
-			stdout: "",
-			stderr: `plan_validation_rejected: ${message.slice(0, 4096)}\n`,
-			returncode: 1,
-		};
-	}
 }
 
 async function runKernelCli(args: string[], root: string): Promise<{
@@ -230,9 +103,35 @@ async function runKernelCli(args: string[], root: string): Promise<{
 			};
 		}
 	}
+	if (sub === "routing-status" && args.slice(1).length === 1 && args[1] === "--json") {
+		let projection: RoutingPolicyProjection;
+		try {
+			projection = inspectRoutingPolicy(root);
+		} catch {
+			projection = unavailableRoutingProjection();
+		}
+		return { stdout: jsonOutput(projection), stderr: "", returncode: 0 };
+	}
+	if (sub === "session") {
+		const sessionArgs = args.slice(1);
+		if (sessionArgs.includes("--batch")) {
+			return {
+				stdout: "",
+				stderr: `invalid_session_command: imm-kernel session ${sessionArgs[0] ?? ""} --batch is not supported; unattended batch runs are retired\n`,
+				returncode: 2,
+			};
+		}
+		const { runSessionCli } = await import("./session/cli");
+		return runSessionCli(sessionArgs, process.env);
+	}
+	if (sub === "tracker") return runGithubTrackerCli(args.slice(1), root);
+	if (sub === "stats") {
+		const { runStatsCli } = await import("./audit_stats");
+		return runStatsCli(args.slice(1), root);
+	}
 	return {
 		stdout: "",
-		stderr: "invalid_kernel_command: imm-kernel supports intent author|validate, migrate --storage-layout [--retire-legacy-batches], status --json, inspect [--task <task-id> [--run <run-id>]] --json, approve <task-id> --json, and audit --legacy only\n",
+		stderr: "invalid_kernel_command: imm-kernel supports intent author|validate, migrate --storage-layout [--retire-legacy-batches], config [--json|migrate], routing-status --json, status --json, inspect [--task <task-id> [--run <run-id>]] --json, session <verb>, tracker <verb>, stats [--json], approve <task-id> --json, and audit --legacy only\n",
 		returncode: 2,
 	};
 }
@@ -243,20 +142,6 @@ async function runCli(command: string, args: string[], root: string): Promise<{
 	returncode: number;
 }> {
 	if (command === "imm-kernel") return runKernelCli(args, root);
-	if (command === "imm-plan") return runPlanCli(args, root);
-	if (command === "imm-tracker") return runGithubTrackerCli(args, root);
-	if (command === "imm-session") {
-		// Unattended batch retirement: Lane sessions no longer exist.
-		if (args.includes("--batch")) {
-			return {
-				stdout: "",
-				stderr: `invalid_session_command: imm-session ${args[0] ?? ""} --batch is not supported; unattended batch runs are retired\n`,
-				returncode: 2,
-			};
-		}
-		const { runSessionCli } = await import("./session/cli");
-		return runSessionCli(args, process.env);
-	}
 	return {
 		stdout: "",
 		stderr: `Unknown Immune-Brain v4 command: ${command}\n`,
@@ -321,44 +206,18 @@ async function main(argv: string[]): Promise<number> {
 						{
 							name: "imm-kernel",
 							description:
-								"v4-only Kernel surface: intent author/validate, status, inspect, and explicit legacy audit.",
+								"Unified v4 Kernel CLI: intent author/validate, status, inspect, routing-status, session, tracker, stats, and explicit legacy audit.",
 							json_output: true,
 							examples: [
 								"imm-kernel intent author docs/plans/<task-id>.intent.json --stdin --json",
 								"imm-kernel intent validate docs/plans/<task-id>.intent.json --json",
 								"imm-kernel status --json",
 								"imm-kernel inspect --json",
+								"imm-kernel routing-status --json",
+								"imm-kernel session probe --provider herdr",
+								"imm-kernel tracker publish-initiative --stdin --json",
+								"imm-kernel stats --json",
 								"imm-kernel audit --legacy",
-							],
-						},
-						{
-							name: "imm-plan",
-							description:
-								"Read-only routing-policy projection and explicit Plan validation. v3 Plan mutation is retired.",
-							json_output: true,
-							examples: [
-								"imm-plan --routing-status --json",
-								"imm-plan docs/plans/<plan>.md --json",
-							],
-						},
-						{
-							name: "imm-tracker",
-							description:
-								"Opt-in, one-way GitHub Issue projection. Publishes one complete Parent/Child graph and execution recommendation. Never grants or consumes Kernel authority.",
-							json_output: true,
-							examples: [
-								"imm-tracker publish-initiative --stdin --json",
-							],
-						},
-						{
-							name: "imm-session",
-							description:
-								"The Parent's Supervised Session Port surface: create, instruct, await, observe, read, stop and reconcile one Lane Executor session through an explicitly named provider. Never Kernel authority or progress evidence.",
-							json_output: true,
-							examples: [
-								"imm-session probe --provider herdr",
-								"imm-session create --provider herdr --cwd <lane_path> --label <name> --host claude-code --entry \"<drive entry> <task_id>\" -- <host arguments>",
-								"imm-session await <handle> --provider herdr",
 							],
 						},
 					],

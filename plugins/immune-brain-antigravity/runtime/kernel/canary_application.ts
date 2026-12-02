@@ -17,7 +17,7 @@ import { asTaskDiffSnapshot } from "./completion";
 import { taskDeliveryIdentity } from "../workspace_scope";
 import { isLocalIntentPath, localIntentSidecarPath, readTaskIntent } from "./intent";
 import {
-	inspectIntentTokenPair,
+	assertIntentTokenFileIdentity,
 	consumeIntentToken,
 } from "./intent_token_registry";
 import {
@@ -271,7 +271,6 @@ function transitionFor(
 		if (boundSpecPath(record.intent_snapshot) && !spec && !allowMissingSpec)
 			throw new KernelInvariantError([`source_missing: ${boundSpecPath(record.intent_snapshot)}`]);
 		return {
-			relocations: [] as { from_path: string; to_path: string; content_hash: string }[],
 			next_intent_path: activeIntent,
 			next_artifact_state: "frozen" as const,
 		};
@@ -279,7 +278,6 @@ function transitionFor(
 	if (record.artifact_state !== "frozen")
 		throw new KernelInvariantError(["artifact restore requires a frozen TaskRecord"]);
 	return {
-		relocations: [] as { from_path: string; to_path: string; content_hash: string }[],
 		next_intent_path: activeIntent,
 		next_artifact_state: "active" as const,
 	};
@@ -302,18 +300,20 @@ export function createCanaryApplication(
 			if (workspace.state.current_working !== input.task_id)
 				throw new KernelInvariantError([`workspace is not owned by task ${input.task_id}`]);
 			const fresh = readTaskIntent(input.root, input.task_id, current.record.intent_ref.path, current.record.intent_snapshot);
-			const pair = inspectIntentTokenPair(input.prior_intent_token, fresh.token);
-			if (
-				pair.prior.intent_content_hash !== current.record.intent_ref.content_hash
-				|| pair.current.intent_content_hash !== current.record.intent_ref.content_hash
-				|| pair.prior.sidecar_path !== current.record.intent_ref.path
-				|| pair.current.sidecar_path !== current.record.intent_ref.path
-				|| pair.prior.path_dev !== pair.current.path_dev
-				|| pair.prior.path_ino !== pair.current.path_ino
-				|| pair.prior.fd_dev !== pair.current.fd_dev
-				|| pair.prior.fd_ino !== pair.current.fd_ino
-			)
-				throw new KernelInvariantError(["intent token does not bind the active freeze artifact"]);
+			try {
+				assertIntentTokenFileIdentity(input.prior_intent_token, fresh.token, {
+					expectedPath: current.record.intent_ref.path,
+					expectedContentHash: current.record.intent_ref.content_hash,
+					pathMessage: "intent token does not bind the active freeze artifact",
+					swapMessage: "intent token does not bind the active freeze artifact",
+					hashMessage: "intent token does not bind the active freeze artifact",
+				});
+			} catch (error) {
+				if (error instanceof Error && error.message === "intent token does not bind the active freeze artifact") {
+					throw new KernelInvariantError([error.message]);
+				}
+				throw error;
+			}
 			const transition = transitionFor(input.root, current.record, "freeze");
 			consumeIntentToken(input.prior_intent_token);
 			consumeIntentToken(fresh.token);
@@ -341,7 +341,6 @@ export function createCanaryApplication(
 				nextRecord,
 				workspace.revision,
 				workspace.state,
-				transition.relocations,
 			);
 		});
 	}
@@ -440,127 +439,81 @@ export function createCanaryApplication(
 		};
 		let action: unknown;
 		let capability: object | undefined;
-		switch (operation.op) {
-			case "authorize_review_retry":
-				capability = operation.capability;
-				action = { ...base, type: "authorize_review_retry", intent_content_hash: operation.intent_content_hash, review_contract_hash: operation.review_contract_hash };
-				break;
-			case "record_review_incomplete": {
-				const expected = operation.snapshot;
-				if (expected.record_revision !== snapshot.record_revision || expected.workspace_revision !== snapshot.workspace_revision || expected.intent_content_hash !== snapshot.intent_content_hash || expected.diff_hash !== diffHash)
-					throw new KernelInvariantError(["Review incomplete snapshot changed"]);
-				action = { ...base, type: "record_review_incomplete", intent_content_hash: snapshot.intent_content_hash, turn_budget: operation.turn_budget, inspected_paths: operation.inspected_paths, reason: operation.reason, review_contract_hash: operation.review_contract_hash, ...(operation.review_observation ? { review_observation: operation.review_observation } : {}) };
-				break;
-			}
-			case "record_finding":
-				action = {
-					...base,
-					type: "record_finding",
-					finding: {
-						...operation.finding,
-						status: "open",
-						source: operation.finding.kind === "unresolved_user_decision" ? "kernel" : "execution",
-						review_round: null,
-					},
-				};
-				break;
-			case "resolve_finding":
-				action = { ...base, type: "resolve_finding", finding_id: operation.finding_id };
-				break;
-			case "refute_finding":
-				action = {
-					...base,
-					type: "refute_finding",
-					finding_id: operation.finding_id,
-					attestation_id: operation.attestation_id,
-				};
-				break;
-			case "record_verification":
-				capability = operation.capability;
-				action = { ...base, type: "record_verification", verification: canonicalReviewVerification(operation.verification) };
-				break;
-			case "record_review_verifier_dispute":
-				capability = operation.capability;
-				action = { ...base, type: "record_review_verifier_dispute", dispute: canonicalVerifierDispute(operation.dispute),
-					...(operation.verification ? { verification: canonicalReviewVerification(operation.verification) } : {}) };
-				break;
-			case "request_rework":
-				capability = operation.capability;
-				action = {
-					...base,
-					type: "request_rework",
-					findings: operation.findings,
-					...(operation.review_revision
-						? { review_revision: canonicalReviewRevision(operation.review_revision) }
-						: {}),
-					...(operation.verification ? { verification: canonicalReviewVerification(operation.verification) } : {}),
-					...(operation.review_observation ? { review_observation: operation.review_observation } : {}),
-				};
-				break;
-			case "record_approval":
-				capability = operation.capability;
-				action = { ...base, type: "record_approval", approval: operation.approval, ...(operation.review_observation ? { review_observation: operation.review_observation } : {}) };
-				break;
-			case "revise_intent":
-				action = {
-					...base,
-					type: "revise_intent",
-					next_intent: operation.next_intent,
-					next_intent_ref: {
+		if ("capability" in operation) {
+			capability = operation.capability;
+			const next_intent_ref = operation.op === "approve_breaking_intent_revision"
+				? {
 						path: isLocalIntentPath(snapshot.record.intent_ref.path)
 							? localIntentSidecarPath(operation.next_intent.task_id)
 							: `docs/plans/${operation.next_intent.task_id}.intent.json`,
 						content_hash: canonicalIntentHash(operation.next_intent),
-					},
-				};
-				break;
-			case "approve_breaking_intent_revision":
-				capability = operation.capability;
-				action = {
-					...base,
-					type: "approve_breaking_intent_revision",
-					next_intent: operation.next_intent,
-					next_intent_ref: {
-						path: isLocalIntentPath(snapshot.record.intent_ref.path)
-							? localIntentSidecarPath(operation.next_intent.task_id)
-							: `docs/plans/${operation.next_intent.task_id}.intent.json`,
-						content_hash: canonicalIntentHash(operation.next_intent),
-					},
-				};
-				break;
-			case "complete":
-				action = { ...base, type: "complete" };
-				break;
-			case "stop":
-				capability = operation.capability;
-				action = { ...base, type: "stop", reason: operation.reason };
-				break;
-			case "authorize_rework":
-				capability = operation.capability;
-				action = {
-					...base,
-					type: "authorize_rework",
-					...(operation.rounds !== undefined ? { rounds: operation.rounds } : {}),
-				};
-				break;
-			case "accept_residual_risk":
-				capability = operation.capability;
-				action = { ...base, type: "accept_residual_risk", reason: operation.reason };
-				break;
-			case "resolve_user_decision":
-				capability = operation.capability;
-				action = {
-					...base,
-					type: "resolve_user_decision",
-					finding_id: operation.finding_id,
-					resolution: operation.resolution,
-				};
-				break;
-			default: {
-				const unreachable: never = operation;
-				throw new KernelInvariantError([
-					`unsupported canary operation: ${String((unreachable as CanaryOperation).op)}`,
-				]);
+					}
+				: undefined;
+			action = {
+				...capabilityActionFor({
+					...operation,
+					task_id: input.task_id,
+					at,
+					...(next_intent_ref ? { next_intent_ref } : {}),
+				}),
+				expected_record_hash: snapshot.record_revision,
+				expected_workspace_hash: snapshot.workspace_revision,
+				diff_hash: diffHash,
+			};
+		} else {
+			switch (operation.op) {
+				case "record_review_incomplete": {
+					const expected = operation.snapshot;
+					if (expected.record_revision !== snapshot.record_revision || expected.workspace_revision !== snapshot.workspace_revision || expected.intent_content_hash !== snapshot.intent_content_hash || expected.diff_hash !== diffHash)
+						throw new KernelInvariantError(["Review incomplete snapshot changed"]);
+					action = { ...base, type: "record_review_incomplete", intent_content_hash: snapshot.intent_content_hash, turn_budget: operation.turn_budget, inspected_paths: operation.inspected_paths, reason: operation.reason, review_contract_hash: operation.review_contract_hash, ...(operation.review_observation ? { review_observation: operation.review_observation } : {}) };
+					break;
+				}
+				case "record_finding":
+					action = {
+						...base,
+						type: "record_finding",
+						finding: {
+							...operation.finding,
+							status: "open",
+							source: operation.finding.kind === "unresolved_user_decision" ? "kernel" : "execution",
+							review_round: null,
+						},
+					};
+					break;
+				case "resolve_finding":
+					action = { ...base, type: "resolve_finding", finding_id: operation.finding_id };
+					break;
+				case "refute_finding":
+					action = {
+						...base,
+						type: "refute_finding",
+						finding_id: operation.finding_id,
+						attestation_id: operation.attestation_id,
+					};
+					break;
+				case "revise_intent":
+					action = {
+						...base,
+						type: "revise_intent",
+						next_intent: operation.next_intent,
+						next_intent_ref: {
+							path: isLocalIntentPath(snapshot.record.intent_ref.path)
+								? localIntentSidecarPath(operation.next_intent.task_id)
+								: `docs/plans/${operation.next_intent.task_id}.intent.json`,
+							content_hash: canonicalIntentHash(operation.next_intent),
+						},
+					};
+					break;
+				case "complete":
+					action = { ...base, type: "complete" };
+					break;
+				default: {
+					const unreachable: never = operation;
+					throw new KernelInvariantError([
+						`unsupported canary operation: ${String((unreachable as CanaryOperation).op)}`,
+					]);
+				}
 			}
 		}
 		return applyTaskAction({

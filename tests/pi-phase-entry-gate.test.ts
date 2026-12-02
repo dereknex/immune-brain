@@ -275,7 +275,7 @@ describe("Pi phase entry gate", () => {
 		expect(pi.dialogs.count).toBe(1);
 	});
 
-	for (const plan of ["/skill:draw-up", "/skill:clarify topic", "/planner"]) {
+	for (const plan of ["/skill:draw-up", "/planner"]) {
 		test(`a later plan entry ${JSON.stringify(plan)} revokes the run entry until drive is entered again`, async () => {
 			const pi = session(fixtureRoot());
 			await pi.input("/skill:drive");

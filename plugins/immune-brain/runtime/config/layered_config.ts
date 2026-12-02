@@ -15,12 +15,10 @@ type ResolvedLeaf = { value: unknown; source: string };
  * session the Parent launches inside Herdr (Spec retire-process-review-transport D1, D2).
  */
 export type AuditExportMode = "local" | "git";
-export type ReviewTransport = "herdr";
 export type ReviewProfile = {
 	host: "pi" | "claude-code" | "antigravity";
 	model?: string;
 	effort?: string;
-	transport?: ReviewTransport;
 };
 export type ConfigDiagnostic = { code: string; severity: "error" | "warning"; file: string; key_path: string; message: string };
 const object = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);

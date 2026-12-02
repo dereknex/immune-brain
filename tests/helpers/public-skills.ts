@@ -4,11 +4,11 @@ import { resolve } from "node:path";
 const REGISTRY = resolve(import.meta.dir, "../../plugins/immune-brain/skills/registry.yaml");
 
 /**
- * Shipped skills the runtime dispatches by name from a role prompt. They live in
- * the same root as the public Skills but are never a user entry, so they carry no
- * registry entry, no packaged contract and no request-trigger metadata.
+ * Retired internal-skill directory slot (`authority-review` moved to
+ * `plugins/immune-brain/runtime/prompts/authority-review.md`). Kept empty so
+ * callers iterating `INTERNAL_SKILL_NAMES` see zero internal skills in `skills/`.
  */
-export const INTERNAL_SKILL_NAMES = ["authority-review"];
+export const INTERNAL_SKILL_NAMES: readonly string[] = [];
 
 /** Public Skill names in canonical registry order. */
 export function publicSkillNames(): string[] {

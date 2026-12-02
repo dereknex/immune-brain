@@ -1,6 +1,6 @@
 # Bounded batch plan reconfirmation
 
-**Status**: active; fixture verification only, no original live-batch recovery authorized.
+**Status**: Retired — unattended batch/lane subsystem retired (ADR 0043 / v12); kept in place to preserve historical links.
 **Task**: `batch-plan-reconfirmation`; one independently verifiable runtime repair, not a new child of `pi-batch-acceptance`.
 **Document language**: English.
 **Design risk**: High — this repairs the binding between a new native-confirmed capability and persisted orchestration after a child Intent revision.

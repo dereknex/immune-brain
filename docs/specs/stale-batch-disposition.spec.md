@@ -1,5 +1,7 @@
 # Stale Batch Disposition
 
+**Status**: Retired — unattended batch/lane subsystem retired (ADR 0043 / v12); kept in place to preserve historical links.
+
 Decision record: [ADR 0016](../adr/0016-stale-batch-disposition.md) (accepted).
 
 This spec covers one recovery: a batch record the plan moved past. It does not

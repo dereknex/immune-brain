@@ -1,7 +1,8 @@
 # UI/UX Usability Heuristic & Experience Checklist
 
-This document is the style-neutral usability rubric shared by the `design-review`
-Skill and the `imm-ui-review` role. Load only the sections the review surface
+This document is the style-neutral usability rubric shared by the standalone
+`design-review` guide (`examples/standalone-skills/design-review/SKILL.md`) and
+the `imm-ui-review` role. Load only the sections the review surface
 needs. An approved project `DESIGN.md` overrides any generic default here; the
 accessibility floor in section 6 is never waived.
 

@@ -1,6 +1,6 @@
 # Pi batch acceptance and completion evidence
 
-**Status**: approved planning design; complete Initiative decomposition confirmed by the user. Both canonical TaskIntent candidates are staged and structurally validated; the complete GitHub Parent/Child/dependency publication succeeded. This Spec grants no execution authority.
+**Status**: Retired — unattended batch/lane subsystem retired (ADR 0043 / v12); kept in place to preserve historical links.
 **Initiative**: Pi 批次闭环验收
 **Immutable slug**: `pi-batch-acceptance`
 **Carrier**: GitHub, selected from the repository root `AGENTS.md`. The name, slug, and complete decomposition were confirmed before remote mutation. Published topology: [Parent #122](https://github.com/dereknex/immune-brain/issues/122), [S0 #123](https://github.com/dereknex/immune-brain/issues/123), [S1 #124](https://github.com/dereknex/immune-brain/issues/124), with S1 blocked by S0. Carrier outcome: `tracker_associated`. Issue title ordinals are 1-based; canonical Slice IDs remain S0/S1.

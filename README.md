@@ -2,7 +2,7 @@
 
 > Deterministic workflow & quality engine for [Pi](https://github.com/badlogic/pi), [Claude Code](https://claude.ai/code), and [Antigravity](plugins/immune-brain-antigravity/README.md) — turn vague ideas into shipped code with planning, execution, QA, and review.
 
-**Language:** **English** | [中文](./README.zh-CN.md)
+**Language:** **English** | [中文](./docs/README.zh-CN.md)
 
 ---
 
@@ -11,7 +11,7 @@
 Immune-Brain brings a structured engineering workflow to AI coding assistants (**Pi**, **Claude Code**, and **Antigravity**):
 
 - **Zero overhead for normal chat & coding** — Ordinary questions, quick edits, and exploratory chat stay 100% host-native. Immune-Brain never interrupts normal conversation.
-- **Explicit trigger when rigor matters** — When you want engineering discipline, invoke `clarify`, `draw-up`, or `drive`.
+- **Explicit trigger when rigor matters** — When you want engineering discipline, invoke `draw-up` or `drive`.
 - **Plans become trackable tasks** (`TaskIntent` + `TaskRecord`) — Progress lives on disk (Git + `.imm/`), surviving restarts and context wipes.
 - **Quality is enforced by code, not promises** — Automated QA and isolated review subagents must pass before a task can complete.
 - **Initiatives run one Child at a time, in place** — each Child enrolls in the current worktree through its own native confirmation and is QA'd, reviewed, and settled on its own; unattended batch runs are retired.
@@ -28,7 +28,7 @@ Pi, Claude Code, and Antigravity (`plugins/immune-brain-antigravity/`) are the s
 - [Recommended Workflows: Composing with mattpocock/skills](#recommended-workflows-composing-with-mattpocockskills)
 - [Real-World Case Studies](#real-world-case-studies)
 - [Core Philosophy: Turn "Judgment" into "Table Lookup"](#core-philosophy-turn-judgment-into-table-lookup-harnessing-multi-model-tiers-with-determinism)
-- [The 9 Skills](#the-9-skills)
+- [The 3 Packaged Skills (+ 6 Standalone Examples)](#the-3-packaged-skills--6-standalone-examples)
 - [Lifecycle](#lifecycle)
 - [Initiatives](#initiatives)
 - [Configuration](#configuration)
@@ -63,7 +63,7 @@ New versions reach the `latest` npm dist-tag only after they are promoted; insta
 pi install npm:immune-brain@next
 ```
 
-No extra server config is needed. Installing the package via Pi makes all 9 public Skills available automatically.
+No extra server config is needed. Installing the package via Pi makes the 3 public Skills (`draw-up`, `drive`, `fix-pr`) available automatically.
 
 ### In Claude Code
 
@@ -120,7 +120,7 @@ bun run e2e                                     # black-box L1 Host journeys (re
 Immune-Brain follows a **Skill-explicit** model: ordinary conversation is just standard, lightweight AI coding. The managed workflow activates **only when you explicitly invoke a skill**.
 
 **1. Call a skill when you need structured engineering**:
-- Fuzzy idea, ambiguous design, or high-stakes feature? Run `/grill-me` (from `mattpocock/skills`, recommended) for relentless Socratic design interrogation (or use built-in `/clarify` for lightweight framing).
+- Fuzzy idea, ambiguous design, or high-stakes feature? Run `/grill-me` (from `mattpocock/skills`, recommended) for relentless Socratic design interrogation; `/draw-up` also clarifies material ambiguity inline; a standalone `clarify` guide lives in `examples/standalone-skills/` and is not packaged.
 - Ready to design and build? Run `/draw-up` (or ask the agent to use `draw-up`).
 
 *(Ordinary questions like "What does this function do?" or "Fix this typo" stay host-native — zero workflow ceremony.)*
@@ -148,7 +148,7 @@ Immune-Brain provides two clean modes: **Host-native** for daily coding, and **M
 | Your situation | What to say / do | What happens |
 |---|---|---|
 | Daily coding, quick fix, general Q&A | Normal conversation ("Fix typo in README", "Explain this function") | **Host-native**: Standard Pi / Claude Code behavior. Zero workflow overhead. |
-| Fuzzy idea, needs architectural stress-testing & scoping | `/grill-me` (recommended) or `/clarify` | → `/grill-me` interviews you through the design tree to lock decisions; `/clarify` provides built-in read-only problem framing |
+| Fuzzy idea, needs architectural stress-testing & scoping | `/grill-me` (recommended) or `/draw-up` | → `/grill-me` interviews you through the design tree to lock decisions; `/draw-up` clarifies material ambiguity inline before freezing a plan |
 | Clear goal, want formal plan & specs | `/draw-up` "Plan the webhook feature" | → `draw-up` writes `TaskIntent` + Specs with testable acceptance checks |
 | Plan confirmed, ready to build & verify | `/drive` | → Executor builds within scope → deterministic QA verifies → isolated Review checks → task settles |
 | Session interrupted or resuming a task | `/drive` | → Resumes existing task seamlessly from on-disk state (`.imm/`) |
@@ -163,7 +163,7 @@ Immune-Brain provides two clean modes: **Host-native** for daily coding, and **M
 
 > **Core Principle: Skill-Explicit Entry**
 > - **Ordinary input stays host-native**: Natural language queries never automatically start planning or task enrollment. You choose when to turn on engineering rigor.
-> - **Managed work starts with explicit skills**: Use `/grill-me` (or `clarify`) to clarify decisions, `draw-up` to plan, and `drive` to execute and resume.
+> - **Managed work starts with explicit skills**: Use `/grill-me` (or `draw-up` inline clarification) to clarify decisions, `draw-up` to plan, and `drive` to execute and resume.
 
 ### Cross-Host Workflow: Plan in Claude Code, Build in Pi
 
@@ -174,7 +174,7 @@ This enables a best-of-both-worlds workflow: **leverage Claude Code's deep reaso
 ```text
 ┌───────────────────────────────────┐    Git-Tracked Artifacts on Disk   ┌───────────────────────────────────┐
 │            Claude Code            │ ─────────────────────────────────> │                Pi                 │
-│  1. /clarify (Clarify)            │        docs/specs/*.spec.md        │  1. /drive (Native TUI Modal)    │
+│  1. /grill-me (optional framing)  │        docs/specs/*.spec.md        │  1. /drive (Native TUI Modal)    │
 │  2. /draw-up (Spec/Intent)        │       docs/plans/*.intent.json     │  2. Executor (Code) + QA Engine   │
 └───────────────────────────────────┘                                    └───────────────────────────────────┘
 ```
@@ -182,7 +182,7 @@ This enables a best-of-both-worlds workflow: **leverage Claude Code's deep reaso
 #### Recommended Workflow
 
 1. **Phase 1: Spec Authoring & Planning in Claude Code**
-   - **Clarify requirements (optional)**: If the problem is fuzzy or has unknown boundaries, run `/clarify` in Claude Code to frame goals, constraints, and architecture risks.
+   - **Clarify requirements (optional)**: If the problem is fuzzy or has unknown boundaries, run `/grill-me` in Claude Code, or let `/draw-up` clarify material ambiguity inline.
    - **Author the plan and spec**: Run `/draw-up "Plan <feature>"`. Planner generates:
      - Living Spec (`docs/specs/<name>.spec.md`): records the technical design and architectural trade-offs.
      - `TaskIntent` (`docs/plans/<task-id>.intent.json`): strictly locks down the editable file boundary (`scope_hint`), risk tier (`routine` / `material` / `critical`), and deterministic test verification commands (`acceptance`).
@@ -238,11 +238,11 @@ To prevent premature implementation and scope churn, the recommended best-practi
 
 ### Why Use `grill-me` Instead of `clarify` for Decision Confirmation
 
-Immune-Brain includes a built-in `clarify` skill, but for non-trivial features, architectural pivots, and security-sensitive boundaries, **`/grill-me` is the recommended choice**:
+Immune-Brain ships a standalone `clarify` example (`examples/standalone-skills/`, not packaged) and `draw-up` clarifies material ambiguity inline, but for non-trivial features, architectural pivots, and security-sensitive boundaries, **`/grill-me` is the recommended choice**:
 
-| Dimension | Built-in `clarify` | Upstream `/grill-me` (`mattpocock/skills`) | Recommended Synergy |
+| Dimension | Standalone `clarify` example | Upstream `/grill-me` (`mattpocock/skills`) | Recommended Synergy |
 |---|---|---|---|
-| **Ecosystem & Setup** | Built into Immune-Brain (zero install) | Ecosystem skill from `mattpocock/skills` (`npx skills@latest add mattpocock/skills --skill grill-me`) | Use `/grill-me` as the upstream decision partner; let Immune-Brain handle execution |
+| **Ecosystem & Setup** | Copied from `examples/standalone-skills/` (not packaged) | Ecosystem skill from `mattpocock/skills` (`npx skills@latest add mattpocock/skills --skill grill-me`) | Use `/grill-me` as the upstream decision partner; let Immune-Brain handle execution |
 | **Interview Style** | Structured problem framing; batched questions; read-only summary | Relentless, iterative 1-by-1 Socratic grilling; explores every decision branch | `/grill-me` actively challenges developer assumptions and refuses to let ambiguities slide |
 | **Exploration Discipline** | Explores codebase first, surfaces high-level goals & risks | Explores codebase first, proposes opinionated recommended answers for each branch | Eliminates "vibe coding" and locks down architectural consensus before any planning |
 | **Output** | `brainstorm_framing` summary block | Fully resolved decision tree | Directly feed the settled decisions into `/draw-up` |
@@ -440,7 +440,7 @@ Without explicit cost levers, multi-agent workflows compound expenses exponentia
 
 | Phase | Host / Tool | Recommended Tier | Responsibility & Guarantees |
 |---|---|---|---|
-| **1. Brainstorming** | Claude Code (`/clarify`) | **Strong Tier** | Long-context dialogue, uncovering latent constraints and pruning pseudo-requirements. |
+| **1. Brainstorming** | Claude Code (`/grill-me` or `/draw-up` inline clarification) | **Strong Tier** | Long-context dialogue, uncovering latent constraints and pruning pseudo-requirements. |
 | **2. Planning** | Claude Code (`/draw-up`) | **Strong Tier** | Line-pinned Living Specs, `VerificationDescriptor` bindings, and Devil's Advocate audits. |
 | **3. Implementation** | Pi (`drive`) | **Fast / Mid Tier** | Native modal enrollment, mechanical coding within frozen scopes, adhering to YAGNI gates. |
 | **4. Verification** | Local Process / Kernel Native | **Zero LLM (Native)** | Deterministic test execution (`bun test`), producing tamper-proof test attestations. |
@@ -448,34 +448,29 @@ Without explicit cost levers, multi-agent workflows compound expenses exponentia
 
 ---
 
-## The 9 Skills
+## The 3 Packaged Skills (+ 6 Standalone Examples)
 
 | Skill | Type | When to use | What it does |
 |---|---|---|---|
-| `clarify` | Managed entry | Requirements are ambiguous | Frames the problem, surfaces open questions, no code edits |
-| `draw-up` | Managed entry | Goal is clear | Authors / revises `TaskIntent` and specs; does not enroll or build |
+| `draw-up` | Managed entry | You want a plan (clarifies material ambiguity inline) | Authors / revises `TaskIntent` and specs; does not enroll or build |
 | `drive` | Managed coordinator | Plan is validated | Drives execution → QA → Review → completion via foreground tools |
-| `fix-pr` | Standalone | CI failed / review comments on a PR | Repairs one PR in place, no managed authority |
-| `prune-docs` | Standalone | Stale current docs | Deletes only the hash-approved manifest entries |
-| `slim` | Standalone | Bloated agent instructions | Minimizes tracked AGENTS/CLAUDE/GEMINI.md to necessary context |
-| `prune-tests` | Standalone | Bloated or redundant tests | Merges, parameterizes, or deletes approved test entries without weakening assertions |
-| `revisit` | Standalone | Workflow-friction diagnosis | Traces evidence, recommends one next step; no model ranking |
-| `design-review` | Standalone | UI/UX or design-contract critique | Read-only findings with `Before -> After` fixes; never edits files or generates `DESIGN.md` |
+| `fix-pr` | Standalone (packaged) | CI failed / review comments on a PR | Repairs one PR in place, no managed authority |
+| `clarify` | Standalone example | Lightweight problem framing | Frames the problem, surfaces open questions, no code edits |
+| `prune-docs` | Standalone example | Stale current docs | Deletes only the hash-approved manifest entries |
+| `slim` | Standalone example | Bloated agent instructions | Minimizes tracked AGENTS/CLAUDE/GEMINI.md to necessary context |
+| `prune-tests` | Standalone example | Bloated or redundant tests | Merges, parameterizes, or deletes approved test entries without weakening assertions |
+| `revisit` | Standalone example | Workflow-friction diagnosis | Traces evidence, recommends one next step; no model ranking |
+| `design-review` | Standalone example | UI/UX or design-contract critique | Read-only findings with `Before -> After` fixes; never edits files or generates `DESIGN.md` |
+
+Standalone examples live in `examples/standalone-skills/`. They are not shipped in the plugin package, are not recognized as phase entries, and never start the Managed Path; copy one into your Host's skill directory to use it.
 
 Internal roles (Executor, QA, Review, Compounder) are dispatched by `drive` — you never invoke them directly.
 
-All 9 skills are invoked explicitly. For new features, start with `clarify` (if requirements are uncertain) or `draw-up` (if requirements are clear), then proceed to `drive` once enrolled.
+All skills are invoked explicitly. For new features, start with `draw-up` (it clarifies material ambiguity inline), then proceed to `drive` once enrolled.
 
-### Managed Path entries (brainstorm → planner → loop)
+### Managed Path entries (planner → loop)
 
-The three Managed skills form one continuous pipeline with a single authority model: nothing is written or executed until you confirm it in a native gate, and every state transition is settled by the Kernel.
-
-#### `clarify` — requirement clarification
-
-- **Trigger:** explicit `/clarify` or request for requirement clarification.
-- **What it does:** frames the problem — goal, constraints, unknowns, risks — and produces a `brainstorm_framing` result with a recommended next step (usually → `draw-up`).
-- **What it never does:** read-only by design. No code, test, or runtime edits; no Spec, Plan, or workflow-state writes.
-- **Exit:** a framed, answerable problem statement you can hand to the Planner.
+The two Managed skills (`draw-up`, `drive`) form one continuous pipeline with a single authority model: nothing is written or executed until you confirm it in a native gate, and every state transition is settled by the Kernel.
 
 #### `draw-up` — Spec & TaskIntent planning
 
@@ -494,7 +489,7 @@ The three Managed skills form one continuous pipeline with a single authority mo
 
 ### Standalone maintenance entries
 
-The three repair/maintenance skills are host-native: they never create a managed task, never continue a Managed workflow, and preserve any active Managed owner.
+These repair/maintenance skills are host-native: they never create a managed task, never continue a Managed workflow, and preserve any active Managed owner. Only `fix-pr` ships in the plugin package; the others are standalone examples in `examples/standalone-skills/` that you copy into your Host to use.
 
 #### `fix-pr` — PR repair
 
@@ -535,7 +530,7 @@ The three repair/maintenance skills are host-native: they never create a managed
 ```mermaid
 flowchart TD
     subgraph Planning ["1. Planning Phase"]
-        B["clarify<br/>Clarify Requirements & Constraints"] --> P["draw-up<br/>Author Spec & TaskIntent"]
+        P["draw-up<br/>Clarify inline, Author Spec & TaskIntent"]
         P --> TI["TaskIntent (.intent.json)<br/>• goal / scope_hint<br/>• risk tier<br/>• acceptance descriptors"]
     end
 
@@ -571,7 +566,7 @@ flowchart TD
 
 1. **Two Paths**
    - **Host-native Path**: Daily conversation, code inspections, and ad-hoc fixes stay 100% native with zero workflow overhead.
-   - **Managed Path**: Explicitly entered via `clarify`, `draw-up`, or `drive`, strictly governed by the Assurance Kernel.
+   - **Managed Path**: Explicitly entered via `draw-up` or `drive`, strictly governed by the Assurance Kernel.
 
 2. **Authority & Contract**
    - **TaskIntent (`.intent.json`)**: Machine-readable behavioral contract locking `scope_hint` (file boundaries), `risk` tier, and deterministic `acceptance` descriptors (Verification Descriptor v2).
@@ -646,7 +641,7 @@ See [`docs/reference/immune-brain-config.md`](docs/reference/immune-brain-config
 package.json                          # Pi package manifest (skills + extensions)
 plugins/immune-brain/
 ├── .pi-extension/                    # Pi TUI + Kernel authority extension
-├── skills/                           # 9 public Skills (trigger shims)
+├── skills/                           # 3 public Skills (trigger shims)
 ├── dist/                             # Built skill contracts & references
 ├── runtime/                          # Bun + TypeScript runtime & Kernel
 └── bin/                              # CLI wrappers (→ runtime/v4_runtime.ts)
@@ -664,7 +659,7 @@ docs/specs/                           # Living specs (updated in place)
 
 ## FAQ
 
-**Do I need to learn all 9 skills?** No. Most of the time you only need `/draw-up` (to plan and enroll a task) and `/drive` (to build and verify it). Use `clarify` when requirements need clarifying first, and the maintenance skills (`fix-pr`, `prune-docs`, etc.) only when specific repair or maintenance needs arise. Ordinary chat and simple edits don't need any skills at all.
+**Do I need to learn all the skills?** No. Most of the time you only need `/draw-up` (to plan and enroll a task) and `/drive` (to build and verify it). `draw-up` clarifies ambiguous requirements inline; use `fix-pr` and the standalone examples in `examples/standalone-skills/` (`prune-docs`, etc.) only when specific repair or maintenance needs arise. Ordinary chat and simple edits don't need any skills at all.
 
 **What if I interrupt or close the session mid-task?** State is safely stored on disk (`.imm/` + TaskIntent). In Pi or Claude Code, simply re-enter `/drive` to resume — the Kernel projection is authoritative.
 
@@ -684,9 +679,9 @@ docs/specs/                           # Living specs (updated in place)
 
 **Why two config files instead of AGENTS.md / CLAUDE.md directives?** Configuration belongs to the plugin, not to one Host's instruction file. Personal choices (agent profiles) live in `~/.config/immune-brain/config.json` and follow you across clones and Hosts; repository policy (`git_integration`, carrier) lives in the tracked `.imm/config.json`, version-controlled and shared with collaborators. Communication instructions stay in the agent instruction files.
 
-**Why do you recommend `grill-me` instead of `clarify` for complex tasks?** `clarify` is a lightweight, built-in tool designed for quick problem framing without external dependencies. However, `grill-me` (from `mattpocock/skills`) provides an active, relentless Socratic interview that explores every branch of your design tree with opinionated recommendations. For non-trivial features, architectural refactors, or security boundaries, grilling the design with `grill-me` before passing the settled decisions to `draw-up` produces significantly tighter specifications and prevents downstream rework.
+**Why do you recommend `grill-me` instead of `clarify` for complex tasks?** `clarify` is a lightweight standalone example (not packaged) designed for quick problem framing without external dependencies. However, `grill-me` (from `mattpocock/skills`) provides an active, relentless Socratic interview that explores every branch of your design tree with opinionated recommendations. For non-trivial features, architectural refactors, or security boundaries, grilling the design with `grill-me` before passing the settled decisions to `draw-up` produces significantly tighter specifications and prevents downstream rework.
 
-**Do I need to install `mattpocock/skills` to use Immune-Brain?** No. Immune-Brain is completely self-contained and functions out of the box with built-in `clarify`. Composing with `mattpocock/skills` is an optional, highly recommended power workflow for teams seeking maximal engineering discipline.
+**Do I need to install `mattpocock/skills` to use Immune-Brain?** No. Immune-Brain is completely self-contained and functions out of the box with `draw-up` inline clarification. Composing with `mattpocock/skills` is an optional, highly recommended power workflow for teams seeking maximal engineering discipline.
 
 **Which AI coding assistants are supported?** Pi, Claude Code (minimum `2.1.236` for MCP elicitation, `2.1.295` for `herdr-core`), and Antigravity (`plugins/immune-brain-antigravity/`, see [its README](plugins/immune-brain-antigravity/README.md) for Review boundaries) are the supported hosts. All three share the exact same Kernel authority and assurance pipeline.
 

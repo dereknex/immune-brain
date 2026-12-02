@@ -1,6 +1,6 @@
 # Lane preferences: one local preset, default is the current host config
 
-**Status**: Candidate; no execution authority.
+**Status**: Retired — unattended batch/lane subsystem retired (ADR 0043 / v12); kept in place to preserve historical links.
 **Task ID**: `lane-preferences-local-preset` (source issue #327).
 **Design risk**: Medium — no runtime code changes, but it replaces a documented Parent contract (Lane Preferences directive resolution), removes two documented preference sources and one directive (a breaking compatibility change for existing setups), and adds an exception to the "no agent-local file" principle in the preference reference.
 **Design views**: data flow (preset file / request / default → Parent resolution → `start_unattended_batch` arguments and Executor launch flags → display line).

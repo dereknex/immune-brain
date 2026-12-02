@@ -71,7 +71,7 @@ describe("vocabulary dead-reference contract", () => {
 			const section = sectionForTerm(context, term);
 			expect(section, `historical marker missing for ${term}`).toMatch(/historical/i);
 			expect(section, `read-only marker missing for ${term}`).toMatch(/read-only/i);
-			expect(section, `plan_core marker missing for ${term}`).toContain("plan_core");
+			expect(section, `retired marker missing for ${term}`).toMatch(/retired/i);
 		}
 		// Fast-Track and Domain Mapper remain live (not required to be historical, but must still exist)
 		expect(context).toContain("**Fast-Track**:");

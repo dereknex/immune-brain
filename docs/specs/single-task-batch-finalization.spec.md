@@ -1,6 +1,6 @@
 # Single-task batch finalization recovery
 
-**Status**: Candidate; planning only.
+**Status**: Retired — unattended batch/lane subsystem retired (ADR 0043 / v12); kept in place to preserve historical links.
 **Design risk**: High — this repairs persisted batch lifecycle and the boundary between successful verification, checkout delivery and completion.
 **Output language**: English.
 **Execution posture**: test-first at the existing public `startBatch` seam.

@@ -1,6 +1,6 @@
 # Batch runtime skew refusal
 
-**Status**: candidate for TaskIntent `batch-runtime-skew-refusal`; grants no execution authority.
+**Status**: Retired — unattended batch/lane subsystem retired (ADR 0043 / v12); kept in place to preserve historical links.
 **Issue**: dereknex/immune-brain#289 (follow-up to #288), scope as revised in the #289 scope-adjustment comment.
 **Planning baseline**: `1c4fbf6`; recheck affected paths if HEAD changes before Enrollment.
 **Document language**: English; user discussion remains Chinese.

@@ -27,7 +27,6 @@ const PROTOCOL_MIRROR = read(
 	"plugins/immune-brain/dist/docs/reference/subagent-dispatch-protocol.md",
 );
 const PLANNER = read("plugins/immune-brain/dist/draw-up.md");
-const BRAINSTORM_LOADER = read("plugins/immune-brain/skills/clarify/SKILL.md");
 
 interface ProbeScope {
 	/** The question the probe answers. */
@@ -224,8 +223,6 @@ describe("S6 bounded discovery and partial local results", () => {
 
 	test("the packaged dispatch protocol mirror is byte-identical", () => {
 		expect(PROTOCOL_MIRROR).toBe(PROTOCOL);
-		// The loader still routes research without inlining the reference.
-		expect(flat(BRAINSTORM_LOADER)).toContain("../../dist/clarify.md");
 	});
 
 	test("a scoped probe passes and an unbounded or cross-project probe fails", () => {

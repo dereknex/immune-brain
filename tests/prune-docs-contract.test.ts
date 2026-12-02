@@ -3,18 +3,16 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dir, "..");
-const DIST = resolve(ROOT, "plugins/immune-brain/dist/prune-docs.md");
 const SKILL = resolve(
   ROOT,
-  "plugins/immune-brain/skills/prune-docs/SKILL.md",
+  "examples/standalone-skills/prune-docs/SKILL.md",
 );
 const REGISTRY = readFileSync(
   resolve(ROOT, "plugins/immune-brain/skills/registry.yaml"),
   "utf8",
 );
 
-const contract = readFileSync(DIST, "utf8");
-const loader = readFileSync(SKILL, "utf8");
+const contract = readFileSync(SKILL, "utf8");
 
 function registryEntry(name: string): string {
   const marker = `  - name: ${name}\n`;
@@ -25,21 +23,10 @@ function registryEntry(name: string): string {
 }
 
 describe("prune-docs contract", () => {
-  test("is a compact loader referencing the owned packaged contract", () => {
-    expect(loader).toContain("name: prune-docs");
-    expect(loader).toContain("dist/prune-docs.md");
-    expect(loader).toContain("standalone host-native");
-  });
-
-  test("is registered as a canonical standalone maintenance Skill", () => {
-    const entry = registryEntry("prune-docs");
-    expect(entry).toContain("path: skills/prune-docs/SKILL.md");
-    expect(entry).toContain("role: execute");
-    expect(entry).toContain("role_class: repair");
-    expect(entry).toContain("canonical: true");
-    expect(entry).toContain("output_artifacts: [prune_report]");
-    expect(entry).toContain("next_actions: []");
-    expect(entry).toContain("no Managed authority mutation or authority-artifact deletion");
+  test("is exported as a self-contained standalone skill outside the plugin registry", () => {
+    expect(contract).toContain("name: prune-docs");
+    expect(contract).toContain("standalone host-native");
+    expect(REGISTRY).not.toContain("  - name: prune-docs\n");
   });
 
   test("requires explicit invocation and audit mode", () => {

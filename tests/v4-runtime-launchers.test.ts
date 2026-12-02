@@ -42,9 +42,6 @@ function expectV4Manifest(output: string): void {
 	const manifest = JSON.parse(output);
 	expect(manifest.commands.map((command: { name: string }) => command.name)).toEqual([
 		"imm-kernel",
-		"imm-plan",
-		"imm-tracker",
-		"imm-session",
 	]);
 	expect(manifest.retired).toBeUndefined();
 }

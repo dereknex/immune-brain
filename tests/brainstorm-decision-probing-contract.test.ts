@@ -7,10 +7,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (path: string) => readFileSync(resolve(REPO_ROOT, path), "utf-8");
 const flat = (text: string) => text.replace(/\s+/g, " ");
 
-const BRAINSTORM = read("plugins/immune-brain/dist/clarify.md");
-const COMPACT_BRAINSTORM = read(
-	"plugins/immune-brain/skills/clarify/SKILL.md",
-);
+const BRAINSTORM = read("examples/standalone-skills/clarify/SKILL.md");
 const COMPOUNDER = read("plugins/immune-brain/dist/role-prompts/compounder.md");
 const PLANNER = read("plugins/immune-brain/dist/draw-up.md");
 const HISTORY = read("docs/solutions/grill-me-interaction-mechanics-borrow.md");
@@ -72,10 +69,7 @@ describe("Brainstorm decision probing contracts", () => {
 		]) {
 			expect(brainstorm).toContain(fragment);
 		}
-		expect(COMPACT_BRAINSTORM).toContain("../../dist/clarify.md");
-		expect(COMPACT_BRAINSTORM).toContain(
-			"Default clarification",
-		);
+		expect(BRAINSTORM).toContain("Default clarification");
 		expect(BRAINSTORM).not.toContain("lightweight tasks get 1-2 probes");
 		expect(BRAINSTORM).not.toContain("larger tasks may need 3-4");
 	});
@@ -127,9 +121,6 @@ describe("Brainstorm decision probing contracts", () => {
 		]) {
 			expect(flatBrainstorm).toContain(fragment);
 		}
-		expect(flat(COMPACT_BRAINSTORM)).toContain(
-			"load a section's instructions only when its branch applies",
-		);
 		expect(flat(BRAINSTORM)).toContain(
 			"resolve it with evidence and record the chosen assumption instead of asking",
 		);
@@ -225,9 +216,6 @@ describe("Brainstorm decision probing contracts", () => {
 		}
 		expect(brainstorm).toContain(
 			"framing without a user-observable change gets no invented scenario",
-		);
-		expect(flat(COMPACT_BRAINSTORM)).toContain(
-			"a confirmed user scenario is a `BR-SCN-*` item with Actor, Given, When, Then",
 		);
 	});
 });

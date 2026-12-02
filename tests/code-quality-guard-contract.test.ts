@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DIST_DOC_ENTRIES } from "../scripts/dist-sync-manifest.ts";
@@ -45,7 +45,7 @@ describe("Code Quality Guard contract", () => {
 		}
 	});
 
-	it("states one pass/rework rule across the Guard, Reviewer prompt, mirrors and CODING_STANDARDS.md", () => {
+	it("states one pass/rework rule across the Guard, Reviewer prompt, mirrors and AGENTS.md", () => {
 		const rule = {
 			guard: "A `rework` contains only blocking findings, at least one",
 			prompt: "A rework carries only `kind: \"blocking\"` findings",
@@ -63,10 +63,25 @@ describe("Code Quality Guard contract", () => {
 		expect(prompt).toContain("outside that declaration is advisory");
 		expect(read("plugins/immune-brain/dist/role-prompts/code-review.md")).toBe(promptSource);
 
-		const standards = read("CODING_STANDARDS.md");
-		expect(standards).toContain("docs/reference/code-quality-guard.md");
-		expect(standards).toContain(rule.standards);
-		expect(standards).toContain("concrete correctness, regression, security, or significant maintenance risk in the reviewed change");
+		const agents = read("AGENTS.md");
+		expect(agents).toContain("docs/reference/code-quality-guard.md");
+		expect(agents).toContain(rule.standards);
+		expect(agents).toContain("concrete correctness, regression, security, or significant maintenance risk in the reviewed change");
+	});
+
+	it("V12-S4-A3: retains only README.md, AGENTS.md, CONTEXT.md, CHANGELOG.md, and CLAUDE.md -> AGENTS.md symlink at root", () => {
+		const rootMd = readdirSync(ROOT).filter((name) => name.endsWith(".md")).sort();
+		expect(rootMd).toEqual(["AGENTS.md", "CHANGELOG.md", "CLAUDE.md", "CONTEXT.md", "README.md"]);
+		const claudeStat = lstatSync(resolve(ROOT, "CLAUDE.md"));
+		expect(claudeStat.isSymbolicLink()).toBe(true);
+		expect(readlinkSync(resolve(ROOT, "CLAUDE.md"))).toBe("AGENTS.md");
+		for (const retired of ["HANDOFF.md", "IMMUNE.md", "CODING_STANDARDS.md", "SECURITY.md", "README.zh-CN.md"]) {
+			expect(existsSync(resolve(ROOT, retired))).toBe(false);
+		}
+		expect(existsSync(resolve(ROOT, ".github/SECURITY.md"))).toBe(true);
+		expect(existsSync(resolve(ROOT, "docs/README.zh-CN.md"))).toBe(true);
+		expect(read("plugins/immune-brain/runtime/workspace_scope.ts")).not.toContain("HANDOFF.md");
+		expect(existsSync(resolve(ROOT, "tests/handoff-scope-exclusion.test.ts"))).toBe(false);
 	});
 
 	it("delivers exit-preserving and requested test-first evidence in the Executor mirror", () => {
