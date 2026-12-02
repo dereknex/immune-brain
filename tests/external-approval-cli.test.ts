@@ -26,7 +26,7 @@ afterEach(() => {
 });
 
 /** A committed TaskIntent in a fresh repository; `external_approval` is written only when given. */
-function repo(externalApproval?: unknown, options: { commitIntent?: boolean } = {}): string {
+function repo(externalApproval?: unknown, options: { commitIntent?: boolean; auditExport?: "local" | "git" } = {}): string {
 	const root = mkdtempSync(join(tmpdir(), "imm-external-approval-"));
 	roots.push(root);
 	mkdirSync(join(root, "docs/plans"), { recursive: true });
@@ -46,8 +46,12 @@ function repo(externalApproval?: unknown, options: { commitIntent?: boolean } = 
 	}, null, 2)}\n`);
 	execFileSync("git", ["add", options.commitIntent === false ? "README.md" : "-A"], { cwd: root });
 	execFileSync("git", ["commit", "-qm", "fixture"], { cwd: root });
-	if (externalApproval !== undefined)
-		writeFileSync(join(root, ".imm/config.json"), JSON.stringify({ contract: PROJECT, external_approval: externalApproval }));
+	if (externalApproval !== undefined || options.auditExport !== undefined)
+		writeFileSync(join(root, ".imm/config.json"), JSON.stringify({
+			contract: PROJECT,
+			...(externalApproval !== undefined ? { external_approval: externalApproval } : {}),
+			...(options.auditExport !== undefined ? { audit_export: options.auditExport } : {}),
+		}));
 	return root;
 }
 
@@ -231,20 +235,21 @@ describe("imm-kernel approve with external_approval: true (BR-SCN-2)", () => {
 		expect(replay.json.error.code).toBe("decision_resolution_rejected");
 
 		completeTask(root);
+		expect(existsSync(join(root, ".imm/audit"))).toBe(false);
 		const audit = await cli(root, "inspect", "--task", TASK, "--json");
 		expect(audit.returncode).toBe(0);
 		expect(audit.json.contract).toBe("assurance_kernel/inspect/v1");
 		expect(audit.json.audit).toMatchObject({
 			valid: true,
+			source: "sqlite",
 			task_id: TASK,
 			run_id: enrolled.json.run_id,
 			lifecycle: "done",
-			audit_dir: `.imm/audit/${TASK}/${enrolled.json.run_id}`,
+			audit_dir: null,
 			intent_content_hash: enrolled.json.intent_content_hash,
 			confirmation_source: "external_approval",
 		});
-		const proof = JSON.parse(readFileSync(join(root, audit.json.audit.audit_dir, "terminal-proof.json"), "utf8"));
-		expect(audit.json.audit.final_record_hash).toBe(proof.final_record_hash);
+		expect(audit.json.audit.final_record_hash).toMatch(/^sha256:[0-9a-f]{64}$/);
 		// A settled task has no active claim to approve against.
 		expect((await cli(root, "approve", TASK, "--stop", "late", "--json")).json.error.code).toBe("no_active_claim");
 	});
@@ -269,8 +274,8 @@ describe("imm-kernel approve with external_approval: true (BR-SCN-2)", () => {
 		expect(result.json.error.code).toBe("decision_resolution_rejected");
 	});
 
-	test("stop settles the task, exports its audit, and inspect --task verifies it", async () => {
-		const root = repo(true);
+	test("stop settles the task, exports its audit under audit_export: git, and inspect --task verifies it", async () => {
+		const root = repo(true, { auditExport: "git" });
 		const enrolled = await cli(root, "approve", TASK, "--json");
 		const runId = enrolled.json.run_id as string;
 		const stopped = await cli(root, "approve", TASK, "--stop", "operator halt", "--json");

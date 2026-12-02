@@ -29,6 +29,8 @@ import {
 import {
 	canonicalIntentHash,
 	classifyIntentRevision,
+	isLocalIntentPath,
+	localIntentSidecarPath,
 } from "./intent";
 import { assertValidSpecBinding } from "./spec_binding";
 
@@ -194,9 +196,10 @@ function validateVerification(record: TaskRecord, action: TaskAction, audit: Aut
 
 function intentRefMatches(intent: TaskIntentV1, ref: TaskIntentRefV3): boolean {
 	const activePath = `docs/plans/${intent.task_id}.intent.json`;
+	const localPath = localIntentSidecarPath(intent.task_id);
 	const archivedPath = `docs/plans/archive/${intent.task_id}.intent.json`;
 	return (
-		(ref.path === activePath || ref.path === archivedPath) &&
+		(ref.path === activePath || ref.path === localPath || ref.path === archivedPath) &&
 		ref.content_hash === canonicalIntentHash(intent)
 	);
 }
@@ -789,7 +792,9 @@ export function reduceTask(
 					(hasEffectiveBlockingNow && effectiveBlockingRounds >= effectiveReviewRoundBudget(record)));
 			if (!parkForReplan) {
 				record.artifact_state = "active";
-				record.intent_ref.path = `docs/plans/${record.task_id}.intent.json`;
+				if (!isLocalIntentPath(record.intent_ref.path)) {
+					record.intent_ref.path = `docs/plans/${record.task_id}.intent.json`;
+				}
 			}
 			const findingIds = new Set(record.findings.map((item) => item.id));
 			for (const { finding, inherited } of admissions) {
@@ -886,7 +891,9 @@ export function reduceTask(
 			record.review_round_budget_extension =
 				(record.review_round_budget_extension ?? 0) + (action.rounds ?? 1);
 			record.artifact_state = "active";
-			record.intent_ref.path = `docs/plans/${record.task_id}.intent.json`;
+			if (!isLocalIntentPath(record.intent_ref.path)) {
+				record.intent_ref.path = `docs/plans/${record.task_id}.intent.json`;
+			}
 			appendHistory(record, action, from, open.map((finding) => finding.id).join(","), authorityAudit);
 			break;
 		}
@@ -1016,7 +1023,9 @@ export function reduceTask(
 					if (record.findings.some(item => item.id === verifierDispute.finding.id)) throw new KernelInvariantError(["disputed finding identity is already in use"]);
 					record.findings.push({ ...verifierDispute.finding, kind: "blocking", status: "open", source: "review", review_round: reviewRound(record), counterevidence: null });
 					record.artifact_state = "active";
-					record.intent_ref.path = `docs/plans/${record.task_id}.intent.json`;
+					if (!isLocalIntentPath(record.intent_ref.path)) {
+						record.intent_ref.path = `docs/plans/${record.task_id}.intent.json`;
+					}
 				}
 			}
 			finding.status = "resolved";

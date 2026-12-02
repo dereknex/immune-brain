@@ -4,8 +4,8 @@ import { stdin as stdin2 } from "node:process";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 
 // plugins/immune-brain/runtime/kernel/backend_claim.ts
-import { lstatSync as lstatSync6, readFileSync as readFileSync5 } from "node:fs";
-import { join as join3, resolve as resolve5 } from "node:path";
+import { lstatSync as lstatSync6, readFileSync as readFileSync6 } from "node:fs";
+import { join as join4, resolve as resolve5 } from "node:path";
 
 // plugins/immune-brain/runtime/kernel/storage_paths.ts
 import { createHash } from "node:crypto";
@@ -642,20 +642,20 @@ import { createHash as createHash6 } from "node:crypto";
 import {
   constants as constants2,
   closeSync as closeSync4,
-  existsSync as existsSync2,
+  existsSync as existsSync3,
   fstatSync as fstatSync3,
   fsyncSync as fsyncSync2,
   lstatSync as lstatSync5,
   mkdirSync as mkdirSync2,
   openSync as openSync4,
-  readFileSync as readFileSync4,
+  readFileSync as readFileSync5,
   readdirSync as readdirSync2,
   realpathSync as realpathSync5,
   renameSync as renameSync2,
   rmSync as rmSync2,
   writeFileSync as writeFileSync2
 } from "node:fs";
-import { dirname as dirname2, isAbsolute as isAbsolute3, relative as relative2, resolve as resolve4, sep as sep3 } from "node:path";
+import { dirname as dirname3, isAbsolute as isAbsolute4, relative as relative2, resolve as resolve4, sep as sep3 } from "node:path";
 
 // plugins/immune-brain/runtime/kernel/reducer.ts
 import { createHash as createHash4 } from "node:crypto";
@@ -1084,6 +1084,14 @@ function assertNoTouch(paths) {
 // plugins/immune-brain/runtime/kernel/intent.ts
 var INTENT_MAX_BYTES = 64 * 1024;
 var INTENT_SIDECAR_RELATIVE_PREFIX = "docs/plans/";
+var LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX = ".imm/state/intents/";
+function isLocalIntentPath(path) {
+  return path.startsWith(LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX);
+}
+function localIntentSidecarPath(taskId) {
+  validateTaskId2(taskId);
+  return `${LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
+}
 var TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 var portablePathCollator = new Intl.Collator("und", {
   usage: "search",
@@ -1300,9 +1308,11 @@ function resolveCanonicalRoot(root) {
     throw new Error("project root must be a real directory, not a symlink");
   return realpathSync4(resolved);
 }
-function resolveSidecarPath(canonicalRoot, activePath, archivedPath) {
+function resolveSidecarPath(canonicalRoot, activePath, archivedPath, localPath) {
   if (sidecarPresent(canonicalRoot, activePath))
     return activePath;
+  if (sidecarPresent(canonicalRoot, localPath))
+    return localPath;
   if (sidecarPresent(canonicalRoot, archivedPath))
     return archivedPath;
   return activePath;
@@ -1342,9 +1352,10 @@ function readTaskIntentSource(root, taskId, requestedPath, requireTracked = true
   const canonicalRoot = resolveCanonicalRoot(root);
   const activePath = `${INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
   const archivedPath = `${INTENT_SIDECAR_RELATIVE_PREFIX}archive/${taskId}.intent.json`;
-  const sidecarPath = requestedPath ?? resolveSidecarPath(canonicalRoot, activePath, archivedPath);
-  if (sidecarPath !== activePath && sidecarPath !== archivedPath)
-    throw new Error("intent sidecar path is not the active or archived task path");
+  const localPath = `${LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
+  const sidecarPath = requestedPath ?? resolveSidecarPath(canonicalRoot, activePath, archivedPath, localPath);
+  if (sidecarPath !== activePath && sidecarPath !== archivedPath && sidecarPath !== localPath)
+    throw new Error("intent sidecar path is not the active, local, or archived task path");
   const target = join2(canonicalRoot, sidecarPath);
   if (!target.startsWith(canonicalRoot + sep2))
     throw new Error("intent sidecar escapes project root");
@@ -1352,7 +1363,7 @@ function readTaskIntentSource(root, taskId, requestedPath, requireTracked = true
     throw new TaskIntentObservationError("missing", `TaskIntent sidecar is missing at ${sidecarPath}`);
   const pathIdentities = collectPathIdentities(canonicalRoot, sidecarPath);
   const fileIdentity = pathIdentities[pathIdentities.length - 1];
-  if (requireTracked)
+  if (requireTracked && sidecarPath !== localPath)
     try {
       execFileSync2("git", ["ls-files", "--error-unmatch", "--", sidecarPath], { cwd: canonicalRoot, stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
@@ -1990,12 +2001,14 @@ function parseTaskRecordAtVersion(raw, version) {
   const lifecycle = enumAt(value.lifecycle, TASK_LIFECYCLES, "record.lifecycle", violations);
   const artifactState = enumAt(value.artifact_state, TASK_ARTIFACT_STATES, "record.artifact_state", violations);
   const activeIntentPath = `docs/plans/${taskId}.intent.json`;
+  const localIntentPath = localIntentSidecarPath(taskId);
   const frozenIntentPath = `docs/plans/archive/${taskId}.intent.json`;
-  if (snapshot && (snapshot.task_id !== taskId || refPath !== activeIntentPath && refPath !== frozenIntentPath))
+  const isActiveOrLocal = refPath === activeIntentPath || refPath === localIntentPath;
+  if (snapshot && (snapshot.task_id !== taskId || !isActiveOrLocal && refPath !== frozenIntentPath))
     violations.push("intent_snapshot and intent_ref must match record identity");
-  if (artifactState === "active" && refPath !== activeIntentPath)
+  if (artifactState === "active" && !isActiveOrLocal)
     violations.push("active artifact_state requires the active intent path");
-  if (artifactState === "frozen" && refPath !== activeIntentPath && refPath !== frozenIntentPath)
+  if (artifactState === "frozen" && !isActiveOrLocal && refPath !== frozenIntentPath)
     violations.push("frozen artifact_state requires the active or archived intent path");
   if (snapshot && refContentHash !== "" && canonicalIntentHash(snapshot) !== refContentHash)
     violations.push("intent_ref.content_hash must equal the snapshot canonical hash");
@@ -2499,7 +2512,7 @@ function archiveActivePlanningPath(path) {
 }
 function ownSidecarPaths(intent) {
   const activeIntent = `docs/plans/${intent.task_id}.intent.json`;
-  const excluded = new Set([activeIntent]);
+  const excluded = new Set([activeIntent, localIntentSidecarPath(intent.task_id)]);
   const archivedIntent = archiveActivePlanningPath(activeIntent);
   if (archivedIntent)
     excluded.add(archivedIntent);
@@ -2743,8 +2756,9 @@ function validateVerification(record, action, audit, verification) {
 }
 function intentRefMatches(intent, ref) {
   const activePath = `docs/plans/${intent.task_id}.intent.json`;
+  const localPath = localIntentSidecarPath(intent.task_id);
   const archivedPath = `docs/plans/archive/${intent.task_id}.intent.json`;
-  return (ref.path === activePath || ref.path === archivedPath) && ref.content_hash === canonicalIntentHash(intent);
+  return (ref.path === activePath || ref.path === localPath || ref.path === archivedPath) && ref.content_hash === canonicalIntentHash(intent);
 }
 function hasPrivilegedKind(action) {
   return action.type === "record_approval" || action.type === "record_verification" || action.type === "record_review_verifier_dispute" || action.type === "approve_breaking_intent_revision" || action.type === "request_rework" || action.type === "authorize_rework" || action.type === "authorize_review_retry" || action.type === "accept_residual_risk" || action.type === "stop" || action.type === "resolve_user_decision";
@@ -3174,7 +3188,9 @@ Counter-path: ${dispute.counter_path}`
       const parkForReplan = authorityAudit.authority_kind === "review" && (disputed !== undefined || hasEffectiveBlockingNow && effectiveBlockingRounds >= effectiveReviewRoundBudget(record));
       if (!parkForReplan) {
         record.artifact_state = "active";
-        record.intent_ref.path = `docs/plans/${record.task_id}.intent.json`;
+        if (!isLocalIntentPath(record.intent_ref.path)) {
+          record.intent_ref.path = `docs/plans/${record.task_id}.intent.json`;
+        }
       }
       const findingIds = new Set(record.findings.map((item) => item.id));
       for (const { finding, inherited } of admissions) {
@@ -3246,7 +3262,9 @@ Counter-path: ${dispute.counter_path}`
         finding.status = "resolved";
       record.review_round_budget_extension = (record.review_round_budget_extension ?? 0) + (action.rounds ?? 1);
       record.artifact_state = "active";
-      record.intent_ref.path = `docs/plans/${record.task_id}.intent.json`;
+      if (!isLocalIntentPath(record.intent_ref.path)) {
+        record.intent_ref.path = `docs/plans/${record.task_id}.intent.json`;
+      }
       appendHistory(record, action, from, open.map((finding) => finding.id).join(","), authorityAudit);
       break;
     }
@@ -3349,7 +3367,9 @@ ${action.reason}`, authorityAudit);
             throw new KernelInvariantError(["disputed finding identity is already in use"]);
           record.findings.push({ ...verifierDispute.finding, kind: "blocking", status: "open", source: "review", review_round: reviewRound(record), counterevidence: null });
           record.artifact_state = "active";
-          record.intent_ref.path = `docs/plans/${record.task_id}.intent.json`;
+          if (!isLocalIntentPath(record.intent_ref.path)) {
+            record.intent_ref.path = `docs/plans/${record.task_id}.intent.json`;
+          }
         }
       }
       finding.status = "resolved";
@@ -3568,6 +3588,234 @@ function terminalOperationId(taskId, eventId) {
   return `terminal:${taskId}:${eventId}`;
 }
 
+// plugins/immune-brain/runtime/config/layered_config.ts
+import { execFileSync as execFileSync3 } from "node:child_process";
+import { existsSync as existsSync2, readFileSync as readFileSync4 } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname as dirname2, isAbsolute as isAbsolute3, join as join3 } from "node:path";
+
+// plugins/immune-brain/runtime/config/agent_roles.ts
+var isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+var text = (v) => typeof v === "string" && v.trim().length > 0;
+var AGENT_ROLES = ["executor", "reviewer", "planner", "triage"];
+var AGENT_HOSTS = ["claude-code", "pi", "antigravity"];
+var AGENT_EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+function parseAgentShorthand(value) {
+  let rest = value.trim(), effort;
+  const at = rest.lastIndexOf("@");
+  if (at > 0 && AGENT_EFFORTS.includes(rest.slice(at + 1))) {
+    effort = rest.slice(at + 1);
+    rest = rest.slice(0, at);
+  }
+  const colon = rest.indexOf(":");
+  const host = colon < 0 ? rest : rest.slice(0, colon), model = colon < 0 ? undefined : rest.slice(colon + 1);
+  if (!AGENT_HOSTS.includes(host) || model !== undefined && !text(model))
+    return null;
+  return { host, ...model ? { model } : {}, ...effort ? { effort } : {} };
+}
+function parseAgentObject(value) {
+  if (!isObject(value))
+    return "expected an object";
+  for (const key of Object.keys(value))
+    if (!["host", "model", "effort"].includes(key))
+      return `unknown key ${key}`;
+  if (!AGENT_HOSTS.includes(value.host))
+    return `expected host ${AGENT_HOSTS.join(", ")}`;
+  if (value.model !== undefined && !text(value.model))
+    return "expected a non-empty model";
+  if (value.effort !== undefined && !text(value.effort))
+    return "expected a non-empty effort";
+  return { host: value.host, ...value.model ? { model: value.model } : {}, ...value.effort ? { effort: value.effort } : {} };
+}
+function parseAgentValue(value, profiles) {
+  if (typeof value === "string") {
+    if (Object.hasOwn(profiles, value))
+      return { ok: true, profile: profiles[value] };
+    const parsed = parseAgentShorthand(value);
+    return parsed ? { ok: true, profile: parsed } : { ok: false, code: "unknown_profile", message: `${JSON.stringify(value)} is neither a profile name nor host:model@effort` };
+  }
+  const parsed = parseAgentObject(value);
+  return typeof parsed === "string" ? { ok: false, code: "config_invalid", message: parsed } : { ok: true, profile: parsed };
+}
+function resolveAgents(layers) {
+  const errors = [];
+  const err = (code, file, key_path, message) => errors.push({ code, file, key_path, message });
+  const section = (value, file, keys) => {
+    if (value === null || value === undefined)
+      return {};
+    if (!isObject(value)) {
+      err("config_invalid", file, "agents", "expected object");
+      return {};
+    }
+    for (const key of Object.keys(value))
+      if (!keys.includes(key))
+        err("config_invalid", file, `agents.${key}`, key === "profiles" ? "profiles are defined only in the user file" : "unknown key");
+    return value;
+  };
+  const withoutJudgingPresets = (value) => {
+    if (value === null || value === undefined || !isObject(value) || !isObject(value.presets))
+      return value;
+    const presets = value.presets;
+    const entries = Object.entries(presets);
+    const onlyJudging = entries.length > 0 && entries.every(([, preset]) => isObject(preset) && Object.keys(preset).every((key) => key === "roles") && isObject(preset.roles) && Object.keys(preset.roles).length > 0 && Object.keys(preset.roles).every((air) => air === "judging"));
+    if (!onlyJudging)
+      return value;
+    const stripped = { ...value };
+    delete stripped.presets;
+    return stripped;
+  };
+  const user = section(withoutJudgingPresets(layers.user), layers.files.user, ["profiles", ...AGENT_ROLES]);
+  const project = section(withoutJudgingPresets(layers.project), layers.files.project, AGENT_ROLES);
+  const profiles = {};
+  if (user.profiles !== undefined) {
+    if (!isObject(user.profiles))
+      err("config_invalid", layers.files.user, "agents.profiles", "expected object");
+    else
+      for (const [name, value] of Object.entries(user.profiles)) {
+        const parsed = parseAgentObject(value);
+        if (typeof parsed === "string")
+          err("config_invalid", layers.files.user, `agents.profiles.${name}`, parsed);
+        else
+          profiles[name] = parsed;
+      }
+  }
+  const roles = {};
+  for (const role of AGENT_ROLES) {
+    roles[role] = null;
+    for (const [layer, values, file] of [["project", project, layers.files.project], ["user", user, layers.files.user]]) {
+      if (values[role] === undefined)
+        continue;
+      const parsed = parseAgentValue(values[role], profiles);
+      if (!parsed.ok) {
+        err(parsed.code, file, `agents.${role}`, parsed.message);
+        continue;
+      }
+      roles[role] ??= { host: parsed.profile.host, model: parsed.profile.model ?? null, effort: parsed.profile.effort ?? null, source: layer };
+    }
+  }
+  return { agents: { valid: errors.length === 0, profiles: { value: profiles, source: user.profiles !== undefined ? "user" : "default" }, roles }, errors };
+}
+function agentRole(agents, role) {
+  return agents.roles[role] ?? null;
+}
+
+// plugins/immune-brain/runtime/config/layered_config.ts
+var object2 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+var leaf = (value, source) => ({ value, source });
+var USER_CONFIG_CONTRACT = "immune_brain/user_config/v2";
+var PROJECT_CONFIG_CONTRACT = "immune_brain/project_config/v2";
+var RETIRED_TOP_LEVEL_KEYS = ["herdr", "loop", "decision_models", "batch", "session_providers"];
+var FILE_KEYS = ["contract", "agents", ...RETIRED_TOP_LEVEL_KEYS, "git_integration", "external_approval", "initiative_carrier", "review_verifier", "audit_export"];
+function defaultUserConfigPath() {
+  return join3(process.env.XDG_CONFIG_HOME && isAbsolute3(process.env.XDG_CONFIG_HOME) ? process.env.XDG_CONFIG_HOME : join3(homedir(), ".config"), "immune-brain/config.json");
+}
+function mainCheckoutRoot(root) {
+  try {
+    const common = execFileSync3("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return basename(common) === ".git" ? dirname2(common) : root;
+  } catch {
+    return root;
+  }
+}
+function projectConfigPath(root) {
+  return join3(mainCheckoutRoot(root), ".imm/config.json");
+}
+function resolveConfig(root, options = {}) {
+  const diagnostics = [];
+  const diag = (code, severity, file, key_path, message) => {
+    diagnostics.push({ code, severity, file, key_path, message: `${file}: ${key_path}: ${message}` });
+  };
+  const invalid = (file, key, message) => diag("config_invalid", "error", file, key, message);
+  const userPath = options.userConfigPath ?? defaultUserConfigPath();
+  const projectPath = options.projectConfigPath ?? projectConfigPath(root);
+  const read = (path, contract) => {
+    if (!existsSync2(path))
+      return null;
+    try {
+      const data = JSON.parse(readFileSync4(path, "utf8"));
+      if (!object2(data)) {
+        invalid(path, "$", "expected object");
+        return null;
+      }
+      if (data.contract !== contract) {
+        invalid(path, "contract", typeof data.contract === "string" && data.contract.endsWith("/v1") ? `${data.contract} is retired; run \`imm-kernel config migrate\` to rewrite it as ${contract}` : `expected ${contract}`);
+        return null;
+      }
+      for (const key of Object.keys(data))
+        if (!FILE_KEYS.includes(key))
+          invalid(path, key, "unknown key");
+      return data;
+    } catch {
+      invalid(path, "$", "unreadable or malformed JSON");
+      return null;
+    }
+  };
+  const user = read(userPath, USER_CONFIG_CONTRACT);
+  const project = read(projectPath, PROJECT_CONFIG_CONTRACT);
+  const layers = [["project", project, projectPath], ["user", user, userPath]];
+  const pick = (get, key, ok, message, fallback = null) => {
+    for (const [layer, o, file] of layers) {
+      const value = o ? get(o) : undefined;
+      if (value === undefined)
+        continue;
+      if (ok(value))
+        return leaf(value, layer);
+      invalid(file, key, message);
+    }
+    return leaf(fallback, "default");
+  };
+  const valid = (get, key, ok, message) => {
+    const out = [];
+    for (const [layer, o, file] of layers) {
+      const value = o ? get(o) : undefined;
+      if (value === undefined)
+        continue;
+      if (ok(value))
+        out.push({ value, source: layer });
+      else
+        invalid(file, key, message);
+    }
+    return out;
+  };
+  const oneOf = (values) => (v) => values.includes(v);
+  const agentLayers = resolveAgents({ user: user ? user.agents ?? null : null, project: project ? project.agents ?? null : null, files: { user: userPath, project: projectPath } });
+  for (const error of agentLayers.errors)
+    diag(error.code, "error", error.file, error.key_path, error.message);
+  const agents = agentLayers.agents;
+  for (const key of RETIRED_TOP_LEVEL_KEYS) {
+    for (const [, o, file] of layers)
+      if (o && Object.hasOwn(o, key))
+        diag("retired_key", "warning", file, key, `${key} is retired and ignored; remove it (imm-kernel config migrate --write deletes it)`);
+  }
+  const reviewVerifier = pick((o) => o.review_verifier, "review_verifier", oneOf(["off", "on"]), "expected off or on", "off");
+  const auditExport = pick((o) => o.audit_export, "audit_export", oneOf(["local", "git"]), "expected local or git", "local");
+  const carrier = pick((o) => o.initiative_carrier, "initiative_carrier", oneOf(["github", "local"]), "expected github or local");
+  const git = valid((o) => o.git_integration, "git_integration", oneOf(["manual", "auto"]), "expected manual or auto");
+  const gitBroken = diagnostics.find((d) => d.severity === "error" && ["git_integration", "$", "contract"].includes(d.key_path));
+  const gitIntegration = gitBroken ? { value: "manual", source: gitBroken.file === projectPath ? "project" : "user" } : git.find((g) => g.value === "manual") ?? git[0] ?? { value: "manual", source: "default" };
+  const external = valid((o) => o.external_approval, "external_approval", (v) => typeof v === "boolean", "expected true or false");
+  const externalBroken = diagnostics.find((d) => d.severity === "error" && ["external_approval", "$", "contract"].includes(d.key_path));
+  const externalApproval = externalBroken ? { value: false, source: externalBroken.file === projectPath ? "project" : "user" } : external.find((e) => e.value === false) ?? external[0] ?? { value: false, source: "default" };
+  return {
+    contract: "immune_brain/effective_config/v2",
+    files: { user: userPath, project: projectPath },
+    agents,
+    git_integration: leaf(gitIntegration.value, gitIntegration.source),
+    external_approval: { value: externalApproval.value === true, source: externalApproval.source },
+    initiative_carrier: carrier,
+    review_verifier: reviewVerifier,
+    audit_export: auditExport,
+    diagnostics
+  };
+}
+function readAuditExportMode(root) {
+  try {
+    return resolveConfig(root).audit_export.value === "git" ? "git" : "local";
+  } catch {
+    return "local";
+  }
+}
+
 // plugins/immune-brain/runtime/kernel/storage.ts
 var MISSING_REVISION = "missing";
 var INITIAL_WORKSPACE_REVISION = recordRevision(0);
@@ -3598,7 +3846,7 @@ function retireSupersededRetiredFiles(root, db, taskId) {
   const canonical = canonicalRoot2(root);
   for (const path of [FILE_STORE_CLAIM_RELATIVE, FILE_STORE_WORKSPACE_RELATIVE]) {
     const full = resolve4(canonical, path);
-    if (!existsSync2(full))
+    if (!existsSync3(full))
       continue;
     if (isRetiredFileProvablySuperseded(full, db, taskId))
       rmSync2(full, { force: true });
@@ -3610,7 +3858,7 @@ function isRetiredFileProvablySuperseded(path, db, taskId) {
     return false;
   let raw;
   try {
-    raw = JSON.parse(readFileSync4(path, "utf8"));
+    raw = JSON.parse(readFileSync5(path, "utf8"));
   } catch {
     return false;
   }
@@ -3643,7 +3891,7 @@ function assertNoRetiredFileStore(root, db, taskId) {
     ...residue.task_entries.length > 0 ? [[".imm/state/tasks", "task records"]] : []
   ];
   for (const [path, label] of retired) {
-    if (existsSync2(resolve4(canonical, path)))
+    if (existsSync3(resolve4(canonical, path)))
       throw new KernelStoreSecurityError(`retired file-store authority is present (${label}: ${path}); import it with the supported migration before mutating this worktree`);
   }
   const derived = [
@@ -3654,14 +3902,14 @@ function assertNoRetiredFileStore(root, db, taskId) {
     const full = resolve4(canonical, path);
     if (path === FILE_STORE_WORKSPACE_RELATIVE && residue.workspace_owner === null)
       continue;
-    if (!existsSync2(full))
+    if (!existsSync3(full))
       continue;
     if (db === undefined || typeof taskId !== "string" || taskId.length === 0)
       throw new KernelStoreSecurityError(`retired file-store authority is present (${label}: ${path}); import it with the supported migration before mutating this worktree`);
     if (!isRetiredFileProvablySuperseded(full, db, taskId))
       throw new KernelStoreSecurityError(`retired file-store authority is present (${label}: ${path}) and does not belong to this task; import it with the supported migration before mutating this worktree`);
   }
-  if (existsSync2(resolve4(canonical, FILE_STORE_TRANSACTIONS_RELATIVE))) {
+  if (existsSync3(resolve4(canonical, FILE_STORE_TRANSACTIONS_RELATIVE))) {
     const entries = readdirNames(resolve4(canonical, FILE_STORE_TRANSACTIONS_RELATIVE));
     const pending = entries.filter((entry) => entry.endsWith(".json") && entry !== "storage-layout-migration.json");
     if (pending.length > 0)
@@ -3682,7 +3930,7 @@ function retiredFileStoreConflict(root, db, taskId) {
     ...residue.task_entries.length > 0 ? [[".imm/state/tasks", "task records"]] : []
   ];
   for (const [path, label] of authority)
-    if (existsSync2(resolve4(canonical, path)))
+    if (existsSync3(resolve4(canonical, path)))
       return `retired file-store authority is present (${label}: ${path}); import it with the supported migration before mutating this worktree`;
   const storeHasTask = db !== null && taskId !== null && readRunRowByTask(db, taskId) !== null;
   if (!storeHasTask) {
@@ -3691,11 +3939,11 @@ function retiredFileStoreConflict(root, db, taskId) {
       [FILE_STORE_WORKSPACE_RELATIVE, "workspace owner"]
     ];
     for (const [path, label] of derived)
-      if ((path !== FILE_STORE_WORKSPACE_RELATIVE || residue.workspace_owner !== null) && existsSync2(resolve4(canonical, path)))
+      if ((path !== FILE_STORE_WORKSPACE_RELATIVE || residue.workspace_owner !== null) && existsSync3(resolve4(canonical, path)))
         return `retired file-store authority is present (${label}: ${path}); import it with the supported migration before mutating this worktree`;
   }
   const transactions = resolve4(canonical, FILE_STORE_TRANSACTIONS_RELATIVE);
-  if (existsSync2(transactions)) {
+  if (existsSync3(transactions)) {
     const pending = readdirNames(transactions).filter((entry) => entry.endsWith(".json") && entry !== "storage-layout-migration.json");
     if (pending.length > 0)
       return `retired file-store transaction marker is present (${pending[0]}); settle it with the runtime that wrote it before mutating this worktree`;
@@ -3714,10 +3962,10 @@ function readdirNames(path) {
 }
 function withinRoot(root, candidate) {
   const rel = relative2(root, candidate);
-  return rel === "" || !isAbsolute3(rel) && rel !== ".." && !rel.startsWith(`..${sep3}`);
+  return rel === "" || !isAbsolute4(rel) && rel !== ".." && !rel.startsWith(`..${sep3}`);
 }
 function safeCandidate(root, relativePath) {
-  if (!relativePath || relativePath.includes("\x00") || isAbsolute3(relativePath) || relativePath.includes("\\"))
+  if (!relativePath || relativePath.includes("\x00") || isAbsolute4(relativePath) || relativePath.includes("\\"))
     throw new KernelStoreSecurityError("project-relative path is invalid");
   const canonical = canonicalRoot2(root);
   const candidate = resolve4(canonical, relativePath);
@@ -3805,7 +4053,7 @@ function readSecureProjectBytes(root, relativePath) {
     const opened = fstatSync3(fd);
     if (opened.dev !== before.dev || opened.ino !== before.ino)
       throw new KernelStoreSecurityError(`source identity changed: ${relativePath}`);
-    const content = readFileSync4(fd);
+    const content = readFileSync5(fd);
     const after = lstatSync5(candidate.path);
     if (after.dev !== opened.dev || after.ino !== opened.ino)
       throw new KernelStoreSecurityError(`source identity changed: ${relativePath}`);
@@ -3843,7 +4091,7 @@ function clearStaleLock(lockPath) {
   let fd = null;
   try {
     fd = openSync4(lockPath, constants2.O_RDONLY | (constants2.O_NOFOLLOW ?? 0));
-    const raw = JSON.parse(readFileSync4(fd, "utf8"));
+    const raw = JSON.parse(readFileSync5(fd, "utf8"));
     stale = Number.isInteger(raw.pid) && Number(raw.pid) > 0 && !processIsAlive(Number(raw.pid));
   } catch {
     stale = Date.now() - Number(before.mtimeMs) > 30000;
@@ -3897,7 +4145,7 @@ function fsyncDirectory(path) {
 }
 function atomicCasWrite(root, relativePath, content, expectedRevision) {
   const candidate = safeCandidate(root, relativePath);
-  const parentRelative = relative2(candidate.root, dirname2(candidate.path));
+  const parentRelative = relative2(candidate.root, dirname3(candidate.path));
   ensureSecureDirectory(root, parentRelative);
   assertNoSymlinkSegments(candidate.root, candidate.path);
   return withExclusiveLock(`${candidate.path}.lock`, () => {
@@ -3914,7 +4162,7 @@ function atomicCasWrite(root, relativePath, content, expectedRevision) {
       fd = null;
       assertNoSymlinkSegments(candidate.root, candidate.path);
       renameSync2(tempPath, candidate.path);
-      fsyncDirectory(dirname2(candidate.path));
+      fsyncDirectory(dirname3(candidate.path));
     } finally {
       if (fd !== null)
         closeSync4(fd);
@@ -3952,13 +4200,13 @@ function convergeArtifactRelocation(root, relocation) {
     throw new KernelStoreConflictError(`artifact relocation conflict for ${relocation.from_path} -> ${relocation.to_path}`);
   const from = safeCandidate(root, relocation.from_path);
   const to = safeCandidate(root, relocation.to_path);
-  ensureSecureDirectory(root, relative2(to.root, dirname2(to.path)));
+  ensureSecureDirectory(root, relative2(to.root, dirname3(to.path)));
   assertNoSymlinkSegments(from.root, from.path);
   assertNoSymlinkSegments(to.root, to.path);
   renameSync2(from.path, to.path);
-  fsyncDirectory(dirname2(from.path));
-  if (dirname2(from.path) !== dirname2(to.path))
-    fsyncDirectory(dirname2(to.path));
+  fsyncDirectory(dirname3(from.path));
+  if (dirname3(from.path) !== dirname3(to.path))
+    fsyncDirectory(dirname3(to.path));
 }
 var auditExportFaultForTest = null;
 function runAuditExportFault() {
@@ -4099,39 +4347,45 @@ function enrollmentEventIdFor(taskId, createdAt) {
   validateTaskId3(taskId);
   return `enroll-${taskId}-${createdAt}`;
 }
-function readSettledRunEvidence(root, taskId) {
+function parseAndValidateSettledRun(run) {
+  const taskId = run.task_id;
+  if (run.terminal_proof_json === null)
+    throw new KernelStoreSecurityError(`task ${taskId} is ${run.state} without a committed terminal proof`);
+  const record = settledRecordFromRun(run);
+  const record_revision = canonicalRecordHash(record);
+  const record_revision_raw = revisionForContent(run.record_json);
+  const proof = parseTaskTombstone(JSON.parse(run.terminal_proof_json));
+  if (proof.task_id !== taskId)
+    throw new KernelStoreSecurityError("settled run proof identity is inconsistent");
+  if (proof.final_record_hash !== record_revision_raw)
+    throw new KernelStoreSecurityError("settled run proof does not match its task record");
+  if (record.lifecycle !== run.state || proof.terminal_lifecycle !== run.state)
+    throw new KernelStoreSecurityError(`settled run facts disagree: run state ${run.state}, record lifecycle ${record.lifecycle}, proof terminal ${proof.terminal_lifecycle}`);
+  return {
+    contract: "assurance_kernel/settled_run_evidence/v1",
+    task_id: taskId,
+    run_id: run.run_id,
+    created_at: run.created_at,
+    enrollment_event_id: run.enrollment_event_id,
+    lifecycle: run.state,
+    record,
+    record_revision,
+    record_revision_raw,
+    record_json: run.record_json,
+    proof,
+    proof_json: run.terminal_proof_json,
+    audit_exported: run.audit_exported_at !== null
+  };
+}
+function readSettledRunEvidence(root, taskId, runId) {
   validateTaskId3(taskId);
   const read = withKernelRead(root, (db) => {
     const run = readRunRowByTask(db, taskId);
     if (!run || run.state === "active")
       return null;
-    if (run.terminal_proof_json === null)
-      throw new KernelStoreSecurityError(`task ${taskId} is ${run.state} without a committed terminal proof`);
-    const record = settledRecordFromRun(run);
-    const record_revision = canonicalRecordHash(record);
-    const record_revision_raw = revisionForContent(run.record_json);
-    const proof = parseTaskTombstone(JSON.parse(run.terminal_proof_json));
-    if (proof.task_id !== taskId)
-      throw new KernelStoreSecurityError("settled run proof identity is inconsistent");
-    if (proof.final_record_hash !== record_revision_raw)
-      throw new KernelStoreSecurityError("settled run proof does not match its task record");
-    if (record.lifecycle !== run.state || proof.terminal_lifecycle !== run.state)
-      throw new KernelStoreSecurityError(`settled run facts disagree: run state ${run.state}, record lifecycle ${record.lifecycle}, proof terminal ${proof.terminal_lifecycle}`);
-    return {
-      contract: "assurance_kernel/settled_run_evidence/v1",
-      task_id: taskId,
-      run_id: run.run_id,
-      created_at: run.created_at,
-      enrollment_event_id: run.enrollment_event_id,
-      lifecycle: run.state,
-      record,
-      record_revision,
-      record_revision_raw,
-      record_json: run.record_json,
-      proof,
-      proof_json: run.terminal_proof_json,
-      audit_exported: run.audit_exported_at !== null
-    };
+    if (runId !== undefined && run.run_id !== runId)
+      return null;
+    return parseAndValidateSettledRun(run);
   });
   return read ?? null;
 }
@@ -4187,6 +4441,8 @@ function exportTerminalAudit(root, run) {
   convergeFile(root, auditRunTerminalProofPath(run.task_id, run.run_id), MISSING_REVISION, run.terminal_proof_json);
 }
 function retryPendingAuditExports(root, db) {
+  if (readAuditExportMode(root) !== "git")
+    return;
   for (const run of listPendingAuditExports(db)) {
     exportTerminalAudit(root, run);
     markAuditExported(db, run.run_id, nowIso());
@@ -4715,7 +4971,7 @@ function readJsonOrNull(path) {
       return null;
     throw error;
   }
-  return JSON.parse(readFileSync5(path, "utf8"));
+  return JSON.parse(readFileSync6(path, "utf8"));
 }
 function parseBackendClaim(raw) {
   const unknown = Object.keys(raw).filter((key) => !ALLOWED.includes(key));
@@ -4804,8 +5060,29 @@ function parseTaskTombstone(raw) {
 function readTaskTombstone(root, taskId) {
   validateTaskId4(taskId);
   const localRun = withKernelRead(root, (db) => readRunRowByTask(db, taskId));
-  const proofPath = localRun ? auditRunTerminalProofPath(taskId, localRun.run_id) : auditEvidencePaths(root, taskId).proof;
-  const raw = readJsonOrNull(join3(resolve5(root), proofPath));
+  if (localRun) {
+    if (localRun.state === "active")
+      return null;
+    const proofPath = auditRunTerminalProofPath(taskId, localRun.run_id);
+    const fileRaw = readJsonOrNull(join4(resolve5(root), proofPath));
+    if (fileRaw) {
+      const tombstone = parseTaskTombstone(fileRaw);
+      if (tombstone.task_id !== taskId)
+        throw new KernelBackendClaimError("task tombstone identity is inconsistent");
+      return tombstone;
+    }
+    if (localRun.terminal_proof_json === null)
+      return null;
+    const parsed = JSON.parse(localRun.terminal_proof_json);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      throw new KernelBackendClaimError("task tombstone must be a JSON object");
+    const tombstone = parseTaskTombstone(parsed);
+    if (tombstone.task_id !== taskId)
+      throw new KernelBackendClaimError("task tombstone identity is inconsistent");
+    return tombstone;
+  }
+  const proofPath = auditEvidencePaths(root, taskId).proof;
+  const raw = readJsonOrNull(join4(resolve5(root), proofPath));
   if (!raw)
     return null;
   const tombstone = parseTaskTombstone(raw);
@@ -5033,225 +5310,6 @@ function hostConfirmationRef(host, input) {
 }
 function enrollmentNonce() {
   return randomUUID3();
-}
-
-// plugins/immune-brain/runtime/config/layered_config.ts
-import { execFileSync as execFileSync3 } from "node:child_process";
-import { existsSync as existsSync3, readFileSync as readFileSync6 } from "node:fs";
-import { homedir } from "node:os";
-import { basename, dirname as dirname3, isAbsolute as isAbsolute4, join as join4 } from "node:path";
-
-// plugins/immune-brain/runtime/config/agent_roles.ts
-var isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-var text = (v) => typeof v === "string" && v.trim().length > 0;
-var AGENT_ROLES = ["executor", "reviewer", "planner", "triage"];
-var AGENT_HOSTS = ["claude-code", "pi", "antigravity"];
-var AGENT_EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-function parseAgentShorthand(value) {
-  let rest = value.trim(), effort;
-  const at = rest.lastIndexOf("@");
-  if (at > 0 && AGENT_EFFORTS.includes(rest.slice(at + 1))) {
-    effort = rest.slice(at + 1);
-    rest = rest.slice(0, at);
-  }
-  const colon = rest.indexOf(":");
-  const host = colon < 0 ? rest : rest.slice(0, colon), model = colon < 0 ? undefined : rest.slice(colon + 1);
-  if (!AGENT_HOSTS.includes(host) || model !== undefined && !text(model))
-    return null;
-  return { host, ...model ? { model } : {}, ...effort ? { effort } : {} };
-}
-function parseAgentObject(value) {
-  if (!isObject(value))
-    return "expected an object";
-  for (const key of Object.keys(value))
-    if (!["host", "model", "effort"].includes(key))
-      return `unknown key ${key}`;
-  if (!AGENT_HOSTS.includes(value.host))
-    return `expected host ${AGENT_HOSTS.join(", ")}`;
-  if (value.model !== undefined && !text(value.model))
-    return "expected a non-empty model";
-  if (value.effort !== undefined && !text(value.effort))
-    return "expected a non-empty effort";
-  return { host: value.host, ...value.model ? { model: value.model } : {}, ...value.effort ? { effort: value.effort } : {} };
-}
-function parseAgentValue(value, profiles) {
-  if (typeof value === "string") {
-    if (Object.hasOwn(profiles, value))
-      return { ok: true, profile: profiles[value] };
-    const parsed = parseAgentShorthand(value);
-    return parsed ? { ok: true, profile: parsed } : { ok: false, code: "unknown_profile", message: `${JSON.stringify(value)} is neither a profile name nor host:model@effort` };
-  }
-  const parsed = parseAgentObject(value);
-  return typeof parsed === "string" ? { ok: false, code: "config_invalid", message: parsed } : { ok: true, profile: parsed };
-}
-function resolveAgents(layers) {
-  const errors = [];
-  const err = (code, file, key_path, message) => errors.push({ code, file, key_path, message });
-  const section = (value, file, keys) => {
-    if (value === null || value === undefined)
-      return {};
-    if (!isObject(value)) {
-      err("config_invalid", file, "agents", "expected object");
-      return {};
-    }
-    for (const key of Object.keys(value))
-      if (!keys.includes(key))
-        err("config_invalid", file, `agents.${key}`, key === "profiles" ? "profiles are defined only in the user file" : "unknown key");
-    return value;
-  };
-  const withoutJudgingPresets = (value) => {
-    if (value === null || value === undefined || !isObject(value) || !isObject(value.presets))
-      return value;
-    const presets = value.presets;
-    const entries = Object.entries(presets);
-    const onlyJudging = entries.length > 0 && entries.every(([, preset]) => isObject(preset) && Object.keys(preset).every((key) => key === "roles") && isObject(preset.roles) && Object.keys(preset.roles).length > 0 && Object.keys(preset.roles).every((air) => air === "judging"));
-    if (!onlyJudging)
-      return value;
-    const stripped = { ...value };
-    delete stripped.presets;
-    return stripped;
-  };
-  const user = section(withoutJudgingPresets(layers.user), layers.files.user, ["profiles", ...AGENT_ROLES]);
-  const project = section(withoutJudgingPresets(layers.project), layers.files.project, AGENT_ROLES);
-  const profiles = {};
-  if (user.profiles !== undefined) {
-    if (!isObject(user.profiles))
-      err("config_invalid", layers.files.user, "agents.profiles", "expected object");
-    else
-      for (const [name, value] of Object.entries(user.profiles)) {
-        const parsed = parseAgentObject(value);
-        if (typeof parsed === "string")
-          err("config_invalid", layers.files.user, `agents.profiles.${name}`, parsed);
-        else
-          profiles[name] = parsed;
-      }
-  }
-  const roles = {};
-  for (const role of AGENT_ROLES) {
-    roles[role] = null;
-    for (const [layer, values, file] of [["project", project, layers.files.project], ["user", user, layers.files.user]]) {
-      if (values[role] === undefined)
-        continue;
-      const parsed = parseAgentValue(values[role], profiles);
-      if (!parsed.ok) {
-        err(parsed.code, file, `agents.${role}`, parsed.message);
-        continue;
-      }
-      roles[role] ??= { host: parsed.profile.host, model: parsed.profile.model ?? null, effort: parsed.profile.effort ?? null, source: layer };
-    }
-  }
-  return { agents: { valid: errors.length === 0, profiles: { value: profiles, source: user.profiles !== undefined ? "user" : "default" }, roles }, errors };
-}
-function agentRole(agents, role) {
-  return agents.roles[role] ?? null;
-}
-
-// plugins/immune-brain/runtime/config/layered_config.ts
-var object2 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-var leaf = (value, source) => ({ value, source });
-var USER_CONFIG_CONTRACT = "immune_brain/user_config/v2";
-var PROJECT_CONFIG_CONTRACT = "immune_brain/project_config/v2";
-var RETIRED_TOP_LEVEL_KEYS = ["herdr", "loop", "decision_models", "batch", "session_providers"];
-var FILE_KEYS = ["contract", "agents", ...RETIRED_TOP_LEVEL_KEYS, "git_integration", "external_approval", "initiative_carrier", "review_verifier"];
-function defaultUserConfigPath() {
-  return join4(process.env.XDG_CONFIG_HOME && isAbsolute4(process.env.XDG_CONFIG_HOME) ? process.env.XDG_CONFIG_HOME : join4(homedir(), ".config"), "immune-brain/config.json");
-}
-function mainCheckoutRoot(root) {
-  try {
-    const common = execFileSync3("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return basename(common) === ".git" ? dirname3(common) : root;
-  } catch {
-    return root;
-  }
-}
-function projectConfigPath(root) {
-  return join4(mainCheckoutRoot(root), ".imm/config.json");
-}
-function resolveConfig(root, options = {}) {
-  const diagnostics = [];
-  const diag = (code, severity, file, key_path, message) => {
-    diagnostics.push({ code, severity, file, key_path, message: `${file}: ${key_path}: ${message}` });
-  };
-  const invalid = (file, key, message) => diag("config_invalid", "error", file, key, message);
-  const userPath = options.userConfigPath ?? defaultUserConfigPath();
-  const projectPath = options.projectConfigPath ?? projectConfigPath(root);
-  const read = (path, contract) => {
-    if (!existsSync3(path))
-      return null;
-    try {
-      const data = JSON.parse(readFileSync6(path, "utf8"));
-      if (!object2(data)) {
-        invalid(path, "$", "expected object");
-        return null;
-      }
-      if (data.contract !== contract) {
-        invalid(path, "contract", typeof data.contract === "string" && data.contract.endsWith("/v1") ? `${data.contract} is retired; run \`imm-kernel config migrate\` to rewrite it as ${contract}` : `expected ${contract}`);
-        return null;
-      }
-      for (const key of Object.keys(data))
-        if (!FILE_KEYS.includes(key))
-          invalid(path, key, "unknown key");
-      return data;
-    } catch {
-      invalid(path, "$", "unreadable or malformed JSON");
-      return null;
-    }
-  };
-  const user = read(userPath, USER_CONFIG_CONTRACT);
-  const project = read(projectPath, PROJECT_CONFIG_CONTRACT);
-  const layers = [["project", project, projectPath], ["user", user, userPath]];
-  const pick = (get, key, ok, message, fallback = null) => {
-    for (const [layer, o, file] of layers) {
-      const value = o ? get(o) : undefined;
-      if (value === undefined)
-        continue;
-      if (ok(value))
-        return leaf(value, layer);
-      invalid(file, key, message);
-    }
-    return leaf(fallback, "default");
-  };
-  const valid = (get, key, ok, message) => {
-    const out = [];
-    for (const [layer, o, file] of layers) {
-      const value = o ? get(o) : undefined;
-      if (value === undefined)
-        continue;
-      if (ok(value))
-        out.push({ value, source: layer });
-      else
-        invalid(file, key, message);
-    }
-    return out;
-  };
-  const oneOf = (values) => (v) => values.includes(v);
-  const agentLayers = resolveAgents({ user: user ? user.agents ?? null : null, project: project ? project.agents ?? null : null, files: { user: userPath, project: projectPath } });
-  for (const error of agentLayers.errors)
-    diag(error.code, "error", error.file, error.key_path, error.message);
-  const agents = agentLayers.agents;
-  for (const key of RETIRED_TOP_LEVEL_KEYS) {
-    for (const [, o, file] of layers)
-      if (o && Object.hasOwn(o, key))
-        diag("retired_key", "warning", file, key, `${key} is retired and ignored; remove it (imm-kernel config migrate --write deletes it)`);
-  }
-  const reviewVerifier = pick((o) => o.review_verifier, "review_verifier", oneOf(["off", "on"]), "expected off or on", "off");
-  const carrier = pick((o) => o.initiative_carrier, "initiative_carrier", oneOf(["github", "local"]), "expected github or local");
-  const git = valid((o) => o.git_integration, "git_integration", oneOf(["manual", "auto"]), "expected manual or auto");
-  const gitBroken = diagnostics.find((d) => d.severity === "error" && ["git_integration", "$", "contract"].includes(d.key_path));
-  const gitIntegration = gitBroken ? { value: "manual", source: gitBroken.file === projectPath ? "project" : "user" } : git.find((g) => g.value === "manual") ?? git[0] ?? { value: "manual", source: "default" };
-  const external = valid((o) => o.external_approval, "external_approval", (v) => typeof v === "boolean", "expected true or false");
-  const externalBroken = diagnostics.find((d) => d.severity === "error" && ["external_approval", "$", "contract"].includes(d.key_path));
-  const externalApproval = externalBroken ? { value: false, source: externalBroken.file === projectPath ? "project" : "user" } : external.find((e) => e.value === false) ?? external[0] ?? { value: false, source: "default" };
-  return {
-    contract: "immune_brain/effective_config/v2",
-    files: { user: userPath, project: projectPath },
-    agents,
-    git_integration: leaf(gitIntegration.value, gitIntegration.source),
-    external_approval: { value: externalApproval.value === true, source: externalApproval.source },
-    initiative_carrier: carrier,
-    review_verifier: reviewVerifier,
-    diagnostics
-  };
 }
 
 // plugins/immune-brain/runtime/git_integration_preference.ts
@@ -7105,7 +7163,8 @@ function capabilityActionFor(input) {
   }
 }
 function transitionFor(root, record, direction, allowMissingSpec = false) {
-  const activeIntent = `docs/plans/${record.intent_snapshot.task_id}.intent.json`;
+  const isLocal = isLocalIntentPath(record.intent_ref.path);
+  const activeIntent = isLocal ? localIntentSidecarPath(record.intent_snapshot.task_id) : `docs/plans/${record.intent_snapshot.task_id}.intent.json`;
   if (direction === "freeze") {
     if (record.intent_ref.path !== activeIntent)
       throw new KernelInvariantError(["artifact freeze requires the active intent path"]);
@@ -7306,7 +7365,7 @@ function createCanaryApplication(registry) {
           type: "revise_intent",
           next_intent: operation.next_intent,
           next_intent_ref: {
-            path: `docs/plans/${operation.next_intent.task_id}.intent.json`,
+            path: isLocalIntentPath(snapshot.record.intent_ref.path) ? localIntentSidecarPath(operation.next_intent.task_id) : `docs/plans/${operation.next_intent.task_id}.intent.json`,
             content_hash: canonicalIntentHash(operation.next_intent)
           }
         };
@@ -7318,7 +7377,7 @@ function createCanaryApplication(registry) {
           type: "approve_breaking_intent_revision",
           next_intent: operation.next_intent,
           next_intent_ref: {
-            path: `docs/plans/${operation.next_intent.task_id}.intent.json`,
+            path: isLocalIntentPath(snapshot.record.intent_ref.path) ? localIntentSidecarPath(operation.next_intent.task_id) : `docs/plans/${operation.next_intent.task_id}.intent.json`,
             content_hash: canonicalIntentHash(operation.next_intent)
           }
         };
@@ -7997,12 +8056,12 @@ function qaOutcomes(record) {
   return Object.fromEntries(record.attestations.filter((item) => item.kind === "qa").flatMap((item) => item.acceptance_results).map((result) => [result.acceptance_id, { status: result.status, summary: result.summary }]));
 }
 function stagePlanningArtifactTransition(root, record) {
+  const isLocal = isLocalIntentPath(record.intent_ref.path);
   const intentActive = record.intent_ref.path.replace("docs/plans/archive/", "docs/plans/");
   const intentArchive = intentActive.replace("docs/plans/", "docs/plans/archive/");
   const specActive = record.intent_snapshot.scope_hint.find((path) => /^docs\/specs\/(?!archive\/)[^/]+\.spec\.md$/.test(path) && record.intent_snapshot.scope_hint.includes(path.replace("docs/specs/", "docs/specs/archive/")));
   const candidates = [
-    intentActive,
-    intentArchive,
+    ...isLocal ? [] : [intentActive, intentArchive],
     ...specActive ? [specActive, specActive.replace("docs/specs/", "docs/specs/archive/")] : []
   ];
   const paths = candidates.filter((path) => existsSync7(join10(root, path)) || execFileSync6("git", ["ls-files", "--cached", "--", path], { cwd: root, encoding: "utf8" }).trim().length > 0);
@@ -15654,14 +15713,17 @@ async function executeOrdinaryKernelOperation(input) {
   const operation = input.operation.op === "revise_intent" ? { ...input.operation, next_intent: parseProjectTaskIntent(root, input.operation.next_intent) } : input.operation;
   const priorIntent = (input.readIntent ?? readTaskIntentForRecord)(root, taskId);
   const nextScope = operation.op === "revise_intent" ? operation.next_intent.scope_hint : undefined;
+  const isLocal = isLocalIntentPath(priorIntent.intent_ref.path);
   const sidecar = join23(root, priorIntent.intent_ref.path);
   const priorBytes = operation.op === "revise_intent" ? readFileSync17(sidecar) : null;
-  const priorStaged = priorBytes !== null ? captureStagedIntent(root, priorIntent.intent_ref.path) : null;
+  const priorStaged = priorBytes !== null && !isLocal ? captureStagedIntent(root, priorIntent.intent_ref.path) : null;
   try {
     if (priorBytes) {
       writeFileSync8(sidecar, `${JSON.stringify(operation.next_intent, null, 2)}
 `);
-      execFileSync14("git", ["add", "--", priorIntent.intent_ref.path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+      if (!isLocal) {
+        execFileSync14("git", ["add", "--", priorIntent.intent_ref.path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+      }
     }
     const result = await app.execute({
       root,
@@ -15680,6 +15742,10 @@ async function executeOrdinaryKernelOperation(input) {
       const current = await readTaskRecordRaw(root, taskId);
       if (current.record?.intent_snapshot.revision === priorIntent.intent.revision)
         restoreStagedIntent(root, priorStaged);
+    } else if (isLocal && priorBytes !== null) {
+      const current = await readTaskRecordRaw(root, taskId);
+      if (current.record?.intent_snapshot.revision === priorIntent.intent.revision)
+        writeFileSync8(sidecar, priorBytes);
     }
     throw error;
   }
@@ -16039,14 +16105,22 @@ Git base: ${preparation.git_base_head} (implemented in this workspace)`
     const actorId = LITERAL_USER_ACTOR_ID;
     if (op === "approve_breaking_intent_revision" && !nextIntent)
       throw new Error("approve_breaking_intent_revision requires next_intent");
+    const isLocal = isLocalIntentPath(priorIntent.intent_ref.path);
     const nextIntentHash = nextIntent ? canonicalIntentHash(nextIntent) : undefined;
-    const nextIntentRef = nextIntent ? { path: `docs/plans/${nextIntent.task_id}.intent.json`, content_hash: nextIntentHash } : undefined;
+    const nextIntentRef = nextIntent ? {
+      path: isLocal ? localIntentSidecarPath(nextIntent.task_id) : `docs/plans/${nextIntent.task_id}.intent.json`,
+      content_hash: nextIntentHash
+    } : undefined;
     const sidecar = nextIntent ? join23(this.cwd, priorIntent.intent_ref.path) : undefined;
-    const stagedSnapshot = sidecar ? captureStagedIntent(this.cwd, priorIntent.intent_ref.path) : undefined;
+    const priorLocalBytes = sidecar && isLocal ? readFileSync17(sidecar) : null;
+    const stagedSnapshot = sidecar && !isLocal ? captureStagedIntent(this.cwd, priorIntent.intent_ref.path) : undefined;
     const restoreStagedIntent2 = () => {
-      if (!stagedSnapshot)
+      if (stagedSnapshot) {
+        restoreStagedIntent(this.cwd, stagedSnapshot);
         return;
-      restoreStagedIntent(this.cwd, stagedSnapshot);
+      }
+      if (sidecar && priorLocalBytes !== null)
+        writeFileSync8(sidecar, priorLocalBytes);
     };
     let preparedDiffHash = projection.projection.diff_hash;
     let gate;
@@ -16056,7 +16130,9 @@ Git base: ${preparation.git_base_head} (implemented in this workspace)`
           throw new Error("approve_breaking_intent_revision requires a breaking revision");
         writeFileSync8(sidecar, `${JSON.stringify(nextIntent, null, 2)}
 `);
-        execFileSync14("git", ["add", "--", priorIntent.intent_ref.path], { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
+        if (!isLocal) {
+          execFileSync14("git", ["add", "--", priorIntent.intent_ref.path], { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
+        }
         const preparedRecord = await readTaskRecordRaw(this.cwd, taskId);
         if (!preparedRecord.record) {
           throw new NativeAuthorityError("workspace_changed", "TaskRecord changed before the breaking revision digest");
@@ -16083,7 +16159,7 @@ Git base: ${preparation.git_base_head} (implemented in this workspace)`
       });
       reworkChoice = gate.reworkChoice;
     } catch (error) {
-      if (stagedSnapshot) {
+      if (stagedSnapshot || priorLocalBytes !== null) {
         const current = await readTaskRecordRaw(this.cwd, taskId);
         if (current.record?.intent_snapshot.revision === priorIntent.intent.revision) {
           restoreStagedIntent2();
@@ -16167,7 +16243,7 @@ Git base: ${preparation.git_base_head} (implemented in this workspace)`
       if (op === "stop" || op === "authorize_rework" || op === "accept_residual_risk" || op === "resolve_user_decision" && decisionOp?.resolution === "accept_verifier_dispute" || op === "approve_breaking_intent_revision")
         stagePlanningArtifactTransition(this.cwd, result.record);
     } catch (error) {
-      if (stagedSnapshot) {
+      if (stagedSnapshot || priorLocalBytes !== null) {
         const current = await readTaskRecordRaw(this.cwd, taskId);
         if (current.record?.intent_snapshot.revision === priorIntent.intent.revision) {
           restoreStagedIntent2();

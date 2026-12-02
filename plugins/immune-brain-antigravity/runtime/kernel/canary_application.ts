@@ -15,7 +15,7 @@ import {
 import { applyTaskAction } from "./application";
 import { asTaskDiffSnapshot } from "./completion";
 import { taskDeliveryIdentity } from "../workspace_scope";
-import { readTaskIntent } from "./intent";
+import { isLocalIntentPath, localIntentSidecarPath, readTaskIntent } from "./intent";
 import {
 	inspectIntentTokenPair,
 	consumeIntentToken,
@@ -260,7 +260,10 @@ function transitionFor(
 	direction: "freeze" | "restore",
 	allowMissingSpec = false,
 ) {
-	const activeIntent = `docs/plans/${record.intent_snapshot.task_id}.intent.json`;
+	const isLocal = isLocalIntentPath(record.intent_ref.path);
+	const activeIntent = isLocal
+		? localIntentSidecarPath(record.intent_snapshot.task_id)
+		: `docs/plans/${record.intent_snapshot.task_id}.intent.json`;
 	if (direction === "freeze") {
 		if (record.intent_ref.path !== activeIntent)
 			throw new KernelInvariantError(["artifact freeze requires the active intent path"]);
@@ -504,7 +507,9 @@ export function createCanaryApplication(
 					type: "revise_intent",
 					next_intent: operation.next_intent,
 					next_intent_ref: {
-						path: `docs/plans/${operation.next_intent.task_id}.intent.json`,
+						path: isLocalIntentPath(snapshot.record.intent_ref.path)
+							? localIntentSidecarPath(operation.next_intent.task_id)
+							: `docs/plans/${operation.next_intent.task_id}.intent.json`,
 						content_hash: canonicalIntentHash(operation.next_intent),
 					},
 				};
@@ -516,7 +521,9 @@ export function createCanaryApplication(
 					type: "approve_breaking_intent_revision",
 					next_intent: operation.next_intent,
 					next_intent_ref: {
-						path: `docs/plans/${operation.next_intent.task_id}.intent.json`,
+						path: isLocalIntentPath(snapshot.record.intent_ref.path)
+							? localIntentSidecarPath(operation.next_intent.task_id)
+							: `docs/plans/${operation.next_intent.task_id}.intent.json`,
 						content_hash: canonicalIntentHash(operation.next_intent),
 					},
 				};

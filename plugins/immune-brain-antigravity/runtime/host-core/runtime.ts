@@ -40,6 +40,8 @@ import { readTaskRecordRaw, recoverKernelStoreFollowUps } from "../kernel/storag
 import {
 	canonicalIntentHash,
 	classifyIntentRevision,
+	isLocalIntentPath,
+	localIntentSidecarPath,
 	parseProjectTaskIntent,
 	readTaskIntent,
 	withNextScope,
@@ -146,13 +148,16 @@ export async function executeOrdinaryKernelOperation(input: {
 	const nextScope = operation.op === "revise_intent"
 		? (operation.next_intent as { scope_hint: string[] }).scope_hint
 		: undefined;
+	const isLocal = isLocalIntentPath(priorIntent.intent_ref.path);
 	const sidecar = join(root, priorIntent.intent_ref.path);
 	const priorBytes = operation.op === "revise_intent" ? readFileSync(sidecar) : null;
-	const priorStaged = priorBytes !== null ? captureStagedIntent(root, priorIntent.intent_ref.path) : null;
+	const priorStaged = priorBytes !== null && !isLocal ? captureStagedIntent(root, priorIntent.intent_ref.path) : null;
 	try {
 		if (priorBytes) {
 			writeFileSync(sidecar, `${JSON.stringify(operation.next_intent, null, 2)}\n`);
-			execFileSync("git", ["add", "--", priorIntent.intent_ref.path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+			if (!isLocal) {
+				execFileSync("git", ["add", "--", priorIntent.intent_ref.path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+			}
 		}
 		const result = await app.execute({
 			root,
@@ -170,6 +175,10 @@ export async function executeOrdinaryKernelOperation(input: {
 			const current = await readTaskRecordRaw(root, taskId);
 			if (current.record?.intent_snapshot.revision === priorIntent.intent.revision)
 				restoreStagedIntentShared(root, priorStaged);
+		} else if (isLocal && priorBytes !== null) {
+			const current = await readTaskRecordRaw(root, taskId);
+			if (current.record?.intent_snapshot.revision === priorIntent.intent.revision)
+				writeFileSync(sidecar, priorBytes);
 		}
 		throw error;
 	}
@@ -707,17 +716,27 @@ export class HostRuntime {
 		const now = new Date().toISOString();
 		const actorId = LITERAL_USER_ACTOR_ID;
 		if (op === "approve_breaking_intent_revision" && !nextIntent) throw new Error("approve_breaking_intent_revision requires next_intent");
+		const isLocal = isLocalIntentPath(priorIntent.intent_ref.path);
 		const nextIntentHash = nextIntent ? canonicalIntentHash(nextIntent) : undefined;
 		const nextIntentRef = nextIntent
-			? { path: `docs/plans/${nextIntent.task_id}.intent.json`, content_hash: nextIntentHash! }
+			? {
+					path: isLocal
+						? localIntentSidecarPath(nextIntent.task_id)
+						: `docs/plans/${nextIntent.task_id}.intent.json`,
+					content_hash: nextIntentHash!,
+				}
 			: undefined;
 		const sidecar = nextIntent ? join(this.cwd, priorIntent.intent_ref.path) : undefined;
 		// The snapshot carries the prior bytes; a second read would only be a
 		// second source for the same fact.
-		const stagedSnapshot = sidecar ? captureStagedIntent(this.cwd, priorIntent.intent_ref.path) : undefined;
+		const priorLocalBytes = sidecar && isLocal ? readFileSync(sidecar) : null;
+		const stagedSnapshot = sidecar && !isLocal ? captureStagedIntent(this.cwd, priorIntent.intent_ref.path) : undefined;
 		const restoreStagedIntent = (): void => {
-			if (!stagedSnapshot) return;
-			restoreStagedIntentShared(this.cwd, stagedSnapshot);
+			if (stagedSnapshot) {
+				restoreStagedIntentShared(this.cwd, stagedSnapshot);
+				return;
+			}
+			if (sidecar && priorLocalBytes !== null) writeFileSync(sidecar, priorLocalBytes);
 		};
 		let preparedDiffHash = projection.projection.diff_hash;
 		let gate: { confirmation_ref: string; reworkChoice?: ReworkChoice; verifierChoice?: NativeConfirmationResult["verifierChoice"] };
@@ -727,7 +746,9 @@ export class HostRuntime {
 				if (op === "approve_breaking_intent_revision" && classifyIntentRevision(priorIntent.intent, nextIntent) !== "breaking")
 					throw new Error("approve_breaking_intent_revision requires a breaking revision");
 				writeFileSync(sidecar, `${JSON.stringify(nextIntent, null, 2)}\n`);
-				execFileSync("git", ["add", "--", priorIntent.intent_ref.path], { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
+				if (!isLocal) {
+					execFileSync("git", ["add", "--", priorIntent.intent_ref.path], { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
+				}
 				const preparedRecord = await readTaskRecordRaw(this.cwd, taskId);
 				if (!preparedRecord.record) {
 					throw new NativeAuthorityError("workspace_changed", "TaskRecord changed before the breaking revision digest");
@@ -754,7 +775,7 @@ export class HostRuntime {
 			});
 			reworkChoice = gate.reworkChoice;
 		} catch (error) {
-			if (stagedSnapshot) {
+			if (stagedSnapshot || priorLocalBytes !== null) {
 				const current = await readTaskRecordRaw(this.cwd, taskId);
 				if (current.record?.intent_snapshot.revision === priorIntent.intent.revision) {
 					restoreStagedIntent();
@@ -842,7 +863,7 @@ export class HostRuntime {
 				op === "approve_breaking_intent_revision"
 			) stagePlanningArtifactTransition(this.cwd, result.record);
 		} catch (error) {
-			if (stagedSnapshot) {
+			if (stagedSnapshot || priorLocalBytes !== null) {
 				const current = await readTaskRecordRaw(this.cwd, taskId);
 				if (current.record?.intent_snapshot.revision === priorIntent.intent.revision) {
 					restoreStagedIntent();

@@ -1,6 +1,8 @@
 export {
 	VERIFICATION_DESCRIPTOR_CONTRACT,
+	VERIFICATION_SHORTHAND_DEFAULTS,
 	parseVerificationDescriptor,
+	expandVerificationShorthand,
 	canonicalDescriptorBytes,
 	VerificationDescriptorError,
 	VERIFICATION_DESCRIPTOR_BOUNDS,

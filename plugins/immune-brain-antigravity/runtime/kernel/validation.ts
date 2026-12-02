@@ -31,7 +31,7 @@ import {
 	type TaskRecordV3,
 	type TaskRecordV4,
 } from "./types";
-import { canonicalIntentHash, parseTaskIntentV1 } from "./intent";
+import { canonicalIntentHash, localIntentSidecarPath, parseTaskIntentV1 } from "./intent";
 import { refutationIdentity, refutationIsLive, anchorForEvidence, isFreshPassingQaAttestation } from "./refutation";
 
 export const GIT_OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -687,12 +687,14 @@ export function parseTaskRecordAtVersion(raw: unknown, version: 3 | 4): TaskReco
 	const lifecycle = enumAt(value.lifecycle, TASK_LIFECYCLES, "record.lifecycle", violations);
 	const artifactState = enumAt(value.artifact_state, TASK_ARTIFACT_STATES, "record.artifact_state", violations);
 	const activeIntentPath = `docs/plans/${taskId}.intent.json`;
+	const localIntentPath = localIntentSidecarPath(taskId);
 	const frozenIntentPath = `docs/plans/archive/${taskId}.intent.json`;
-	if (snapshot && (snapshot.task_id !== taskId || (refPath !== activeIntentPath && refPath !== frozenIntentPath)))
+	const isActiveOrLocal = refPath === activeIntentPath || refPath === localIntentPath;
+	if (snapshot && (snapshot.task_id !== taskId || (!isActiveOrLocal && refPath !== frozenIntentPath)))
 		violations.push("intent_snapshot and intent_ref must match record identity");
-	if (artifactState === "active" && refPath !== activeIntentPath)
+	if (artifactState === "active" && !isActiveOrLocal)
 		violations.push("active artifact_state requires the active intent path");
-	if (artifactState === "frozen" && refPath !== activeIntentPath && refPath !== frozenIntentPath)
+	if (artifactState === "frozen" && !isActiveOrLocal && refPath !== frozenIntentPath)
 		violations.push("frozen artifact_state requires the active or archived intent path");
 	if (snapshot && refContentHash !== "" && canonicalIntentHash(snapshot) !== refContentHash)
 		violations.push("intent_ref.content_hash must equal the snapshot canonical hash");

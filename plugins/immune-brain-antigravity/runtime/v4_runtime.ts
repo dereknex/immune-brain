@@ -271,10 +271,11 @@ async function runCli(command: string, args: string[], root: string): Promise<{
  */
 export function intentAuthorHelp(): string {
 	return [
-		"imm-kernel intent author <destination> --stdin --json",
-		"  destination: docs/plans/<task-id>.intent.json (created exclusively; never overwritten)",
+		"imm-kernel intent author [<destination>] [--local] --stdin --json",
+		"  destination: docs/plans/<task-id>.intent.json, or .imm/state/intents/<task-id>.intent.json with --local (created exclusively; never overwritten)",
 		"  stdin:       the complete candidate TaskIntent JSON on file descriptor 0",
-		"  stdout:      { valid, enrollment_ready, intent_ref, git_base_initialization_required, ... }",
+		"               acceptance[i].verification accepts canonical verification_descriptor/v2 JSON, argv string arrays, or metacharacter-free command strings",
+		"  stdout:      { contract, path, task_id, content_hash, revision, git_tracked, enrollment_ready, ... }",
 		"",
 		"imm-kernel intent validate <path> --json",
 		"",

@@ -325,7 +325,7 @@ var leaf = (value, source) => ({ value, source });
 var USER_CONFIG_CONTRACT = "immune_brain/user_config/v2";
 var PROJECT_CONFIG_CONTRACT = "immune_brain/project_config/v2";
 var RETIRED_TOP_LEVEL_KEYS = ["herdr", "loop", "decision_models", "batch", "session_providers"];
-var FILE_KEYS = ["contract", "agents", ...RETIRED_TOP_LEVEL_KEYS, "git_integration", "external_approval", "initiative_carrier", "review_verifier"];
+var FILE_KEYS = ["contract", "agents", ...RETIRED_TOP_LEVEL_KEYS, "git_integration", "external_approval", "initiative_carrier", "review_verifier", "audit_export"];
 function defaultUserConfigPath() {
   return join(process.env.XDG_CONFIG_HOME && isAbsolute(process.env.XDG_CONFIG_HOME) ? process.env.XDG_CONFIG_HOME : join(homedir(), ".config"), "immune-brain/config.json");
 }
@@ -408,6 +408,7 @@ function resolveConfig(root, options = {}) {
         diag("retired_key", "warning", file, key, `${key} is retired and ignored; remove it (imm-kernel config migrate --write deletes it)`);
   }
   const reviewVerifier = pick((o) => o.review_verifier, "review_verifier", oneOf(["off", "on"]), "expected off or on", "off");
+  const auditExport = pick((o) => o.audit_export, "audit_export", oneOf(["local", "git"]), "expected local or git", "local");
   const carrier = pick((o) => o.initiative_carrier, "initiative_carrier", oneOf(["github", "local"]), "expected github or local");
   const git = valid((o) => o.git_integration, "git_integration", oneOf(["manual", "auto"]), "expected manual or auto");
   const gitBroken = diagnostics.find((d) => d.severity === "error" && ["git_integration", "$", "contract"].includes(d.key_path));
@@ -423,8 +424,16 @@ function resolveConfig(root, options = {}) {
     external_approval: { value: externalApproval.value === true, source: externalApproval.source },
     initiative_carrier: carrier,
     review_verifier: reviewVerifier,
+    audit_export: auditExport,
     diagnostics
   };
+}
+function readAuditExportMode(root) {
+  try {
+    return resolveConfig(root).audit_export.value === "git" ? "git" : "local";
+  } catch {
+    return "local";
+  }
 }
 
 // plugins/immune-brain/runtime/git_integration_preference.ts
@@ -1007,6 +1016,14 @@ function assertNoTouch(paths) {
 // plugins/immune-brain/runtime/kernel/intent.ts
 var INTENT_MAX_BYTES = 64 * 1024;
 var INTENT_SIDECAR_RELATIVE_PREFIX = "docs/plans/";
+var LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX = ".imm/state/intents/";
+function isLocalIntentPath(path) {
+  return path.startsWith(LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX);
+}
+function localIntentSidecarPath(taskId) {
+  validateTaskId2(taskId);
+  return `${LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
+}
 var TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 var portablePathCollator = new Intl.Collator("und", {
   usage: "search",
@@ -1223,9 +1240,11 @@ function resolveCanonicalRoot(root) {
     throw new Error("project root must be a real directory, not a symlink");
   return realpathSync3(resolved);
 }
-function resolveSidecarPath(canonicalRoot, activePath, archivedPath) {
+function resolveSidecarPath(canonicalRoot, activePath, archivedPath, localPath) {
   if (sidecarPresent(canonicalRoot, activePath))
     return activePath;
+  if (sidecarPresent(canonicalRoot, localPath))
+    return localPath;
   if (sidecarPresent(canonicalRoot, archivedPath))
     return archivedPath;
   return activePath;
@@ -1265,9 +1284,10 @@ function readTaskIntentSource(root, taskId, requestedPath, requireTracked = true
   const canonicalRoot = resolveCanonicalRoot(root);
   const activePath = `${INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
   const archivedPath = `${INTENT_SIDECAR_RELATIVE_PREFIX}archive/${taskId}.intent.json`;
-  const sidecarPath = requestedPath ?? resolveSidecarPath(canonicalRoot, activePath, archivedPath);
-  if (sidecarPath !== activePath && sidecarPath !== archivedPath)
-    throw new Error("intent sidecar path is not the active or archived task path");
+  const localPath = `${LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
+  const sidecarPath = requestedPath ?? resolveSidecarPath(canonicalRoot, activePath, archivedPath, localPath);
+  if (sidecarPath !== activePath && sidecarPath !== archivedPath && sidecarPath !== localPath)
+    throw new Error("intent sidecar path is not the active, local, or archived task path");
   const target = join3(canonicalRoot, sidecarPath);
   if (!target.startsWith(canonicalRoot + sep))
     throw new Error("intent sidecar escapes project root");
@@ -1275,7 +1295,7 @@ function readTaskIntentSource(root, taskId, requestedPath, requireTracked = true
     throw new TaskIntentObservationError("missing", `TaskIntent sidecar is missing at ${sidecarPath}`);
   const pathIdentities = collectPathIdentities(canonicalRoot, sidecarPath);
   const fileIdentity = pathIdentities[pathIdentities.length - 1];
-  if (requireTracked)
+  if (requireTracked && sidecarPath !== localPath)
     try {
       execFileSync3("git", ["ls-files", "--error-unmatch", "--", sidecarPath], { cwd: canonicalRoot, stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
@@ -1997,7 +2017,28 @@ function parseTaskTombstone(raw) {
 function readTaskTombstone(root, taskId) {
   validateTaskId3(taskId);
   const localRun = withKernelRead(root, (db) => readRunRowByTask(db, taskId));
-  const proofPath = localRun ? auditRunTerminalProofPath(taskId, localRun.run_id) : auditEvidencePaths(root, taskId).proof;
+  if (localRun) {
+    if (localRun.state === "active")
+      return null;
+    const proofPath = auditRunTerminalProofPath(taskId, localRun.run_id);
+    const fileRaw = readJsonOrNull(join4(resolve4(root), proofPath));
+    if (fileRaw) {
+      const tombstone = parseTaskTombstone(fileRaw);
+      if (tombstone.task_id !== taskId)
+        throw new KernelBackendClaimError("task tombstone identity is inconsistent");
+      return tombstone;
+    }
+    if (localRun.terminal_proof_json === null)
+      return null;
+    const parsed = JSON.parse(localRun.terminal_proof_json);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      throw new KernelBackendClaimError("task tombstone must be a JSON object");
+    const tombstone = parseTaskTombstone(parsed);
+    if (tombstone.task_id !== taskId)
+      throw new KernelBackendClaimError("task tombstone identity is inconsistent");
+    return tombstone;
+  }
+  const proofPath = auditEvidencePaths(root, taskId).proof;
   const raw = readJsonOrNull(join4(resolve4(root), proofPath));
   if (!raw)
     return null;
@@ -2582,12 +2623,14 @@ function parseTaskRecordAtVersion(raw, version) {
   const lifecycle = enumAt(value.lifecycle, TASK_LIFECYCLES, "record.lifecycle", violations);
   const artifactState = enumAt(value.artifact_state, TASK_ARTIFACT_STATES, "record.artifact_state", violations);
   const activeIntentPath = `docs/plans/${taskId}.intent.json`;
+  const localIntentPath = localIntentSidecarPath(taskId);
   const frozenIntentPath = `docs/plans/archive/${taskId}.intent.json`;
-  if (snapshot && (snapshot.task_id !== taskId || refPath !== activeIntentPath && refPath !== frozenIntentPath))
+  const isActiveOrLocal = refPath === activeIntentPath || refPath === localIntentPath;
+  if (snapshot && (snapshot.task_id !== taskId || !isActiveOrLocal && refPath !== frozenIntentPath))
     violations.push("intent_snapshot and intent_ref must match record identity");
-  if (artifactState === "active" && refPath !== activeIntentPath)
+  if (artifactState === "active" && !isActiveOrLocal)
     violations.push("active artifact_state requires the active intent path");
-  if (artifactState === "frozen" && refPath !== activeIntentPath && refPath !== frozenIntentPath)
+  if (artifactState === "frozen" && !isActiveOrLocal && refPath !== frozenIntentPath)
     violations.push("frozen artifact_state requires the active or archived intent path");
   if (snapshot && refContentHash !== "" && canonicalIntentHash(snapshot) !== refContentHash)
     violations.push("intent_ref.content_hash must equal the snapshot canonical hash");
@@ -3720,39 +3763,45 @@ function enrollmentEventIdFor(taskId, createdAt) {
   validateTaskId4(taskId);
   return `enroll-${taskId}-${createdAt}`;
 }
-function readSettledRunEvidence(root, taskId) {
+function parseAndValidateSettledRun(run) {
+  const taskId = run.task_id;
+  if (run.terminal_proof_json === null)
+    throw new KernelStoreSecurityError(`task ${taskId} is ${run.state} without a committed terminal proof`);
+  const record = settledRecordFromRun(run);
+  const record_revision = canonicalRecordHash(record);
+  const record_revision_raw = revisionForContent(run.record_json);
+  const proof = parseTaskTombstone(JSON.parse(run.terminal_proof_json));
+  if (proof.task_id !== taskId)
+    throw new KernelStoreSecurityError("settled run proof identity is inconsistent");
+  if (proof.final_record_hash !== record_revision_raw)
+    throw new KernelStoreSecurityError("settled run proof does not match its task record");
+  if (record.lifecycle !== run.state || proof.terminal_lifecycle !== run.state)
+    throw new KernelStoreSecurityError(`settled run facts disagree: run state ${run.state}, record lifecycle ${record.lifecycle}, proof terminal ${proof.terminal_lifecycle}`);
+  return {
+    contract: "assurance_kernel/settled_run_evidence/v1",
+    task_id: taskId,
+    run_id: run.run_id,
+    created_at: run.created_at,
+    enrollment_event_id: run.enrollment_event_id,
+    lifecycle: run.state,
+    record,
+    record_revision,
+    record_revision_raw,
+    record_json: run.record_json,
+    proof,
+    proof_json: run.terminal_proof_json,
+    audit_exported: run.audit_exported_at !== null
+  };
+}
+function readSettledRunEvidence(root, taskId, runId) {
   validateTaskId4(taskId);
   const read = withKernelRead(root, (db) => {
     const run = readRunRowByTask(db, taskId);
     if (!run || run.state === "active")
       return null;
-    if (run.terminal_proof_json === null)
-      throw new KernelStoreSecurityError(`task ${taskId} is ${run.state} without a committed terminal proof`);
-    const record = settledRecordFromRun(run);
-    const record_revision = canonicalRecordHash(record);
-    const record_revision_raw = revisionForContent(run.record_json);
-    const proof = parseTaskTombstone(JSON.parse(run.terminal_proof_json));
-    if (proof.task_id !== taskId)
-      throw new KernelStoreSecurityError("settled run proof identity is inconsistent");
-    if (proof.final_record_hash !== record_revision_raw)
-      throw new KernelStoreSecurityError("settled run proof does not match its task record");
-    if (record.lifecycle !== run.state || proof.terminal_lifecycle !== run.state)
-      throw new KernelStoreSecurityError(`settled run facts disagree: run state ${run.state}, record lifecycle ${record.lifecycle}, proof terminal ${proof.terminal_lifecycle}`);
-    return {
-      contract: "assurance_kernel/settled_run_evidence/v1",
-      task_id: taskId,
-      run_id: run.run_id,
-      created_at: run.created_at,
-      enrollment_event_id: run.enrollment_event_id,
-      lifecycle: run.state,
-      record,
-      record_revision,
-      record_revision_raw,
-      record_json: run.record_json,
-      proof,
-      proof_json: run.terminal_proof_json,
-      audit_exported: run.audit_exported_at !== null
-    };
+    if (runId !== undefined && run.run_id !== runId)
+      return null;
+    return parseAndValidateSettledRun(run);
   });
   return read ?? null;
 }
@@ -3808,6 +3857,8 @@ function exportTerminalAudit(root, run) {
   convergeFile(root, auditRunTerminalProofPath(run.task_id, run.run_id), MISSING_REVISION, run.terminal_proof_json);
 }
 function retryPendingAuditExports(root, db) {
+  if (readAuditExportMode(root) !== "git")
+    return;
   for (const run of listPendingAuditExports(db)) {
     exportTerminalAudit(root, run);
     markAuditExported(db, run.run_id, nowIso());
@@ -4367,7 +4418,7 @@ function archiveActivePlanningPath(path) {
 }
 function ownSidecarPaths(intent) {
   const activeIntent = `docs/plans/${intent.task_id}.intent.json`;
-  const excluded = new Set([activeIntent]);
+  const excluded = new Set([activeIntent, localIntentSidecarPath(intent.task_id)]);
   const archivedIntent = archiveActivePlanningPath(activeIntent);
   if (archivedIntent)
     excluded.add(archivedIntent);
@@ -4611,8 +4662,9 @@ function validateVerification(record, action, audit, verification) {
 }
 function intentRefMatches(intent, ref) {
   const activePath = `docs/plans/${intent.task_id}.intent.json`;
+  const localPath = localIntentSidecarPath(intent.task_id);
   const archivedPath = `docs/plans/archive/${intent.task_id}.intent.json`;
-  return (ref.path === activePath || ref.path === archivedPath) && ref.content_hash === canonicalIntentHash(intent);
+  return (ref.path === activePath || ref.path === localPath || ref.path === archivedPath) && ref.content_hash === canonicalIntentHash(intent);
 }
 function hasPrivilegedKind(action) {
   return action.type === "record_approval" || action.type === "record_verification" || action.type === "record_review_verifier_dispute" || action.type === "approve_breaking_intent_revision" || action.type === "request_rework" || action.type === "authorize_rework" || action.type === "authorize_review_retry" || action.type === "accept_residual_risk" || action.type === "stop" || action.type === "resolve_user_decision";
@@ -5042,7 +5094,9 @@ Counter-path: ${dispute.counter_path}`
       const parkForReplan = authorityAudit.authority_kind === "review" && (disputed !== undefined || hasEffectiveBlockingNow && effectiveBlockingRounds >= effectiveReviewRoundBudget(record));
       if (!parkForReplan) {
         record.artifact_state = "active";
-        record.intent_ref.path = `docs/plans/${record.task_id}.intent.json`;
+        if (!isLocalIntentPath(record.intent_ref.path)) {
+          record.intent_ref.path = `docs/plans/${record.task_id}.intent.json`;
+        }
       }
       const findingIds = new Set(record.findings.map((item) => item.id));
       for (const { finding, inherited } of admissions) {
@@ -5114,7 +5168,9 @@ Counter-path: ${dispute.counter_path}`
         finding.status = "resolved";
       record.review_round_budget_extension = (record.review_round_budget_extension ?? 0) + (action.rounds ?? 1);
       record.artifact_state = "active";
-      record.intent_ref.path = `docs/plans/${record.task_id}.intent.json`;
+      if (!isLocalIntentPath(record.intent_ref.path)) {
+        record.intent_ref.path = `docs/plans/${record.task_id}.intent.json`;
+      }
       appendHistory(record, action, from, open.map((finding) => finding.id).join(","), authorityAudit);
       break;
     }
@@ -5217,7 +5273,9 @@ ${action.reason}`, authorityAudit);
             throw new KernelInvariantError(["disputed finding identity is already in use"]);
           record.findings.push({ ...verifierDispute.finding, kind: "blocking", status: "open", source: "review", review_round: reviewRound(record), counterevidence: null });
           record.artifact_state = "active";
-          record.intent_ref.path = `docs/plans/${record.task_id}.intent.json`;
+          if (!isLocalIntentPath(record.intent_ref.path)) {
+            record.intent_ref.path = `docs/plans/${record.task_id}.intent.json`;
+          }
         }
       }
       finding.status = "resolved";
@@ -7094,7 +7152,8 @@ function capabilityActionFor(input) {
   }
 }
 function transitionFor(root, record, direction, allowMissingSpec = false) {
-  const activeIntent = `docs/plans/${record.intent_snapshot.task_id}.intent.json`;
+  const isLocal = isLocalIntentPath(record.intent_ref.path);
+  const activeIntent = isLocal ? localIntentSidecarPath(record.intent_snapshot.task_id) : `docs/plans/${record.intent_snapshot.task_id}.intent.json`;
   if (direction === "freeze") {
     if (record.intent_ref.path !== activeIntent)
       throw new KernelInvariantError(["artifact freeze requires the active intent path"]);
@@ -7295,7 +7354,7 @@ function createCanaryApplication(registry) {
           type: "revise_intent",
           next_intent: operation.next_intent,
           next_intent_ref: {
-            path: `docs/plans/${operation.next_intent.task_id}.intent.json`,
+            path: isLocalIntentPath(snapshot.record.intent_ref.path) ? localIntentSidecarPath(operation.next_intent.task_id) : `docs/plans/${operation.next_intent.task_id}.intent.json`,
             content_hash: canonicalIntentHash(operation.next_intent)
           }
         };
@@ -7307,7 +7366,7 @@ function createCanaryApplication(registry) {
           type: "approve_breaking_intent_revision",
           next_intent: operation.next_intent,
           next_intent_ref: {
-            path: `docs/plans/${operation.next_intent.task_id}.intent.json`,
+            path: isLocalIntentPath(snapshot.record.intent_ref.path) ? localIntentSidecarPath(operation.next_intent.task_id) : `docs/plans/${operation.next_intent.task_id}.intent.json`,
             content_hash: canonicalIntentHash(operation.next_intent)
           }
         };
@@ -7986,12 +8045,12 @@ function qaOutcomes(record) {
   return Object.fromEntries(record.attestations.filter((item) => item.kind === "qa").flatMap((item) => item.acceptance_results).map((result) => [result.acceptance_id, { status: result.status, summary: result.summary }]));
 }
 function stagePlanningArtifactTransition(root, record) {
+  const isLocal = isLocalIntentPath(record.intent_ref.path);
   const intentActive = record.intent_ref.path.replace("docs/plans/archive/", "docs/plans/");
   const intentArchive = intentActive.replace("docs/plans/", "docs/plans/archive/");
   const specActive = record.intent_snapshot.scope_hint.find((path) => /^docs\/specs\/(?!archive\/)[^/]+\.spec\.md$/.test(path) && record.intent_snapshot.scope_hint.includes(path.replace("docs/specs/", "docs/specs/archive/")));
   const candidates = [
-    intentActive,
-    intentArchive,
+    ...isLocal ? [] : [intentActive, intentArchive],
     ...specActive ? [specActive, specActive.replace("docs/specs/", "docs/specs/archive/")] : []
   ];
   const paths = candidates.filter((path) => existsSync7(join10(root, path)) || execFileSync6("git", ["ls-files", "--cached", "--", path], { cwd: root, encoding: "utf8" }).trim().length > 0);
@@ -15131,14 +15190,17 @@ async function executeOrdinaryKernelOperation(input) {
   const operation = input.operation.op === "revise_intent" ? { ...input.operation, next_intent: parseProjectTaskIntent(root, input.operation.next_intent) } : input.operation;
   const priorIntent = (input.readIntent ?? readTaskIntentForRecord)(root, taskId);
   const nextScope = operation.op === "revise_intent" ? operation.next_intent.scope_hint : undefined;
+  const isLocal = isLocalIntentPath(priorIntent.intent_ref.path);
   const sidecar = join22(root, priorIntent.intent_ref.path);
   const priorBytes = operation.op === "revise_intent" ? readFileSync17(sidecar) : null;
-  const priorStaged = priorBytes !== null ? captureStagedIntent(root, priorIntent.intent_ref.path) : null;
+  const priorStaged = priorBytes !== null && !isLocal ? captureStagedIntent(root, priorIntent.intent_ref.path) : null;
   try {
     if (priorBytes) {
       writeFileSync8(sidecar, `${JSON.stringify(operation.next_intent, null, 2)}
 `);
-      execFileSync14("git", ["add", "--", priorIntent.intent_ref.path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+      if (!isLocal) {
+        execFileSync14("git", ["add", "--", priorIntent.intent_ref.path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+      }
     }
     const result = await app.execute({
       root,
@@ -15157,6 +15219,10 @@ async function executeOrdinaryKernelOperation(input) {
       const current = await readTaskRecordRaw(root, taskId);
       if (current.record?.intent_snapshot.revision === priorIntent.intent.revision)
         restoreStagedIntent(root, priorStaged);
+    } else if (isLocal && priorBytes !== null) {
+      const current = await readTaskRecordRaw(root, taskId);
+      if (current.record?.intent_snapshot.revision === priorIntent.intent.revision)
+        writeFileSync8(sidecar, priorBytes);
     }
     throw error;
   }
@@ -15516,14 +15582,22 @@ Git base: ${preparation.git_base_head} (implemented in this workspace)`
     const actorId = LITERAL_USER_ACTOR_ID;
     if (op === "approve_breaking_intent_revision" && !nextIntent)
       throw new Error("approve_breaking_intent_revision requires next_intent");
+    const isLocal = isLocalIntentPath(priorIntent.intent_ref.path);
     const nextIntentHash = nextIntent ? canonicalIntentHash(nextIntent) : undefined;
-    const nextIntentRef = nextIntent ? { path: `docs/plans/${nextIntent.task_id}.intent.json`, content_hash: nextIntentHash } : undefined;
+    const nextIntentRef = nextIntent ? {
+      path: isLocal ? localIntentSidecarPath(nextIntent.task_id) : `docs/plans/${nextIntent.task_id}.intent.json`,
+      content_hash: nextIntentHash
+    } : undefined;
     const sidecar = nextIntent ? join22(this.cwd, priorIntent.intent_ref.path) : undefined;
-    const stagedSnapshot = sidecar ? captureStagedIntent(this.cwd, priorIntent.intent_ref.path) : undefined;
+    const priorLocalBytes = sidecar && isLocal ? readFileSync17(sidecar) : null;
+    const stagedSnapshot = sidecar && !isLocal ? captureStagedIntent(this.cwd, priorIntent.intent_ref.path) : undefined;
     const restoreStagedIntent2 = () => {
-      if (!stagedSnapshot)
+      if (stagedSnapshot) {
+        restoreStagedIntent(this.cwd, stagedSnapshot);
         return;
-      restoreStagedIntent(this.cwd, stagedSnapshot);
+      }
+      if (sidecar && priorLocalBytes !== null)
+        writeFileSync8(sidecar, priorLocalBytes);
     };
     let preparedDiffHash = projection.projection.diff_hash;
     let gate;
@@ -15533,7 +15607,9 @@ Git base: ${preparation.git_base_head} (implemented in this workspace)`
           throw new Error("approve_breaking_intent_revision requires a breaking revision");
         writeFileSync8(sidecar, `${JSON.stringify(nextIntent, null, 2)}
 `);
-        execFileSync14("git", ["add", "--", priorIntent.intent_ref.path], { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
+        if (!isLocal) {
+          execFileSync14("git", ["add", "--", priorIntent.intent_ref.path], { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
+        }
         const preparedRecord = await readTaskRecordRaw(this.cwd, taskId);
         if (!preparedRecord.record) {
           throw new NativeAuthorityError("workspace_changed", "TaskRecord changed before the breaking revision digest");
@@ -15560,7 +15636,7 @@ Git base: ${preparation.git_base_head} (implemented in this workspace)`
       });
       reworkChoice = gate.reworkChoice;
     } catch (error) {
-      if (stagedSnapshot) {
+      if (stagedSnapshot || priorLocalBytes !== null) {
         const current = await readTaskRecordRaw(this.cwd, taskId);
         if (current.record?.intent_snapshot.revision === priorIntent.intent.revision) {
           restoreStagedIntent2();
@@ -15644,7 +15720,7 @@ Git base: ${preparation.git_base_head} (implemented in this workspace)`
       if (op === "stop" || op === "authorize_rework" || op === "accept_residual_risk" || op === "resolve_user_decision" && decisionOp?.resolution === "accept_verifier_dispute" || op === "approve_breaking_intent_revision")
         stagePlanningArtifactTransition(this.cwd, result.record);
     } catch (error) {
-      if (stagedSnapshot) {
+      if (stagedSnapshot || priorLocalBytes !== null) {
         const current = await readTaskRecordRaw(this.cwd, taskId);
         if (current.record?.intent_snapshot.revision === priorIntent.intent.revision) {
           restoreStagedIntent2();

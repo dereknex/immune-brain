@@ -14,6 +14,7 @@ import {
 	readFileSync,
 	readdirSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -94,27 +95,26 @@ const TS_RUNTIME = join(
 	"v4_runtime.ts",
 );
 
-function author(
+function authorArgs(
 	root: string,
-	path: string,
+	cliArgs: string[],
 	stdin: string,
 ): { stdout: string; stderr: string; returncode: number } {
 	// Feed the candidate through a real pipe so fd 0 is bounded and explicit.
 	const result = spawnSync(
 		"bun",
-		[
-			TS_RUNTIME,
-			"cli",
-			"imm-kernel",
-			"intent",
-			"author",
-			path,
-			"--stdin",
-			"--json",
-		],
+		[TS_RUNTIME, "cli", "imm-kernel", "intent", "author", ...cliArgs],
 		{ cwd: root, encoding: "utf8", input: stdin },
 	);
 	return { stdout: result.stdout, stderr: result.stderr, returncode: result.status ?? -1 };
+}
+
+function author(
+	root: string,
+	path: string,
+	stdin: string,
+): { stdout: string; stderr: string; returncode: number } {
+	return authorArgs(root, [path, "--stdin", "--json"], stdin);
 }
 
 for (const refused of [false, true]) {
@@ -338,31 +338,142 @@ describe("imm-kernel intent author", () => {
 		});
 	});
 
-	it("rejects non-canonical verification descriptors", () => {
+	it("expands verification shorthands into canonical v2 descriptors and rejects unsafe or malformed verifications", () => {
 		withRepo((root) => {
 			activateRetiredPolicy(root);
-			const bad = candidate({
-				acceptance: [
-					{
-						id: "A1",
-						assertion: "x",
-						verification: "bun test",
-					},
-				],
-			});
-			const result = author(
+			const cmdResult = author(
 				root,
 				"docs/plans/task-001-intent-author.intent.json",
-				bad,
+				candidate({
+					acceptance: [
+						{ id: "A1", assertion: "cmd shorthand", verification: "bun test tests/fixture.test.ts" },
+						{ id: "A2", assertion: "argv shorthand", verification: ["bun", "test", "tests/other.test.ts"] },
+					],
+				}),
 			);
-			expect(result.returncode).toBe(1);
-			const error = JSON.parse(result.stdout).error;
-			expect(error.code).toBe("intent_invalid");
-			expect(
-				existsSync(
-					join(root, "docs", "plans", "task-001-intent-author.intent.json"),
-				),
-			).toBe(false);
+			expect(cmdResult.returncode).toBe(0);
+			const written = JSON.parse(readFileSync(join(root, "docs/plans/task-001-intent-author.intent.json"), "utf8"));
+			expect(JSON.parse(written.acceptance[0].verification)).toEqual({
+				contract: "assurance_kernel/verification_descriptor/v2",
+				command: { executable: "bun", argv: ["test", "tests/fixture.test.ts"], cwd: ".", timeout_ms: 60000, max_output_bytes: 65536 },
+				environment: { prepare: null, writable_paths: [] },
+			});
+			expect(JSON.parse(written.acceptance[1].verification)).toEqual({
+				contract: "assurance_kernel/verification_descriptor/v2",
+				command: { executable: "bun", argv: ["test", "tests/other.test.ts"], cwd: ".", timeout_ms: 60000, max_output_bytes: 65536 },
+				environment: { prepare: null, writable_paths: [] },
+			});
+
+			const unsafe = authorArgs(
+				root,
+				["--local", "--stdin", "--json"],
+				candidate({
+					task_id: "task-unsafe-shorthand",
+					scope_hint: ["src/a.ts"],
+					acceptance: [{ id: "A1", assertion: "x", verification: "bun test | cat" }],
+				}),
+			);
+			expect(unsafe.returncode).toBe(1);
+			expect(JSON.parse(unsafe.stdout).error.code).toBe("verification_shorthand_unsafe");
+			expect(existsSync(join(root, ".imm/state/intents/task-unsafe-shorthand.intent.json"))).toBe(false);
+
+			const malformed = authorArgs(
+				root,
+				["--local", "--stdin", "--json"],
+				candidate({
+					task_id: "task-bad-json-desc",
+					scope_hint: ["src/a.ts"],
+					acceptance: [{ id: "A1", assertion: "x", verification: "{not json" }],
+				}),
+			);
+			expect(malformed.returncode).toBe(1);
+			expect(JSON.parse(malformed.stdout).error.code).toBe("intent_invalid");
+			expect(existsSync(join(root, ".imm/state/intents/task-bad-json-desc.intent.json"))).toBe(false);
+		});
+	});
+
+	it("authors untracked local intents under .imm/state/intents/ with --local without docs/plans or routing policy", () => {
+		const root = mkdtempSync(join(tmpdir(), "imm-intent-local-"));
+		roots.push(root);
+		writeFileSync(join(root, ".gitignore"), ".imm/\n");
+		git(root, ["init", "-q"]);
+		git(root, ["config", "user.email", "fixture@example.com"]);
+		git(root, ["config", "user.name", "Fixture"]);
+		git(root, ["add", ".gitignore"]);
+		git(root, ["commit", "-qm", "baseline"]);
+
+		const localCandidate = candidate({
+			task_id: "local-inline-001",
+			scope_hint: ["src/app.ts"],
+			acceptance: [{ id: "A1", assertion: "passes", verification: "bun test" }],
+		});
+		const created = authorArgs(root, ["--local", "--stdin", "--json"], localCandidate);
+		expect(created.returncode).toBe(0);
+		const output = JSON.parse(created.stdout);
+		expect(output).toMatchObject({
+			contract: "assurance_kernel/intent_author/v1",
+			path: ".imm/state/intents/local-inline-001.intent.json",
+			task_id: "local-inline-001",
+			git_tracked: false,
+			local: true,
+			enrollment_ready: true,
+		});
+		expect(existsSync(join(root, ".imm/state/intents/local-inline-001.intent.json"))).toBe(true);
+		expect(existsSync(join(root, "docs/plans"))).toBe(false);
+
+		// No-overwrite rule applies to --local intents too.
+		const overwrite = authorArgs(root, [".imm/state/intents/local-inline-001.intent.json", "--local", "--stdin", "--json"], localCandidate);
+		expect(overwrite.returncode).toBe(1);
+		expect(JSON.parse(overwrite.stdout).error.code).toBe("destination_exists");
+
+		// Path traversal & mismatched path fail closed.
+		const escape = authorArgs(root, [".imm/state/intents/../../../../escape.intent.json", "--local", "--stdin", "--json"], candidate({
+			task_id: "local-escape",
+			scope_hint: ["src/app.ts"],
+		}));
+		expect(escape.returncode).toBe(1);
+		expect(JSON.parse(escape.stdout).error.code).toBe("destination_invalid");
+
+		const traversal = authorArgs(root, [".imm/state/intents/../../escape.intent.json", "--local", "--stdin", "--json"], candidate({
+			task_id: "local-traversal",
+			scope_hint: ["src/app.ts"],
+		}));
+		expect(traversal.returncode).toBe(1);
+		expect(JSON.parse(traversal.stdout).error.code).toBe("task_path_mismatch");
+
+		const wrongPath = authorArgs(root, ["docs/plans/local-wrong.intent.json", "--local", "--stdin", "--json"], candidate({
+			task_id: "local-wrong",
+			scope_hint: ["src/app.ts"],
+		}));
+		expect(wrongPath.returncode).toBe(1);
+		expect(JSON.parse(wrongPath.stdout).error.code).toBe("task_path_mismatch");
+
+		// Invalid routing policy still blocks even with --local.
+		mkdirSync(join(root, "docs/plans"), { recursive: true });
+		writeFileSync(join(root, "docs/plans/managed-task-routing-policy.json"), "{ invalid\n");
+		git(root, ["add", "docs/plans/managed-task-routing-policy.json"]);
+		const invalidPolicy = authorArgs(root, ["--local", "--stdin", "--json"], candidate({
+			task_id: "local-blocked-policy",
+			scope_hint: ["src/app.ts"],
+		}));
+		expect(invalidPolicy.returncode).toBe(1);
+		expect(JSON.parse(invalidPolicy.stdout).error.code).toBe("routing_policy_invalid");
+	});
+
+	it("rejects symlinked .imm/state/intents directory under --local", () => {
+		withRepo((root) => {
+			const outside = mkdtempSync(join(tmpdir(), "imm-intent-outside-"));
+			roots.push(outside);
+			mkdirSync(join(root, ".imm/state"), { recursive: true });
+			symlinkSync(outside, join(root, ".imm/state/intents"));
+			const res = authorArgs(root, ["--local", "--stdin", "--json"], candidate({
+				task_id: "local-symlink-test",
+				scope_hint: ["src/app.ts"],
+			}));
+			expect(res.returncode).toBe(1);
+			expect(JSON.parse(res.stdout).error.code).toBe("layout_not_ready");
+			expect(JSON.parse(res.stdout).error.message).toContain("symlink");
+			expect(existsSync(join(outside, "local-symlink-test.intent.json"))).toBe(false);
 		});
 	});
 

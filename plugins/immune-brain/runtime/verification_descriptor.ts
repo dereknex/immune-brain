@@ -119,6 +119,71 @@ export function parseVerificationDescriptor(text: string): VerificationDescripto
 	};
 }
 
+export const VERIFICATION_SHORTHAND_DEFAULTS = {
+	cwd: ".",
+	timeout_ms: 60_000,
+	max_output_bytes: 65_536,
+	environment: { prepare: null, writable_paths: [] as string[] },
+} as const;
+
+const UNSAFE_SHORTHAND_PATTERN = /[|;&$><`"'\\\x00-\x1f\x7f]/;
+
+/**
+ * Expand a canonical v2 JSON string, an argv string array, or a
+ * shell-metacharacter-free command string into a validated v2 descriptor.
+ * Used at authoring time (`imm-kernel intent author`); execution-time parsing
+ * continues to accept canonical v2 JSON only via `parseVerificationDescriptor`.
+ */
+export function expandVerificationShorthand(input: unknown): VerificationDescriptor {
+	if (typeof input === "string") {
+		if (Buffer.byteLength(input, "utf8") > VERIFICATION_DESCRIPTOR_BOUNDS.max_descriptor_bytes)
+			throw new VerificationDescriptorError("verification descriptor exceeds the byte bound");
+		if (input.trimStart().startsWith("{"))
+			return parseVerificationDescriptor(input);
+		if (UNSAFE_SHORTHAND_PATTERN.test(input))
+			throw new VerificationDescriptorError(
+				"verification_shorthand_unsafe: verification command shorthand must not contain shell metacharacters or control characters",
+			);
+		const trimmed = input.trim();
+		if (!trimmed)
+			throw new VerificationDescriptorError(
+				"verification_shorthand_unsafe: verification command shorthand must not be empty",
+			);
+		const tokens = trimmed.split(/ +/);
+		return parseVerificationDescriptor(
+			JSON.stringify({
+				contract: VERIFICATION_DESCRIPTOR_CONTRACT,
+				command: {
+					executable: tokens[0],
+					argv: tokens.slice(1),
+					cwd: VERIFICATION_SHORTHAND_DEFAULTS.cwd,
+					timeout_ms: VERIFICATION_SHORTHAND_DEFAULTS.timeout_ms,
+					max_output_bytes: VERIFICATION_SHORTHAND_DEFAULTS.max_output_bytes,
+				},
+				environment: VERIFICATION_SHORTHAND_DEFAULTS.environment,
+			}),
+		);
+	}
+	if (Array.isArray(input)) {
+		if (input.length === 0 || !input.every((item) => typeof item === "string"))
+			throw new VerificationDescriptorError("verification argv shorthand must be a non-empty array of strings");
+		return parseVerificationDescriptor(
+			JSON.stringify({
+				contract: VERIFICATION_DESCRIPTOR_CONTRACT,
+				command: {
+					executable: input[0],
+					argv: input.slice(1),
+					cwd: VERIFICATION_SHORTHAND_DEFAULTS.cwd,
+					timeout_ms: VERIFICATION_SHORTHAND_DEFAULTS.timeout_ms,
+					max_output_bytes: VERIFICATION_SHORTHAND_DEFAULTS.max_output_bytes,
+				},
+				environment: VERIFICATION_SHORTHAND_DEFAULTS.environment,
+			}),
+		);
+	}
+	throw new VerificationDescriptorError("verification must be a v2 descriptor JSON string, argv array, or command string");
+}
+
 export function canonicalDescriptorBytes(descriptor: VerificationDescriptor): string {
 	return `${JSON.stringify(descriptor, null, 2)}\n`;
 }

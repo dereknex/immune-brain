@@ -5,7 +5,17 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { assertDeliveryClean, DeliveryWorkspaceError, materializeDeliveryWorkspace, removeTaskOwnedTree, writeDeliveryTree } from "../plugins/immune-brain/runtime/assurance/delivery_workspace";
 import { captureGitTaskRevisionSnapshot } from "../plugins/immune-brain/runtime/workspace_scope";
-import { parseVerificationDescriptor, canonicalDescriptorBytes, resolveVerificationCommand, assertCommandIdentity, runFixedVerification, findingsDigest, VERIFICATION_DESCRIPTOR_BOUNDS } from "../plugins/immune-brain/.pi-extension/pi-canary-verification";
+import {
+	parseVerificationDescriptor,
+	expandVerificationShorthand,
+	VERIFICATION_SHORTHAND_DEFAULTS,
+	canonicalDescriptorBytes,
+	resolveVerificationCommand,
+	assertCommandIdentity,
+	runFixedVerification,
+	findingsDigest,
+	VERIFICATION_DESCRIPTOR_BOUNDS,
+} from "../plugins/immune-brain/.pi-extension/pi-canary-verification";
 import { VerificationCleanupError, reapProcessGroup, verificationPath } from "../plugins/immune-brain/runtime/assurance/verification";
 
 const command = (overrides = {}) => ({ executable: "bun", argv: ["-e", "1"], cwd: ".", timeout_ms: 30000, max_output_bytes: 8192, ...overrides });
@@ -34,6 +44,49 @@ describe("project command verification", () => {
 		for (const raw of ["null", "[]", "1", "bun test", "", JSON.stringify({ contract: "invalid" }), JSON.stringify({ ...good(), forged: true })])
 			expect(() => parseVerificationDescriptor(raw)).toThrow();
 		expect(() => parseVerificationDescriptor(JSON.stringify({ contract: "assurance_kernel/verification_descriptor/v1" }))).toThrow("verification_contract_migration_required");
+	});
+	test("expandVerificationShorthand expands argv arrays, safe command strings, and canonical v2 JSON while rejecting shell metacharacters", () => {
+		const fromArray = expandVerificationShorthand(["bun", "test", "tests/foo.test.ts"]);
+		expect(fromArray).toEqual({
+			contract: "assurance_kernel/verification_descriptor/v2",
+			command: {
+				executable: "bun",
+				argv: ["test", "tests/foo.test.ts"],
+				cwd: VERIFICATION_SHORTHAND_DEFAULTS.cwd,
+				timeout_ms: VERIFICATION_SHORTHAND_DEFAULTS.timeout_ms,
+				max_output_bytes: VERIFICATION_SHORTHAND_DEFAULTS.max_output_bytes,
+			},
+			environment: { prepare: null, writable_paths: [] },
+		});
+		expect(expandVerificationShorthand("  bun   test   tests/foo.test.ts  ")).toEqual(fromArray);
+		const custom = canonicalDescriptorBytes(good({ timeout_ms: 120000, max_output_bytes: 196608 }));
+		expect(expandVerificationShorthand(custom)).toEqual(parseVerificationDescriptor(custom));
+
+		for (const unsafe of [
+			"bun test | cat",
+			"bun test; echo pwned",
+			"bun test && true",
+			"echo $HOME",
+			"bun test > out.txt",
+			"bun test < in.txt",
+			"echo `id`",
+			'bun -e "1"',
+			"bun -e '1'",
+			"bun test\\nmore",
+			"bun test\nmore",
+			"bun test\rmore",
+			"bun test\tmore",
+			"bun test\x00",
+			"",
+			"   ",
+		]) {
+			expect(() => expandVerificationShorthand(unsafe)).toThrow("verification_shorthand_unsafe");
+		}
+		expect(() => expandVerificationShorthand(["bun", ...Array(64).fill("x")])).not.toThrow();
+		expect(() => expandVerificationShorthand(["bun", ...Array(65).fill("x")])).toThrow();
+		expect(() => expandVerificationShorthand("x".repeat(VERIFICATION_DESCRIPTOR_BOUNDS.max_descriptor_bytes + 1))).toThrow();
+		expect(() => expandVerificationShorthand([])).toThrow();
+		expect(() => expandVerificationShorthand(42)).toThrow();
 	});
 	test("literal argument arrays preserve shell characters without evaluation", async () => {
 		const root = temp();

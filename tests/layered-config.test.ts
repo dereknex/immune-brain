@@ -33,6 +33,7 @@ const errors = (c: Config) => c.diagnostics.filter((d) => d.severity === "error"
 const PLAIN: Array<[string, (v: unknown) => object, unknown, unknown, unknown, (c: Config) => unknown]> = [
 	["initiative_carrier", (v) => ({ initiative_carrier: v }), "local", "github", null, (c) => c.initiative_carrier],
 	["review_verifier", (v) => ({ review_verifier: v }), "on", "off", "off", (c) => c.review_verifier],
+	["audit_export", (v) => ({ audit_export: v }), "git", "local", "local", (c) => c.audit_export],
 ];
 
 test.each(PLAIN)("%s resolves project over user over default", (_key, set, userValue, projectValue, fallback, get) => {
@@ -48,6 +49,7 @@ test.each(PLAIN)("%s resolves project over user over default", (_key, set, userV
 test.each([
 	["initiative_carrier", { initiative_carrier: "gitlab" }, { initiative_carrier: "local" }, (c: Config) => c.initiative_carrier, { value: "local", source: "user" }],
 	["review_verifier", { review_verifier: true }, {}, (c: Config) => c.review_verifier, { value: "off", source: "default" }],
+	["audit_export", { audit_export: "s3" }, {}, (c: Config) => c.audit_export, { value: "local", source: "default" }],
 ] as const)("an invalid project %s counts as unset and falls to the next layer with an error", (key, project, user, get, expected) => {
 	const f = fixture();
 	f.user(user);

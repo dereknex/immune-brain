@@ -1,4 +1,4 @@
-import { classifyTaskRisk } from "./intent";
+import { classifyTaskRisk, localIntentSidecarPath } from "./intent";
 import { assertNoTouch } from "../no_touch";
 import { NO_RISK_FLOOR, raiseRisk, scopeRiskFloor, type RiskFloor } from "./risk_floor";
 import { archivePath, boundSpecPath, inspectSpecBinding } from "./spec_binding";
@@ -26,7 +26,7 @@ function archiveActivePlanningPath(path: string): string | null {
 
 function ownSidecarPaths(intent: TaskIntentV1): Set<string> {
 	const activeIntent = `docs/plans/${intent.task_id}.intent.json`;
-	const excluded = new Set<string>([activeIntent]);
+	const excluded = new Set<string>([activeIntent, localIntentSidecarPath(intent.task_id)]);
 	const archivedIntent = archiveActivePlanningPath(activeIntent);
 	if (archivedIntent) excluded.add(archivedIntent);
 	const spec = boundSpecPath(intent);

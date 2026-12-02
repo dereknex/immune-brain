@@ -14,7 +14,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readAuditTaskPair } from "../../../runtime/kernel/storage.ts";
+import { readAuditTaskPair, readLocalSqliteAuditRuns } from "../../../runtime/kernel/storage.ts";
 
 export type AuditSkipReason = "incomplete" | "proof_mismatch" | "invalid" | "no_terminal_time";
 export const SKIP_REASONS: AuditSkipReason[] = ["incomplete", "proof_mismatch", "invalid", "no_terminal_time"];
@@ -109,8 +109,16 @@ function schemaOf(contract: string): AuditSchema {
 
 function skipReason(err: unknown): AuditSkipReason {
 	const message = err instanceof Error ? err.message : "";
-	if (message.includes("terminal audit pair is incomplete")) return "incomplete";
-	if (message.includes("terminal audit proof does not match its task record")) return "proof_mismatch";
+	if (
+		message.includes("terminal audit pair is incomplete") ||
+		message.includes("without a committed terminal proof")
+	)
+		return "incomplete";
+	if (
+		message.includes("terminal audit proof does not match its task record") ||
+		message.includes("settled run proof does not match its task record")
+	)
+		return "proof_mismatch";
 	return "invalid";
 }
 
@@ -118,7 +126,11 @@ function count<T>(items: T[], pred: (item: T) => boolean): number {
 	return items.filter(pred).length;
 }
 
-function toRun(path: string, taskId: string, pair: NonNullable<ReturnType<typeof readAuditTaskPair>>): AuditRun | null {
+function toRun(path: string, taskId: string, pair: {
+	recordRevision: string;
+	record: NonNullable<ReturnType<typeof readAuditTaskPair>>["record"];
+	proof: NonNullable<ReturnType<typeof readAuditTaskPair>>["proof"];
+}): AuditRun | null {
 	const terminalizedMs = Date.parse(pair.proof.terminalized_at);
 	if (!Number.isFinite(terminalizedMs)) return null;
 	const record = pair.record as unknown as AnyRecord;
@@ -170,7 +182,7 @@ function subdirs(dir: string): string[] {
 	return readdirSync(dir).filter((name) => statSync(join(dir, name)).isDirectory());
 }
 
-/** Read every committed terminal pair of `projectRoot` at HEAD. The temporary export is removed on success and failure. */
+/** Read every committed terminal pair of `projectRoot` at HEAD, plus local SQLite runs when absent from `.imm/audit/`. The temporary export is removed on success and failure. */
 export function readCommittedAudit(projectRoot: string): CommittedAudit {
 	const head = resolveHead(projectRoot);
 	const out: CommittedAudit = {
@@ -179,40 +191,61 @@ export function readCommittedAudit(projectRoot: string): CommittedAudit {
 		runs: [],
 		skipped: { incomplete: 0, proof_mismatch: 0, invalid: 0, no_terminal_time: 0 },
 	};
-	if (git(projectRoot, ["ls-tree", "--name-only", head, "--", ".imm/audit"]) === "") return out;
+	const seen = new Set<string>();
 
-	const tmp = mkdtempSync(join(tmpdir(), "revisit-audit-"));
-	try {
-		const tar = join(tmp, "audit.tar");
-		const exported = join(tmp, "export");
-		git(projectRoot, ["archive", "--format=tar", "-o", tar, head, "--", ".imm/audit"]);
-		mkdirSync(exported);
-		execFileSync("tar", ["-xf", tar, "-C", exported], { stdio: "ignore" });
-		const auditDir = join(exported, ".imm", "audit");
-		if (!existsSync(auditDir)) return out;
-
-		const read = (taskId: string, runId?: string) => {
-			const path = runId ? `${taskId}/${runId}` : taskId;
-			try {
-				const pair = readAuditTaskPair(exported, taskId, runId);
-				const run = pair ? toRun(path, taskId, pair) : null;
-				if (run) out.runs.push(run);
-				else out.skipped[pair ? "no_terminal_time" : "incomplete"] += 1;
-			} catch (err) {
-				out.skipped[skipReason(err)] += 1;
+	if (git(projectRoot, ["ls-tree", "--name-only", head, "--", ".imm/audit"]) !== "") {
+		const tmp = mkdtempSync(join(tmpdir(), "revisit-audit-"));
+		try {
+			const tar = join(tmp, "audit.tar");
+			const exported = join(tmp, "export");
+			git(projectRoot, ["archive", "--format=tar", "-o", tar, head, "--", ".imm/audit"]);
+			mkdirSync(exported);
+			execFileSync("tar", ["-xf", tar, "-C", exported], { stdio: "ignore" });
+			const auditDir = join(exported, ".imm", "audit");
+			if (existsSync(auditDir)) {
+				const read = (taskId: string, runId?: string) => {
+					const path = runId ? `${taskId}/${runId}` : taskId;
+					seen.add(path);
+					try {
+						const pair = readAuditTaskPair(exported, taskId, runId);
+						const run = pair ? toRun(path, taskId, pair) : null;
+						if (run) out.runs.push(run);
+						else out.skipped[pair ? "no_terminal_time" : "incomplete"] += 1;
+					} catch (err) {
+						out.skipped[skipReason(err)] += 1;
+					}
+				};
+				for (const taskId of subdirs(auditDir)) {
+					const taskDir = join(auditDir, taskId);
+					const runs = subdirs(taskDir).filter((name) => name.startsWith("run-"));
+					for (const runId of runs) read(taskId, runId);
+					const flat = ["task-record.json", "terminal-proof.json"].some((name) => existsSync(join(taskDir, name)));
+					// A lone run directory shadows flat files in `readAuditTaskPair`, so such a flat pair cannot be read unambiguously.
+					if (flat && runs.length === 1) out.skipped.invalid += 1;
+					else if (flat || runs.length === 0) read(taskId);
+				}
 			}
-		};
-		for (const taskId of subdirs(auditDir)) {
-			const taskDir = join(auditDir, taskId);
-			const runs = subdirs(taskDir).filter((name) => name.startsWith("run-"));
-			for (const runId of runs) read(taskId, runId);
-			const flat = ["task-record.json", "terminal-proof.json"].some((name) => existsSync(join(taskDir, name)));
-			// A lone run directory shadows flat files in `readAuditTaskPair`, so such a flat pair cannot be read unambiguously.
-			if (flat && runs.length === 1) out.skipped.invalid += 1;
-			else if (flat || runs.length === 0) read(taskId);
+		} finally {
+			rmSync(tmp, { recursive: true, force: true });
 		}
-		return out;
-	} finally {
-		rmSync(tmp, { recursive: true, force: true });
 	}
+
+	// Read-only SQLite fallback for `audit_export: "local"` terminal runs not committed under `.imm/audit/`.
+	for (const entry of readLocalSqliteAuditRuns(projectRoot)) {
+		const path = `${entry.task_id}/${entry.run_id}`;
+		if (seen.has(path) || seen.has(entry.task_id)) continue;
+		seen.add(path);
+		if (!entry.ok) {
+			out.skipped[skipReason(new Error(entry.error))] += 1;
+			continue;
+		}
+		const run = toRun(path, entry.task_id, {
+			recordRevision: entry.recordRevision,
+			record: entry.record,
+			proof: entry.proof,
+		});
+		if (run) out.runs.push(run);
+		else out.skipped.no_terminal_time += 1;
+	}
+	return out;
 }

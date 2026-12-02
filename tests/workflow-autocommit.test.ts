@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { commitSettledDelivery, commitWorkflowPaths, settleCommitSubject, stageSettledAuditPaths, withSettleCommit } from "../plugins/immune-brain/runtime/assurance/workflow_autocommit";
@@ -350,7 +350,7 @@ describe("settle commit under the Git integration preference (ADR 0024, SCN-4)",
 	 * unstaged out-of-scope dirt. The final attestation binds the real scoped
 	 * identity, as a settlement in the user's working tree does.
 	 */
-	function settled(mode: "auto" | "manual" | null, gitignore = ".imm/state/\n.imm/config.json\n") {
+	function settled(mode: "auto" | "manual" | null, gitignore = ".imm/state/\n.imm/config.json\n", auditExport: "git" | "local" | null = "git") {
 		const root = repo();
 		const intent = parseTaskIntentV1({ contract: "assurance_kernel/task_intent/v1", task_id: taskId, owner: "user", goal: "settle",
 			risk: "routine", revision: 1, scope_hint: ["src/a.ts", intentPath],
@@ -358,9 +358,13 @@ describe("settle commit under the Git integration preference (ADR 0024, SCN-4)",
 		mkdirSync(join(root, "docs/plans"), { recursive: true });
 		writeFileSync(join(root, intentPath), `${JSON.stringify(intent, null, 2)}\n`);
 		writeFileSync(join(root, ".gitignore"), gitignore);
-		if (mode) {
+		if (mode || auditExport) {
 			mkdirSync(join(root, ".imm"), { recursive: true });
-			writeFileSync(join(root, ".imm/config.json"), JSON.stringify({ contract: "immune_brain/project_config/v2", git_integration: mode }));
+			writeFileSync(join(root, ".imm/config.json"), JSON.stringify({
+				contract: "immune_brain/project_config/v2",
+				...(mode ? { git_integration: mode } : {}),
+				...(auditExport ? { audit_export: auditExport } : {}),
+			}));
 		}
 		git(root, "add", "-A");
 		git(root, "commit", "-qm", "plan");
@@ -490,6 +494,18 @@ describe("settle commit under the Git integration preference (ADR 0024, SCN-4)",
 					.toEqual(flatPaths.map((path) => `A  ${path}`));
 			}
 		}
+	});
+
+	test("default audit_export: local stores proof in SQLite without creating .imm/audit/ files", () => {
+		const autoLocal = settled("auto", ".imm/state/\n.imm/config.json\n", null);
+		const result = withSettleCommit(autoLocal.root, taskId, { state: "completed" });
+		expect(result).toMatchObject({ settle_commit: { mode: "auto", committed: true, paths: ["src/a.ts"] } });
+		expect(existsSync(join(autoLocal.root, ".imm/audit"))).toBe(false);
+		expect(git(autoLocal.root, "show", "--name-only", "--format=", "HEAD").split("\n").filter(Boolean)).toEqual(["src/a.ts"]);
+
+		const manualLocal = settled("manual", ".imm/state/\n.imm/config.json\n", null);
+		expect(withSettleCommit(manualLocal.root, taskId, { state: "completed" })).toEqual({ state: "completed" });
+		expect(existsSync(join(manualLocal.root, ".imm/audit"))).toBe(false);
 	});
 
 	test("a result that did not settle done passes through untouched", () => {

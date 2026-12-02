@@ -698,6 +698,8 @@ describe("SQLite authority store durability", () => {
   test("settlement commits atomically and an interrupted audit export stays retryable", () => {
     const root = storeRoot();
     try {
+      mkdirSync(join(root, ".imm"), { recursive: true });
+      writeFileSync(join(root, ".imm/config.json"), JSON.stringify({ contract: "immune_brain/project_config/v2", audit_export: "git" }));
       const seeded = storeEnrollFixture(root, "durability-m");
       const run = withKernelRead(root, (db) => readRunRowById(db, seeded.run_id))!;
       const terminal = {
@@ -1137,6 +1139,8 @@ describe("SQLite authority store durability", () => {
     const rootA = storeRoot();
     const rootB = storeRoot();
     try {
+      mkdirSync(join(rootB, ".imm"), { recursive: true });
+      writeFileSync(join(rootB, ".imm/config.json"), JSON.stringify({ contract: "immune_brain/project_config/v2", audit_export: "git" }));
       const a = storeEnrollFixture(rootA, "durability-y");
       const b = storeEnrollFixture(rootB, "durability-y");
       expect(a.run_id).not.toBe(b.run_id);
@@ -1244,6 +1248,8 @@ describe("SQLite authority store durability", () => {
   test("a settled run-scoped audit pair is recognized as terminal evidence", () => {
     const root = storeRoot();
     try {
+      mkdirSync(join(root, ".imm"), { recursive: true });
+      writeFileSync(join(root, ".imm/config.json"), JSON.stringify({ contract: "immune_brain/project_config/v2", audit_export: "git" }));
       const taskId = "durability-scoped";
       storeEnrollFixture(root, taskId);
       const run = withKernelRead(root, (db) => readRunRowByTask(db, taskId))!;
@@ -1568,6 +1574,8 @@ describe("settled Run read (S6)", () => {
   test("an earlier Run's stale pair never answers as the settled run", () => {
     const root = storeRoot();
     try {
+      mkdirSync(join(root, ".imm"), { recursive: true });
+      writeFileSync(join(root, ".imm/config.json"), JSON.stringify({ contract: "immune_brain/project_config/v2", audit_export: "git" }));
       const taskId = "durability-settled-stale";
       const seeded = storeEnrollFixture(root, taskId);
       const { terminalBytes } = settleWithoutExport(root, taskId, seeded.run_id);

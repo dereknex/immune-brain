@@ -804,6 +804,15 @@ export function listPendingAuditExports(db: DatabaseSync): KernelRunRow[] {
 	return rows.map(mapRunRow);
 }
 
+export function listTerminalRunRows(db: DatabaseSync): KernelRunRow[] {
+	const rows = db
+		.prepare(
+			"SELECT * FROM runs WHERE state <> 'active' ORDER BY updated_at, task_id",
+		)
+		.all() as Array<Record<string, unknown>>;
+	return rows.map(mapRunRow);
+}
+
 export function insertRunRow(db: DatabaseSync, run: KernelRunInsert): KernelRunRow {
 	try {
 		db.prepare(

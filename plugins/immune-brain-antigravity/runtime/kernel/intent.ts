@@ -42,6 +42,16 @@ import { assertNoTouch } from "../no_touch";
 
 export const INTENT_MAX_BYTES = 64 * 1024;
 export const INTENT_SIDECAR_RELATIVE_PREFIX = "docs/plans/";
+export const LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX = ".imm/state/intents/";
+
+export function isLocalIntentPath(path: string): boolean {
+	return path.startsWith(LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX);
+}
+
+export function localIntentSidecarPath(taskId: string): string {
+	validateTaskId(taskId);
+	return `${LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
+}
 
 const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const portablePathCollator = new Intl.Collator("und", {
@@ -490,8 +500,10 @@ function resolveSidecarPath(
 	canonicalRoot: string,
 	activePath: string,
 	archivedPath: string,
+	localPath: string,
 ): string {
 	if (sidecarPresent(canonicalRoot, activePath)) return activePath;
+	if (sidecarPresent(canonicalRoot, localPath)) return localPath;
 	if (sidecarPresent(canonicalRoot, archivedPath)) return archivedPath;
 	return activePath;
 }
@@ -551,13 +563,14 @@ function readTaskIntentSource(
 	const canonicalRoot = resolveCanonicalRoot(root);
 	const activePath = `${INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
 	const archivedPath = `${INTENT_SIDECAR_RELATIVE_PREFIX}archive/${taskId}.intent.json`;
+	const localPath = `${LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
 	// Freeze binds the sidecar in place. The caller's TaskRecord `intent_ref.path`
 	// is the authority. When no path is requested, resolve the sidecar that exists
-	// (active, else historical archive). A missing sidecar is a stable contract
-	// failure, not a raw `lstat` ENOENT.
-	const sidecarPath = requestedPath ?? resolveSidecarPath(canonicalRoot, activePath, archivedPath);
-	if (sidecarPath !== activePath && sidecarPath !== archivedPath)
-		throw new Error("intent sidecar path is not the active or archived task path");
+	// (active, else local untracked intent, else historical archive). A missing
+	// sidecar is a stable contract failure, not a raw `lstat` ENOENT.
+	const sidecarPath = requestedPath ?? resolveSidecarPath(canonicalRoot, activePath, archivedPath, localPath);
+	if (sidecarPath !== activePath && sidecarPath !== archivedPath && sidecarPath !== localPath)
+		throw new Error("intent sidecar path is not the active, local, or archived task path");
 	const target = join(canonicalRoot, sidecarPath);
 	if (!target.startsWith(canonicalRoot + sep))
 		throw new Error("intent sidecar escapes project root");
@@ -567,8 +580,9 @@ function readTaskIntentSource(
 	const pathIdentities = collectPathIdentities(canonicalRoot, sidecarPath);
 	const fileIdentity = pathIdentities[pathIdentities.length - 1];
 
-	// Git tracking is an ownership convention, not user authentication.
-	if (requireTracked) try {
+	// Git tracking is an ownership convention for tracked `docs/plans/` intents;
+	// local `.imm/state/intents/` files are untracked by design (ADR 0044 D5).
+	if (requireTracked && sidecarPath !== localPath) try {
 		execFileSync(
 			"git",
 			["ls-files", "--error-unmatch", "--", sidecarPath],
@@ -649,10 +663,19 @@ function readTaskIntentSource(
 	};
 }
 
-/** Validate the active sidecar before Enrollment can commit its untracked preconditions. */
+/** Validate the active or local sidecar before Enrollment can commit its untracked preconditions. */
 export function observeEnrollmentTaskIntent(root: string, taskId: string): ObservedTaskIntent {
+	validateTaskId(taskId);
+	const canonicalRoot = resolveCanonicalRoot(root);
+	const activePath = `${INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
+	const localPath = `${LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
+	const requestedPath = sidecarPresent(canonicalRoot, activePath)
+		? activePath
+		: sidecarPresent(canonicalRoot, localPath)
+			? localPath
+			: activePath;
 	const { identity: _identity, ...observed } = readTaskIntentSource(
-		root, taskId, `${INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`, false,
+		root, taskId, requestedPath, false,
 	);
 	return observed;
 }

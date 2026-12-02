@@ -64,6 +64,8 @@ export const BATCH_STATE_RELATIVE = ".imm/state/batches";
 export const LANE_SUPERVISOR_STATE_RELATIVE = ".imm/state/lane-supervisors";
 /** Session result slots (ADR 0038 addendum #565): transport, never authority. */
 export const SESSION_RESULT_SLOTS_RELATIVE = ".imm/state/sessions";
+/** Untracked local TaskIntents (ADR 0044, D5): local planning input, never delivery scope. */
+export const LOCAL_INTENTS_RELATIVE = ".imm/state/intents";
 
 /** Inert file-store entries that carry no authority after the cutover. */
 export const FILE_STORE_INERT_FILES = [
@@ -651,6 +653,7 @@ function inspectFileStoreLayout(root: string): FileStoreFacts {
 						BATCH_STATE_RELATIVE,
 						LANE_SUPERVISOR_STATE_RELATIVE,
 						SESSION_RESULT_SLOTS_RELATIVE,
+						LOCAL_INTENTS_RELATIVE,
 					].includes(full)
 				)
 					throw new Error(`unknown directory under ${STATE_RELATIVE}: ${entry}`);

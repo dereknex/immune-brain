@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { readTaskRecordRaw, recoverKernelStoreFollowUps } from "../kernel/storage";
-import { readTaskIntent } from "../kernel/intent";
+import { isLocalIntentPath, readTaskIntent } from "../kernel/intent";
 import { projectAssurance, type AssuranceProjectionResult } from "../kernel/assurance_projection";
 import { capabilityActionFor, createCanaryApplication } from "../kernel/canary_application";
 import { createMutationAuthorityRegistry, digestOfAction } from "../kernel/authority_port";
@@ -221,6 +221,7 @@ export function stagePlanningArtifactTransition(root: string, record: {
 	intent_ref: { path: string };
 	intent_snapshot: { scope_hint: string[] };
 }): void {
+	const isLocal = isLocalIntentPath(record.intent_ref.path);
 	const intentActive = record.intent_ref.path.replace("docs/plans/archive/", "docs/plans/");
 	const intentArchive = intentActive.replace("docs/plans/", "docs/plans/archive/");
 	const specActive = record.intent_snapshot.scope_hint.find((path) =>
@@ -228,8 +229,7 @@ export function stagePlanningArtifactTransition(root: string, record: {
 		&& record.intent_snapshot.scope_hint.includes(path.replace("docs/specs/", "docs/specs/archive/")),
 	);
 	const candidates = [
-		intentActive,
-		intentArchive,
+		...(isLocal ? [] : [intentActive, intentArchive]),
 		...(specActive ? [specActive, specActive.replace("docs/specs/", "docs/specs/archive/")] : []),
 	];
 	const paths = candidates.filter((path) => existsSync(join(root, path)) || execFileSync(

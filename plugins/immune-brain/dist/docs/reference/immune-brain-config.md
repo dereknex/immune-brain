@@ -50,8 +50,8 @@ file:
 }
 ```
 
-- The active top-level keys are `contract`, `agents`, `git_integration`, `external_approval`, `initiative_carrier`, and
-  `review_verifier`. Every key is
+- The active top-level keys are `contract`, `agents`, `git_integration`, `external_approval`, `initiative_carrier`, `review_verifier`, and
+  `audit_export`. Every key is
   optional except `contract`. An unknown key at any level is invalid (`config_invalid`, exit `1`).
 - The retired top-level keys `herdr`, `loop`, `decision_models`, `batch`, and `session_providers` (ADR 0043 / ADR 0044) are accepted
   without failing: setting any of them in either file produces one non-blocking
@@ -111,7 +111,7 @@ value winning. **Request** values come from the literal current request.
 | Key | Merge |
 |---|---|
 | `agents.<role>` | per role; a whole profile from one layer |
-| `initiative_carrier`, `review_verifier` | first set value |
+| `initiative_carrier`, `review_verifier`, `audit_export` | first set value |
 | `git_integration` | stricter wins: `manual` if either file sets it |
 | `external_approval` | stricter wins: `false` if either file sets it |
 
@@ -143,7 +143,24 @@ default applies, and its diagnostic stays an error:
   `review_config_invalid` naming the file and key path;
 - `git_integration` invalid: `manual`;
 - `external_approval` invalid (or either file broken): `false`;
-- `initiative_carrier` invalid: none, and the Planner asks.
+- `initiative_carrier` invalid: none, and the Planner asks;
+- `audit_export` invalid: `local`.
+
+## Audit Export
+
+Top-level `audit_export` (`"local" | "git"`, default `"local"`) controls whether
+terminal audit pairs are exported into tracked `.imm/audit/<task-id>/<run-id>/`
+files:
+
+- `local` (default): terminal records and proofs persist only in
+  `.imm/state/kernel.sqlite` (`runs` table), leaving zero new `.imm/audit/`
+  files in Git. `imm-kernel inspect --task <task-id> --json` and audit stats
+  fall back read-only to `.imm/state/kernel.sqlite` when no `.imm/audit/` pair
+  exists.
+- `git`: terminal settlement exports the run's immutable
+  `.imm/audit/<task-id>/<run-id>/{task-record.json,terminal-proof.json}` pair
+  just as historical releases did. Historical `.imm/audit/` pairs remain readable
+  in both modes.
 
 ## Initiative Carrier
 

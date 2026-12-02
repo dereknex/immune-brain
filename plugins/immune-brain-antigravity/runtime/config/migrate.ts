@@ -142,7 +142,7 @@ export function migrateConfig(root: string, options: { userConfigPath?: string; 
 	}
 
 	// Plain keys keep their layer.
-	for (const k of ["git_integration", "initiative_carrier", "review_verifier"] as const) {
+	for (const k of ["git_integration", "initiative_carrier", "review_verifier", "audit_export"] as const) {
 		if (u[k] !== undefined) userAfter[k] = u[k];
 		if (p[k] !== undefined) projectAfter[k] = p[k];
 	}

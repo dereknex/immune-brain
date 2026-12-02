@@ -16,6 +16,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { runKernelCommand } from "../plugins/immune-brain/runtime/commands/kernel";
+import { createMutationAuthorityRegistry, digestOfAction } from "../plugins/immune-brain/runtime/kernel/authority_port";
+import { readTaskTombstone } from "../plugins/immune-brain/runtime/kernel/backend_claim";
+import { capabilityActionFor, createCanaryApplication } from "../plugins/immune-brain/runtime/kernel/canary_application";
+import { enrollCanaryTask } from "../plugins/immune-brain/runtime/kernel/enrollment";
+import { createEnrollmentAuthorityRegistry } from "../plugins/immune-brain/runtime/kernel/enrollment_authority";
+import { readTaskIntent } from "../plugins/immune-brain/runtime/kernel/intent";
+import { preparePiCanary } from "../plugins/immune-brain/runtime/kernel/pi_canary_prepare";
+import { readTaskRecordRaw } from "../plugins/immune-brain/runtime/kernel/storage";
+import { createMutationAuthorityCapabilityForTest } from "./fixtures/mutation-authority-test-seam";
 
 const roots: string[] = [];
 
@@ -370,6 +379,128 @@ describe("imm-kernel intent validate", () => {
 			const output = JSON.parse(validate(root, path).stdout);
 			expect(output.valid).toBe(false);
 			expect(output.reason).toContain("at most one scope-bound Spec");
+		});
+	});
+
+	it("reports enrollment_ready: true for untracked .imm/state/intents/<task-id>.intent.json and rejects traversal", () => {
+		withRepo((root) => {
+			const taskId = "local-validate-task";
+			mkdirSync(join(root, ".imm/state/intents"), { recursive: true });
+			const localPath = `.imm/state/intents/${taskId}.intent.json`;
+			writeFileSync(join(root, localPath), intentBytes(taskId, {
+				risk: "routine",
+				scope_hint: ["src/app.ts"],
+			}));
+			const res = validate(root, localPath);
+			expect(res.returncode).toBe(0);
+			const out = JSON.parse(res.stdout);
+			expect(out).toMatchObject({
+				valid: true,
+				path: localPath,
+				task_id: taskId,
+				git_ownership: "untracked",
+				enrollment_ready: true,
+			});
+
+			// Untracked docs/plans/ intents still report enrollment_ready: false.
+			const plansPath = "docs/plans/untracked-plans-task.intent.json";
+			writeFileSync(join(root, plansPath), intentBytes("untracked-plans-task", { scope_hint: [plansPath] }));
+			expect(JSON.parse(validate(root, plansPath).stdout)).toMatchObject({
+				valid: true,
+				git_ownership: "untracked",
+				enrollment_ready: false,
+			});
+
+			// Path traversal / nested paths under .imm/state/intents/ fail closed.
+			for (const bad of [
+				".imm/state/intents/../escape.intent.json",
+				".imm/state/intents/nested/foo.intent.json",
+				"docs/plans/nested/foo.intent.json",
+			]) {
+				const invalid = validate(root, bad);
+				expect(invalid.returncode).toBe(1);
+				expect(JSON.parse(invalid.stdout).error.code).toBe("path_invalid");
+			}
+		});
+	});
+
+	it("prepares, enrolls, freezes, and settles an untracked local intent without Git tracking", () => {
+		withRepo((root) => {
+			const taskId = "local-lifecycle-task";
+			mkdirSync(join(root, ".imm/state/intents"), { recursive: true });
+			const localPath = `.imm/state/intents/${taskId}.intent.json`;
+			writeFileSync(join(root, localPath), intentBytes(taskId, {
+				risk: "routine",
+				scope_hint: ["src/app.ts"],
+			}));
+			const read = readTaskIntent(root, taskId);
+			expect(read.intent_ref.path).toBe(localPath);
+			const prep = preparePiCanary(root, { task_id: taskId, now: "2026-12-02T10:00:00.000Z" });
+			expect(prep.intent?.path).toBe(localPath);
+			const enrollmentRegistry = createEnrollmentAuthorityRegistry();
+			const binding = {
+				task_id: taskId,
+				intent_path: localPath,
+				intent_revision: 1,
+				intent_content_hash: read.content_hash,
+				preparation_digest: prep.digest,
+				actor_id: "user",
+				confirmation_ref: "pi-confirm-local",
+				nonce: "nonce-local-1",
+			};
+			enrollCanaryTask(root, {
+				task_id: taskId,
+				intent_path: localPath,
+				intent_revision: 1,
+				preparation_digest: prep.digest,
+				capability: enrollmentRegistry.issue(binding),
+				capability_binding: binding,
+				now: "2026-12-02T10:00:00.000Z",
+			}, enrollmentRegistry);
+
+			const mutReg = createMutationAuthorityRegistry();
+			const app = createCanaryApplication(mutReg);
+			const diff = `sha256:${"e".repeat(64)}`;
+			const exec = (op: Parameters<typeof app.execute>[0]["operation"], at: string) =>
+				app.execute({
+					root,
+					task_id: taskId,
+					operation: op,
+					prior_intent_token: readTaskIntent(root, taskId, readTaskRecordRaw(root, taskId).record?.intent_ref.path).token,
+					diffProvider: () => ({ diff_hash: diff, changed_paths: ["src/app.ts"] as const }),
+					now: at,
+				});
+			const frozen = exec({ op: "freeze_artifacts", actor_id: "executor-1" }, "2026-12-02T10:00:01.000Z");
+			expect(frozen.record.intent_ref.path).toBe(localPath);
+			const approval = {
+				id: "qa-local",
+				kind: "qa" as const,
+				authority_role: "qa" as const,
+				task_revision: 1,
+				intent_content_hash: read.content_hash,
+				diff_hash: diff,
+				actor_id: "qa-1",
+				summary: "passed",
+			};
+			const qaAt = "2026-12-02T10:00:02.000Z";
+			const cap = createMutationAuthorityCapabilityForTest(mutReg, {
+				authority_kind: "qa",
+				task_id: taskId,
+				action_digest: digestOfAction(capabilityActionFor({ op: "record_approval", task_id: taskId, at: qaAt, actor_id: "qa-1", approval })),
+				expected_record_hash: readTaskRecordRaw(root, taskId).revision,
+				intent_revision: 1,
+				intent_content_hash: read.content_hash,
+				diff_hash: diff,
+				actor_id: "qa-1",
+				confirmation_ref: "qa-local",
+				findings_digest: null,
+			});
+			exec({ op: "record_approval", approval, capability: cap, actor_id: "qa-1" }, qaAt);
+			const done = exec({ op: "complete", actor_id: "executor-1" }, "2026-12-02T10:00:03.000Z");
+			expect(done.record.lifecycle).toBe("done");
+			expect(readTaskTombstone(root, taskId)?.terminal_lifecycle).toBe("done");
+			const inspected = JSON.parse(runKernelCommand(["inspect", "--task", taskId, "--json"], root).stdout);
+			expect(inspected.audit).toMatchObject({ valid: true, source: "sqlite", task_id: taskId, lifecycle: "done" });
 		});
 	});
 });

@@ -50,6 +50,24 @@ Direct Path, unmanaged implementation, or automatic retry.
 An active claim resumes from its Kernel facts in its own worktree and is never
 enrolled again.
 
+For an inline `/drive "<goal>"` entry when `status` shows no active claim, no
+existing `docs/plans/<task-id>.intent.json` or
+`.imm/state/intents/<task-id>.intent.json` candidate matches, and the goal is
+clear and single-task: author a Spec-less local TaskIntent at
+`.imm/state/intents/<task-id>.intent.json` using
+`imm-kernel intent author --local --stdin --json` (no `docs/specs/`, no
+`docs/plans/`, and no Git tracking required; `acceptance[i].verification`
+accepts canonical `verification_descriptor/v2` JSON, `argv` arrays, or
+shell-metacharacter-free command strings). Validate it with
+`imm-kernel intent validate .imm/state/intents/<task-id>.intent.json --json`
+(`enrollment_ready: true` without Git tracking), then immediately call `enroll`
+with `task_id` (outer-ring `routine` enrolls without a secondary popup under the
+live `/drive` entry token; middle and inner rings keep their native gate).
+Ambiguous or multi-slice goals route to `draw-up`. Terminal settlement uses
+`audit_export` (`"local"` by default, storing terminal proof in
+`.imm/state/kernel.sqlite` with zero `.imm/audit/` working-tree files unless
+`audit_export: "git"` is set).
+
 `status` is a read, not a freeze. It stays readable while the scope holds
 unstaged or untracked paths and returns them as a `warnings` entry beside the
 projection.

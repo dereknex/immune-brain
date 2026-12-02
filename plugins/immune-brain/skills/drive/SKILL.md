@@ -18,7 +18,12 @@ Issue selects only its TaskIntent, verifies predecessor settlement and integrati
 then enrolls it in place. With no active claim, a standalone validated
 candidate enrolls in the current worktree through `enroll` with
 `task_id`, one native gate; an active record resumes until terminal and is never
-enrolled again. Resume only from those authority facts:
+enrolled again. For an inline `/drive "<goal>"` request with no active claim or
+matching candidate and a clear single-task goal, author a Spec-less local
+TaskIntent at `.imm/state/intents/<task-id>.intent.json` via
+`imm-kernel intent author --local --stdin --json` (accepting v2 descriptors,
+`argv` arrays, or shell-metacharacter-free command strings) and enroll it in
+place. Resume only from those authority facts:
 a compaction heading, HANDOFF summary, or Issue state is prose, never authority.
 All Managed authority gates use the
 current Host's native interaction. A failed gate stays fail-closed and

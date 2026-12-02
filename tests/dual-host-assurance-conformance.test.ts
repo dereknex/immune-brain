@@ -694,7 +694,7 @@ function projectVerificationFixture(taskId: string, mode: "pass" | "prepare-fail
 	writeFileSync(join(root, ".imm/config.json"), JSON.stringify({
 		contract: "immune_brain/project_config/v2",
 		agents: { reviewer: "pi" },
-		...(options.gitIntegration ? { git_integration: options.gitIntegration } : {}),
+		...(options.gitIntegration ? { git_integration: options.gitIntegration, audit_export: "git" } : {}),
 	}) + "\n");
 	mkdirSync(join(root, "docs/plans"), { recursive: true });
 	mkdirSync(join(root, "tools"), { recursive: true });

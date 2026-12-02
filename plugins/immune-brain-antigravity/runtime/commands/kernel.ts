@@ -3,6 +3,7 @@ import {
 	constants as fsConstants,
 	existsSync,
 	lstatSync,
+	mkdirSync,
 	openSync,
 	readFileSync,
 	writeFileSync,
@@ -24,7 +25,10 @@ import {
 } from "../kernel";
 import {
 	INTENT_MAX_BYTES,
+	LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX,
 	canonicalIntentHash,
+	isLocalIntentPath,
+	localIntentSidecarPath,
 	parseProjectTaskIntent,
 	parseTaskIntentV1,
 	readTaskIntent,
@@ -42,11 +46,12 @@ import { taskDeliveryIdentity } from "../workspace_scope";
 import type { TaskIntentV1, TaskRisk } from "../kernel/types";
 import {
 	canonicalDescriptorBytes,
+	expandVerificationShorthand,
 	parseVerificationDescriptor,
 } from "../verification_descriptor";
 import { inspectRoutingPolicy } from "../managed_task_routing_policy"
 import { projectLegacyAudit } from "../kernel/legacy_audit";
-import { inspectStorageLayout } from "../kernel/storage_paths";
+import { LOCAL_INTENTS_RELATIVE, inspectStorageLayout } from "../kernel/storage_paths";
 import { commitPendingMigrationDiff, migrateAndCommitLegacyLayout } from "../kernel/storage_layout_migration";
 import { readBackendClaim } from "../kernel/backend_claim";
 import { inspectEnrollmentGitBase, type EnrollmentGitBase } from "../assurance/enrollment_git_base";
@@ -54,7 +59,7 @@ import { probeKernelStore } from "../kernel";
 import { scopeEstimateFailure } from "../kernel/intent_readiness";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
-import { resolveConfig } from "../config/layered_config";
+import { readAuditExportMode, resolveConfig } from "../config/layered_config";
 import { canonicalActorId, LITERAL_USER_ACTOR_ID } from "../kernel/actor_identity";
 import { enrollTask } from "../kernel/enrollment";
 import { createEnrollmentAuthorityRegistry } from "../kernel/enrollment_authority";
@@ -62,7 +67,7 @@ import { preparePiCanary } from "../kernel/pi_canary_prepare";
 import { createMutationAuthorityRegistry, digestOfAction, type CapabilityBindingV2 } from "../kernel/authority_port";
 import { capabilityActionFor, createCanaryApplication } from "../kernel/canary_application";
 import { projectAssurance } from "../kernel/assurance_projection";
-import { currentRunId, localRunId, readAuditTaskPair, recoverKernelStoreFollowUps } from "../kernel/storage";
+import { currentRunId, localRunId, readAuditTaskPair, readSettledRunEvidence, recoverKernelStoreFollowUps } from "../kernel/storage";
 import { auditEvidencePaths, auditRunDirPath, auditRunRecordPath } from "../kernel/storage_paths";
 import { stagePlanningArtifactTransition } from "../assurance/verdict_authority";
 
@@ -369,7 +374,9 @@ const RUN_ID_PATTERN = /^run-[A-Za-z0-9-]+$/;
  * Settled audit verification for `inspect --task <id> [--run <run-id>]`.
  * The run is the explicit `--run`, else the local terminal run when the store
  * already exists (never created here), else the single run directory the audit
- * tree holds. `readAuditTaskPair` validates the pair's identity and hashes.
+ * tree holds. `readAuditTaskPair` validates `.imm/audit/` pairs first; when
+ * absent (`audit_export: "local"` default), read-only SQLite fallback answers
+ * through `readSettledRunEvidence`.
  */
 function runInspectAudit(
 	root: string,
@@ -396,11 +403,43 @@ function runInspectAudit(
 	} catch (error) {
 		return failure("task_audit_invalid", error instanceof Error ? error.message : String(error));
 	}
-	if (!pair) return failure("task_audit_missing", `no settled audit evidence for task ${taskId}`);
-	const recordPath = runId !== null ? auditRunRecordPath(taskId, runId) : auditEvidencePaths(root, taskId).record;
-	const auditDir = dirname(recordPath);
-	const dirName = auditDir.slice(auditDir.lastIndexOf("/") + 1);
-	const record = pair.record as { lifecycle?: string; phase?: string; intent_ref?: { content_hash?: string }; confirmation_source?: string };
+	if (pair) {
+		const recordPath = runId !== null ? auditRunRecordPath(taskId, runId) : auditEvidencePaths(root, taskId).record;
+		const auditDir = dirname(recordPath);
+		const dirName = auditDir.slice(auditDir.lastIndexOf("/") + 1);
+		const record = pair.record as { lifecycle?: string; phase?: string; intent_ref?: { content_hash?: string }; confirmation_source?: string };
+		return {
+			result: jsonResult({
+				contract: "assurance_kernel/inspect/v1",
+				layout: base.layout,
+				kernel: base.kernel,
+				assurance: null,
+				risk: base.risk,
+				unobservable: UNOBSERVABLE,
+				audit: {
+					valid: true,
+					source: "git",
+					task_id: taskId,
+					run_id: runId ?? (RUN_ID_PATTERN.test(dirName) ? dirName : null),
+					lifecycle: record.lifecycle ?? record.phase ?? null,
+					audit_dir: auditDir,
+					intent_content_hash: record.intent_ref?.content_hash ?? null,
+					final_record_hash: pair.proof.final_record_hash,
+					confirmation_source: record.confirmation_source ?? null,
+				},
+			}),
+			journal: journalFor("inspect", null, "ok", "command_ok", taskId, null),
+		};
+	}
+
+	let settled: ReturnType<typeof readSettledRunEvidence>;
+	try {
+		settled = readSettledRunEvidence(root, taskId, explicitRunId ?? undefined);
+	} catch (error) {
+		return failure("task_audit_invalid", error instanceof Error ? error.message : String(error));
+	}
+	if (!settled) return failure("task_audit_missing", `no settled audit evidence for task ${taskId}`);
+	const record = settled.record as { intent_ref?: { content_hash?: string }; confirmation_source?: string };
 	return {
 		result: jsonResult({
 			contract: "assurance_kernel/inspect/v1",
@@ -411,12 +450,13 @@ function runInspectAudit(
 			unobservable: UNOBSERVABLE,
 			audit: {
 				valid: true,
+				source: "sqlite",
 				task_id: taskId,
-				run_id: runId ?? (RUN_ID_PATTERN.test(dirName) ? dirName : null),
-				lifecycle: record.lifecycle ?? record.phase ?? null,
-				audit_dir: auditDir,
+				run_id: settled.run_id,
+				lifecycle: settled.lifecycle,
+				audit_dir: null,
 				intent_content_hash: record.intent_ref?.content_hash ?? null,
-				final_record_hash: pair.proof.final_record_hash,
+				final_record_hash: settled.proof.final_record_hash,
 				confirmation_source: record.confirmation_source ?? null,
 			},
 		}),
@@ -467,19 +507,23 @@ function intentActiveOwner(root: string): { kernel: boolean; v3: boolean } {
 }
 
 /**
- * Canonical `imm-kernel intent author <path> --stdin --json`.
+ * Canonical `imm-kernel intent author [<path>] [--local] --stdin --json`.
  * Host-neutral TaskIntent draft creation: strict parsing, verification
- * descriptor canonicalization, and exclusive no-overwrite creation of exactly
- * one untracked draft. Never stages Git, enrolls, writes workflow state or
- * journal, creates parents, or overwrites.
+ * descriptor/shorthand canonicalization, and exclusive no-overwrite creation of
+ * one draft (under `docs/plans/` or, with `--local`, untracked under
+ * `.imm/state/intents/`). Never stages Git, enrolls, writes workflow state or
+ * journal, or overwrites.
  */
 function runIntentAuthor(args: string[], root: string): KernelExecution {
+	const local = args.includes("--local");
 	const nonFlags = args.filter((arg) => !arg.startsWith("-"));
-	if (nonFlags.length !== 1)
+	if (local ? nonFlags.length > 1 : nonFlags.length !== 1)
 		return {
 			result: errorResult(
 				"invalid_command",
-				"imm-kernel intent author requires exactly one destination path",
+				local
+					? "imm-kernel intent author --local accepts at most one destination path"
+					: "imm-kernel intent author requires exactly one destination path",
 				2,
 			),
 			journal: journalFor(
@@ -488,7 +532,7 @@ function runIntentAuthor(args: string[], root: string): KernelExecution {
 				"rejected",
 				"invalid_command",
 				null,
-				"Run imm-kernel intent author <path> --stdin --json.",
+				"Run imm-kernel intent author [<path>] [--local] --stdin --json.",
 			),
 		};
 	if (!args.includes("--stdin"))
@@ -504,11 +548,11 @@ function runIntentAuthor(args: string[], root: string): KernelExecution {
 				"rejected",
 				"invalid_command",
 				null,
-				"Run imm-kernel intent author <path> --stdin --json.",
+				"Run imm-kernel intent author [<path>] [--local] --stdin --json.",
 			),
 		};
 	const unsupported = args.filter(
-		(arg) => arg.startsWith("-") && !["--stdin", "--json"].includes(arg),
+		(arg) => arg.startsWith("-") && !["--stdin", "--json", "--local"].includes(arg),
 	);
 	if (unsupported.length > 0)
 		return {
@@ -519,11 +563,12 @@ function runIntentAuthor(args: string[], root: string): KernelExecution {
 				"rejected",
 				"invalid_command",
 				null,
-				"Run imm-kernel intent author <path> --stdin --json.",
+				"Run imm-kernel intent author [<path>] [--local] --stdin --json.",
 			),
 		};
 	const pathArg = nonFlags[0];
-	// Routing policy must resolve to the active kernel_task_intent route.
+	// Routing policy must resolve to the active kernel_task_intent route (or be
+	// absent for `--local` single-task authoring; invalid policies always block).
 	const policy = inspectRoutingPolicy(root);
 	if (policy.policy_status === "invalid") {
 		return {
@@ -542,7 +587,9 @@ function runIntentAuthor(args: string[], root: string): KernelExecution {
 			),
 		};
 	}
-	if (policy.policy_status !== "active" || policy.route !== "kernel_task_intent") {
+	const policyActive = policy.policy_status === "active" && policy.route === "kernel_task_intent";
+	const localWithoutPolicy = local && policy.policy_status === "legacy_v3" && policy.ownership === "absent";
+	if (!policyActive && !localWithoutPolicy) {
 		return {
 			result: errorResult(
 				"intent_authoring_not_routed",
@@ -707,9 +754,64 @@ function runIntentAuthor(args: string[], root: string): KernelExecution {
 			),
 		};
 	}
+	// Expand verification shorthands (argv array or metacharacter-free command
+	// string) into canonical verification_descriptor/v2 JSON before strict parse.
+	let normalizedCandidate: unknown = parsed;
+	if (
+		parsed !== null &&
+		typeof parsed === "object" &&
+		!Array.isArray(parsed) &&
+		Array.isArray((parsed as Record<string, unknown>).acceptance)
+	) {
+		const record = parsed as Record<string, unknown>;
+		const expandedAcceptance: unknown[] = [];
+		for (const item of record.acceptance as unknown[]) {
+			if (item !== null && typeof item === "object" && !Array.isArray(item) && Object.hasOwn(item, "verification")) {
+				const itemObj = item as Record<string, unknown>;
+				try {
+					const canonical = canonicalDescriptorBytes(expandVerificationShorthand(itemObj.verification));
+					expandedAcceptance.push({ ...itemObj, verification: canonical });
+				} catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
+					if (message.includes("verification_shorthand_unsafe")) {
+						return {
+							result: errorResult("verification_shorthand_unsafe", message, 1),
+							journal: journalFor(
+								"intent",
+								null,
+								"rejected",
+								"intent_invalid",
+								null,
+								"Use an argv array, a metacharacter-free command string, or a canonical verification_descriptor/v2 JSON object.",
+							),
+						};
+					}
+					return {
+						result: errorResult(
+							"intent_invalid",
+							`candidate acceptance verification failed strict verification_descriptor/v2 parsing: ${message}`,
+							1,
+						),
+						journal: journalFor(
+							"intent",
+							null,
+							"rejected",
+							"intent_invalid",
+							null,
+							"Fix the reported verification_descriptor/v2 violations and retry.",
+						),
+					};
+				}
+			} else {
+				expandedAcceptance.push(item);
+			}
+		}
+		normalizedCandidate = { ...record, acceptance: expandedAcceptance };
+	}
+
 	let intent: ReturnType<typeof parseTaskIntentV1>;
 	try {
-		intent = parseProjectTaskIntent(root, parsed);
+		intent = parseProjectTaskIntent(root, normalizedCandidate);
 	} catch (error) {
 		return {
 			result: errorResult(
@@ -736,10 +838,11 @@ function runIntentAuthor(args: string[], root: string): KernelExecution {
 		journal: journalFor("intent", null, "rejected", "intent_invalid", null, scopeFailure),
 	};
 
-	// Task/path identity: destination must be docs/plans/<task-id>.intent.json.
+	// Task/path identity: destination must be docs/plans/<task-id>.intent.json
+	// or, with `--local`, .imm/state/intents/<task-id>.intent.json.
 	let sidecarPath: string;
 	try {
-		sidecarPath = intentSidecarPath(intent.task_id);
+		sidecarPath = local ? localIntentSidecarPath(intent.task_id) : intentSidecarPath(intent.task_id);
 	} catch (error) {
 		return {
 			result: errorResult(
@@ -757,22 +860,39 @@ function runIntentAuthor(args: string[], root: string): KernelExecution {
 			),
 		};
 	}
-	if (pathArg !== sidecarPath && resolve(root, pathArg) !== resolve(root, sidecarPath)) {
-		return {
-			result: errorResult(
-				"task_path_mismatch",
-				`destination must be ${sidecarPath} for task ${intent.task_id}`,
-				1,
-			),
-			journal: journalFor(
-				"intent",
-				null,
-				"rejected",
-				"task_path_mismatch",
-				null,
-				"Author the intent to its canonical sidecar path.",
-			),
-		};
+	const canonicalRoot = resolve(root);
+	if (pathArg !== undefined) {
+		const targetArg = resolve(canonicalRoot, pathArg);
+		if (!targetArg.startsWith(canonicalRoot + "/")) {
+			return {
+				result: errorResult("destination_invalid", "destination escapes the project root", 1),
+				journal: journalFor(
+					"intent",
+					null,
+					"rejected",
+					"destination_invalid",
+					null,
+					"The intent destination must stay inside the project.",
+				),
+			};
+		}
+		if (pathArg !== sidecarPath && targetArg !== resolve(canonicalRoot, sidecarPath)) {
+			return {
+				result: errorResult(
+					"task_path_mismatch",
+					`destination must be ${sidecarPath} for task ${intent.task_id}`,
+					1,
+				),
+				journal: journalFor(
+					"intent",
+					null,
+					"rejected",
+					"task_path_mismatch",
+					null,
+					"Author the intent to its canonical sidecar path.",
+				),
+			};
+		}
 	}
 
 	// Canonicalize every acceptance verification string through the shared parser.
@@ -821,8 +941,8 @@ function runIntentAuthor(args: string[], root: string): KernelExecution {
 	const contentHash = canonicalIntentHash(canonicalIntent);
 
 	// Exclusive no-overwrite creation of exactly one regular file.
-	const destination = resolve(root, sidecarPath);
-	if (!destination.startsWith(resolve(root) + "/"))
+	const destination = resolve(canonicalRoot, sidecarPath);
+	if (!destination.startsWith(canonicalRoot + "/"))
 		return {
 			result: errorResult("destination_invalid", "destination escapes the project root", 1),
 			journal: journalFor(
@@ -834,37 +954,74 @@ function runIntentAuthor(args: string[], root: string): KernelExecution {
 				"The intent destination must stay inside the project.",
 			),
 		};
-	const parent = resolve(root, INTENT_SIDECAR_PREFIX);
-	try {
-		const parentStat = lstatSync(parent);
-		if (!parentStat.isDirectory())
+	if (local) {
+		for (const relDir of [".imm", ".imm/state", LOCAL_INTENTS_RELATIVE]) {
+			const dirPath = resolve(canonicalRoot, relDir);
+			try {
+				const stat = lstatSync(dirPath);
+				if (stat.isSymbolicLink() || !stat.isDirectory()) {
+					return {
+						result: errorResult("destination_parent_invalid", `${relDir} is not a directory`, 1),
+						journal: journalFor(
+							"intent",
+							null,
+							"rejected",
+							"destination_parent_invalid",
+							null,
+							`The ${relDir} directory must not be a symlink or non-directory.`,
+						),
+					};
+				}
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+					return {
+						result: errorResult("destination_parent_invalid", `${relDir} is unreadable`, 1),
+						journal: journalFor(
+							"intent",
+							null,
+							"rejected",
+							"destination_parent_invalid",
+							null,
+							`The ${relDir} directory must be readable.`,
+						),
+					};
+				}
+			}
+		}
+		mkdirSync(resolve(canonicalRoot, LOCAL_INTENTS_RELATIVE), { recursive: true });
+	} else {
+		const parent = resolve(canonicalRoot, INTENT_SIDECAR_PREFIX);
+		try {
+			const parentStat = lstatSync(parent);
+			if (!parentStat.isDirectory())
+				return {
+					result: errorResult("destination_parent_invalid", "docs/plans is not a directory", 1),
+					journal: journalFor(
+						"intent",
+						null,
+						"rejected",
+						"destination_parent_invalid",
+						null,
+						"The docs/plans directory must exist.",
+					),
+				};
+		} catch {
 			return {
-				result: errorResult("destination_parent_invalid", "docs/plans is not a directory", 1),
+				result: errorResult(
+					"destination_parent_missing",
+					"docs/plans does not exist; parent creation is never implicit",
+					1,
+				),
 				journal: journalFor(
 					"intent",
 					null,
 					"rejected",
-					"destination_parent_invalid",
+					"destination_parent_missing",
 					null,
-					"The docs/plans directory must exist.",
+					"Create docs/plans explicitly before authoring.",
 				),
 			};
-	} catch {
-		return {
-			result: errorResult(
-				"destination_parent_missing",
-				"docs/plans does not exist; parent creation is never implicit",
-				1,
-			),
-			journal: journalFor(
-				"intent",
-				null,
-				"rejected",
-				"destination_parent_missing",
-				null,
-				"Create docs/plans explicitly before authoring.",
-			),
-		};
+		}
 	}
 	let fd: number;
 	try {
@@ -915,6 +1072,16 @@ function runIntentAuthor(args: string[], root: string): KernelExecution {
 	}
 	closeSync(fd);
 
+	let localEnrollmentReady = false;
+	if (local) {
+		try {
+			inspectEnrollmentGitBase(canonicalRoot);
+			localEnrollmentReady = true;
+		} catch {
+			localEnrollmentReady = false;
+		}
+	}
+
 	return {
 		result: jsonResult(
 			{
@@ -924,7 +1091,8 @@ function runIntentAuthor(args: string[], root: string): KernelExecution {
 				content_hash: contentHash,
 				revision: intent.revision,
 				git_tracked: false,
-				enrollment_ready: false,
+				...(local ? { local: true } : {}),
+				enrollment_ready: local ? localEnrollmentReady : false,
 			},
 			0,
 		),
@@ -1073,11 +1241,18 @@ function runIntentValidate(args: string[], root: string): KernelExecution {
 	const relative = target.startsWith(canonicalRoot + "/")
 		? target.slice(canonicalRoot.length + 1)
 		: null;
-	if (!relative || !relative.startsWith(INTENT_SIDECAR_PREFIX) || !relative.endsWith(".intent.json")) {
+	const prefix = relative?.startsWith(LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX)
+		? LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX
+		: relative?.startsWith(INTENT_SIDECAR_PREFIX)
+			? INTENT_SIDECAR_PREFIX
+			: null;
+	const suffix = prefix && relative ? relative.slice(prefix.length) : "";
+	const taskId = suffix.endsWith(".intent.json") ? suffix.slice(0, -".intent.json".length) : "";
+	if (!relative || !prefix || !suffix.endsWith(".intent.json") || taskId.includes("/") || !TASK_ID_PATTERN.test(taskId)) {
 		return {
 			result: errorResult(
 				"path_invalid",
-				"intent path must be docs/plans/<task-id>.intent.json inside the project",
+				"intent path must be docs/plans/<task-id>.intent.json or .imm/state/intents/<task-id>.intent.json inside the project",
 				1,
 			),
 			journal: journalFor(
@@ -1090,9 +1265,7 @@ function runIntentValidate(args: string[], root: string): KernelExecution {
 			),
 		};
 	}
-	const taskId = relative
-		.slice(INTENT_SIDECAR_PREFIX.length)
-		.replace(/\.intent\.json$/, "");
+	const isLocal = prefix === LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX;
 
 	let raw: string;
 	try {
@@ -1277,7 +1450,7 @@ function runIntentValidate(args: string[], root: string): KernelExecution {
 	let scopeFailure: string | null;
 	try { scopeFailure = scopeEstimateFailure(root, intent); }
 	catch (error) { return sourceFailure("intent", error); }
-	const enrollmentReady = gitTracked && allEligible && gitBase.state !== "invalid" && !scopeFailure;
+	const enrollmentReady = (isLocal || gitTracked) && allEligible && gitBase.state !== "invalid" && !scopeFailure;
 	return {
 		result: jsonResult(
 			{
@@ -1705,7 +1878,10 @@ async function approveEnroll(root: string, input: ApproveArgs, actorId: string, 
 		return errorResult("enrollment_rejected", errorMessage(error), 1);
 	}
 	const spec = inspectSpecBinding(read.intent);
-	const required = [read.intent_ref.path, ...(spec.ok && spec.binding ? [spec.binding.active] : [])];
+	const required = [
+		...(isLocalIntentPath(read.intent_ref.path) ? [] : [read.intent_ref.path]),
+		...(spec.ok && spec.binding ? [spec.binding.active] : []),
+	];
 	const untracked = required.filter((path) => !gitTracked(root, path));
 	if (untracked.length > 0)
 		return errorResult("intent_untracked", `planning inputs must be Git-tracked before approval: ${untracked.join(", ")}`, 1);
@@ -1794,7 +1970,10 @@ async function approveRunOperation(root: string, input: ApproveArgs, actorId: st
 				task_id: taskId,
 				run_id: projection.run_id,
 				lifecycle: result.record.lifecycle,
-				audit_dir: projection.run_id ? auditRunDirPath(taskId, projection.run_id) : null,
+				audit_dir:
+					projection.run_id && readAuditExportMode(root) === "git"
+						? auditRunDirPath(taskId, projection.run_id)
+						: null,
 			});
 		return jsonResult({
 			contract: APPROVAL_RESULT_CONTRACT,

@@ -37,6 +37,7 @@ import {
 	KernelStoreConflictError,
 	readTaskRecordRaw,
 	readAuditTaskPair,
+	readSettledRunEvidence,
 	reconcileKernelAuthority,
 	repairKernelAuthority,
 	readWorkspaceStateRaw,
@@ -49,7 +50,10 @@ import {
 	readRunRowByTask,
 	readWorkspaceRow,
 	withKernelRead,
+	withKernelTransaction,
 } from "../plugins/immune-brain/runtime/kernel/sqlite_store";
+import { runKernelCommand } from "../plugins/immune-brain/runtime/commands/kernel";
+import { readCommittedAudit } from "../plugins/immune-brain/skills/revisit/scripts/audit_reader";
 
 const TASK = "canary-terminal-task";
 const INTENT = {
@@ -260,7 +264,8 @@ describe("terminal ownership transfer", () => {
 		expect(projection.diagnostic).toBeNull();
 		// The committed owner facts are untouched and the file is not rewritten.
 		expect(readTaskRecordRaw(root, TASK).record).toBeNull();
-		expect(readAuditTaskPair(root, TASK)?.proof.terminal_lifecycle).toBe("done");
+		expect(readSettledRunEvidence(root, TASK)?.proof.terminal_lifecycle).toBe("done");
+		expect(readTaskTombstone(root, TASK)?.terminal_lifecycle).toBe("done");
 		expect(before.owner_task_id).toBe(TASK);
 		expect(existsSync(join(root, ".imm/state/active-claim.json"))).toBe(true);
 		// A mutation retires the inert file and never resurrects its task.
@@ -304,23 +309,58 @@ describe("terminal ownership transfer", () => {
 		});
 	});
 
-	test("complete settles record, owner, claim and audit evidence in one transaction", () => {
+	test("complete settles record, owner, claim and SQLite proof without .imm/audit/ files by default", () => {
 		const done = completeTask();
 		expect(done.record.lifecycle).toBe("done");
 		expect(done.workspace.state.current_working).toBeNull();
 		expect(readBackendClaim(root)).toBeNull();
 		expect(existsSync(join(root, ".imm/state/transactions/terminal-transaction.json"))).toBe(false);
+		expect(existsSync(join(root, ".imm/audit"))).toBe(false);
 		const run = withKernelRead(root, (db) => readRunRowByTask(db, TASK))!;
 		expect(run.state).toBe("done");
 		expect(run.claim_status).toBeNull();
 		expect(run.terminal_proof_json).not.toBeNull();
-		expect(run.audit_exported_at).not.toBeNull();
+		expect(run.audit_exported_at).toBeNull();
+		expect(readAuditTaskPair(root, TASK)).toBeNull();
 		expect(withKernelRead(root, (db) => readWorkspaceRow(db).current_run_id)).toBeNull();
 		const tombstone = readTaskTombstone(root, TASK);
 		expect(tombstone?.terminal_lifecycle).toBe("done");
 		expect(tombstone?.terminal_event_id).toBe(`complete:${TASK}:2026-08-12T10:00:04.000Z`);
 		expect(tombstone?.final_record_hash).toBe(done.revision);
 		expect(revisionForContent(`${JSON.stringify(done.record, null, 2)}\n`)).toBe(done.revision);
+
+		// inspect --task and revisit audit_reader fall back read-only to SQLite.
+		const inspectRes = runKernelCommand(["inspect", "--task", TASK, "--json"], root);
+		expect(inspectRes.returncode).toBe(0);
+		expect(JSON.parse(inspectRes.stdout).audit).toMatchObject({
+			valid: true,
+			source: "sqlite",
+			task_id: TASK,
+			run_id: run.run_id,
+			lifecycle: "done",
+			audit_dir: null,
+			final_record_hash: done.revision,
+		});
+		const stats = readCommittedAudit(root);
+		expect(stats.runs).toHaveLength(1);
+		expect(stats.runs[0]).toMatchObject({ taskId: TASK, lifecycle: "done", qaPass: 1 });
+	});
+
+	test("inspect --task fails closed on missing or tampered SQLite proof", () => {
+		const missing = runKernelCommand(["inspect", "--task", "absent-task", "--json"], root);
+		expect(missing.returncode).toBe(1);
+		expect(JSON.parse(missing.stdout).error.code).toBe("task_audit_missing");
+
+		completeTask();
+		withKernelTransaction(root, (db) => {
+			const row = readRunRowByTask(db, TASK)!;
+			const proof = JSON.parse(row.terminal_proof_json!);
+			proof.final_record_hash = `sha256:${"0".repeat(64)}`;
+			db.prepare("UPDATE runs SET terminal_proof_json = ? WHERE run_id = ?").run(JSON.stringify(proof), row.run_id);
+		});
+		const tampered = runKernelCommand(["inspect", "--task", TASK, "--json"], root);
+		expect(tampered.returncode).toBe(1);
+		expect(JSON.parse(tampered.stdout).error.code).toBe("task_audit_invalid");
 	});
 
 	test("readTaskTombstone binds the local run when another run directory is present", () => {
@@ -459,7 +499,9 @@ describe("terminal ownership transfer", () => {
 		expect(run.state).toBe("done");
 	});
 
-	test("an interrupted audit export never reactivates the settled run", () => {
+	test("an interrupted audit export never reactivates the settled run under audit_export: git", () => {
+		mkdirSync(join(root, ".imm"), { recursive: true });
+		writeFileSync(join(root, ".imm/config.json"), JSON.stringify({ contract: "immune_brain/project_config/v2", audit_export: "git" }));
 		setAuditExportFaultForTest(() => {
 			throw new Error("simulated export interruption");
 		});
@@ -523,12 +565,12 @@ describe("terminal ownership transfer", () => {
 		completeTask();
 		const run = withKernelRead(root, (db) => readRunRowByTask(db, TASK))!;
 		const workspace = withKernelRead(root, (db) => readWorkspaceRow(db));
-		const auditPair = readAuditTaskPair(root, TASK)!;
+		const settled = readSettledRunEvidence(root, TASK)!;
 		const { commitTerminalLocked } = await import(
 			"../plugins/immune-brain/runtime/kernel/storage"
 		);
 		const conflicting = {
-			...auditPair.proof,
+			...settled.proof,
 			terminal_lifecycle: "stopped" as const,
 			terminal_event_id: "stop:contradiction",
 		};
@@ -540,7 +582,7 @@ describe("terminal ownership transfer", () => {
 					contract: "assurance_kernel/workspace_transaction/v2",
 					task_id: TASK,
 					expected_record_hash: run.revisionLabel,
-					next_record_content: `${JSON.stringify(auditPair.record, null, 2)}\n`,
+					next_record_content: settled.record_json,
 					expected_workspace_hash: "rev:0",
 					next_workspace_content: `${JSON.stringify(
 						{ contract: "assurance_kernel/workspace/v1", current_working: null },
@@ -561,7 +603,7 @@ describe("terminal ownership transfer", () => {
 		const { commitTerminalLocked } = await import(
 			"../plugins/immune-brain/runtime/kernel/storage"
 		);
-		const auditPair = readAuditTaskPair(root, TASK)!;
+		const settled = readSettledRunEvidence(root, TASK)!;
 		expect(() =>
 			commitTerminalLocked(
 				root,
@@ -570,7 +612,7 @@ describe("terminal ownership transfer", () => {
 					contract: "assurance_kernel/workspace_transaction/v2",
 					task_id: TASK,
 					expected_record_hash: "rev:0",
-					next_record_content: `${JSON.stringify(auditPair.record, null, 2)}\n`,
+					next_record_content: settled.record_json,
 					expected_workspace_hash: "rev:0",
 					next_workspace_content: `${JSON.stringify(
 						{ contract: "assurance_kernel/workspace/v1", current_working: null },
@@ -578,7 +620,7 @@ describe("terminal ownership transfer", () => {
 						2,
 					)}\n`,
 				},
-				{ ...auditPair.proof, terminal_event_id: "complete:second-event" },
+				{ ...settled.proof, terminal_event_id: "complete:second-event" },
 			),
 		).toThrow();
 	});

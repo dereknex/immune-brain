@@ -14,6 +14,7 @@ type ResolvedLeaf = { value: unknown; source: string };
  * Where a reserved Review or Verification round runs: one explicit supervised
  * session the Parent launches inside Herdr (Spec retire-process-review-transport D1, D2).
  */
+export type AuditExportMode = "local" | "git";
 export type ReviewTransport = "herdr";
 export type ReviewProfile = {
 	host: "pi" | "claude-code" | "antigravity";
@@ -34,7 +35,7 @@ export const RETIRED_TOP_LEVEL_KEYS = ["herdr", "loop", "decision_models", "batc
  * `RETIRED_TOP_LEVEL_KEYS` are accepted at file-key validation and emit non-blocking `retired_key`
  * warnings without being resolved into `EffectiveConfig` or echoed (ADR 0044), until
  * `imm-kernel config migrate --write` removes them. */
-const FILE_KEYS: readonly string[] = ["contract", "agents", ...RETIRED_TOP_LEVEL_KEYS, "git_integration", "external_approval", "initiative_carrier", "review_verifier"];
+const FILE_KEYS: readonly string[] = ["contract", "agents", ...RETIRED_TOP_LEVEL_KEYS, "git_integration", "external_approval", "initiative_carrier", "review_verifier", "audit_export"];
 
 export function defaultUserConfigPath(): string {
 	return join(process.env.XDG_CONFIG_HOME && isAbsolute(process.env.XDG_CONFIG_HOME) ? process.env.XDG_CONFIG_HOME : join(homedir(), ".config"), "immune-brain/config.json");
@@ -117,6 +118,7 @@ export function resolveConfig(root: string, options: { userConfigPath?: string; 
 	}
 	// plain keys
 	const reviewVerifier = pick((o) => o.review_verifier, "review_verifier", oneOf(["off", "on"]), "expected off or on", "off");
+	const auditExport = pick((o) => o.audit_export, "audit_export", oneOf(["local", "git"]), "expected local or git", "local");
 	const carrier = pick((o) => o.initiative_carrier, "initiative_carrier", oneOf(["github", "local"]), "expected github or local");
 	// Permission key: `manual` wins wherever it is set, and an invalid value or a void file behaves as `manual`.
 	const git = valid((o) => o.git_integration, "git_integration", oneOf(["manual", "auto"]), "expected manual or auto");
@@ -138,8 +140,17 @@ export function resolveConfig(root: string, options: { userConfigPath?: string; 
 		external_approval: { value: externalApproval.value === true, source: externalApproval.source },
 		initiative_carrier: carrier,
 		review_verifier: reviewVerifier,
+		audit_export: auditExport,
 		diagnostics,
 	};
+}
+
+export function readAuditExportMode(root: string): AuditExportMode {
+	try {
+		return resolveConfig(root).audit_export.value === "git" ? "git" : "local";
+	} catch {
+		return "local";
+	}
 }
 
 export type EffectiveConfig = ReturnType<typeof resolveConfig>;

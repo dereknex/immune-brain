@@ -1,0 +1,180 @@
+{
+  "contract": "assurance_kernel/task_record/v4",
+  "task_id": "v12-foreground-simplification-s2",
+  "intent_snapshot": {
+    "contract": "assurance_kernel/task_intent/v1",
+    "task_id": "v12-foreground-simplification-s2",
+    "goal": "Meet S2 of docs/specs/v12-foreground-simplification.spec.md: support untracked local TaskIntents under .imm/state/intents/<task-id>.intent.json, add audit_export local/git config defaulting to local SQLite-only settlement with read-only SQLite fallback in inspect --task and audit stats, add shell-metacharacter-free verification shorthand expansion in imm-kernel intent author, and support Spec-less inline /drive \"<goal>\" authoring.",
+    "acceptance": [
+      {
+        "id": "V12-S2-A1",
+        "assertion": "imm-kernel intent author --local creates untracked .imm/state/intents/<task-id>.intent.json, intent validate reports enrollment_ready: true without Git tracking, and path traversal or untracked docs/plans/ intents still fail closed (tests/kernel-intent-authoring.test.ts, tests/kernel-intent-validation.test.ts).",
+        "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/kernel-intent-authoring.test.ts\",\n      \"tests/kernel-intent-validation.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+      },
+      {
+        "id": "V12-S2-A2",
+        "assertion": "audit_export defaults to local (settlement stores terminal proof in .imm/state/kernel.sqlite without creating .imm/audit/ files) while inspect --task and audit stats support SQLite read-only fallback and preserve opt-in git export plus legacy .imm/audit/ reads (tests/kernel-canary-terminal-transaction.test.ts).",
+        "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/kernel-canary-terminal-transaction.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+      },
+      {
+        "id": "V12-S2-A3",
+        "assertion": "imm-kernel intent author expands argv arrays and shell-metacharacter-free command strings into canonical verification_descriptor/v2 JSON while rejecting shell metacharacters with verification_shorthand_unsafe (tests/pi-canary-verification-descriptor.test.ts).",
+        "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/pi-canary-verification-descriptor.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+      },
+      {
+        "id": "V12-S2-A4",
+        "assertion": "Inline /drive \"<goal>\" contract in skills/drive/SKILL.md and dist/drive.md specifies Spec-less .imm/state/intents/ authoring and sync-dist-docs, build-claude-plugin, and build-antigravity-plugin --check scripts exit 0.",
+        "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun scripts/sync-dist-docs.ts --check && bun scripts/build-claude-plugin.ts --check && bun scripts/build-antigravity-plugin.ts --check\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+      }
+    ],
+    "scope_hint": [
+      "docs/plans/v12-foreground-simplification-s2.intent.json",
+      "docs/specs/v12-foreground-simplification.spec.md",
+      "plugins/immune-brain-antigravity",
+      "plugins/immune-brain/dist",
+      "plugins/immune-brain/runtime/assurance/workflow_autocommit.ts",
+      "plugins/immune-brain/runtime/commands/kernel.ts",
+      "plugins/immune-brain/runtime/config/layered_config.ts",
+      "plugins/immune-brain/runtime/kernel/intent.ts",
+      "plugins/immune-brain/runtime/kernel/storage.ts",
+      "plugins/immune-brain/runtime/kernel/storage_paths.ts",
+      "plugins/immune-brain/runtime/verification_descriptor.ts",
+      "plugins/immune-brain/skills/drive",
+      "plugins/immune-brain/skills/revisit/scripts/audit_reader.ts",
+      "tests"
+    ],
+    "risk": "critical",
+    "revision": 1,
+    "owner": "user"
+  },
+  "intent_ref": {
+    "path": "docs/plans/v12-foreground-simplification-s2.intent.json",
+    "content_hash": "sha256:168178dc437c1532bedfaa6e05238713d106ef8fa6e1697fe7ff4e1a59512e00"
+  },
+  "lifecycle": "done",
+  "artifact_state": "frozen",
+  "baseline": "sha256:168178dc437c1532bedfaa6e05238713d106ef8fa6e1697fe7ff4e1a59512e00",
+  "git_base_head": "d52039807524dac5ca2b4bc6943c0daca64cff81",
+  "attestations": [
+    {
+      "id": "approval-qa-faae138f",
+      "kind": "qa",
+      "authority_role": "qa",
+      "task_revision": 1,
+      "intent_content_hash": "sha256:168178dc437c1532bedfaa6e05238713d106ef8fa6e1697fe7ff4e1a59512e00",
+      "diff_hash": "sha256:406ecde44bee9edeb09e5a3450c292b6981006bdcbd6fd5367fbbb179a56a2cd",
+      "actor_id": "deterministic-qa",
+      "summary": "all 5 project verification check(s) passed; execution=sha256:17e29fcaa3669bc525305495019a0df35c7336a4c232635ce527f1fd42cfbf6c",
+      "acceptance_results": [
+        {
+          "acceptance_id": "V12-S2-A1",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:17e29fcaa3669bc525305495019a0df35c7336a4c232635ce527f1fd42cfbf6c"
+        },
+        {
+          "acceptance_id": "V12-S2-A2",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:17e29fcaa3669bc525305495019a0df35c7336a4c232635ce527f1fd42cfbf6c"
+        },
+        {
+          "acceptance_id": "V12-S2-A3",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:17e29fcaa3669bc525305495019a0df35c7336a4c232635ce527f1fd42cfbf6c"
+        },
+        {
+          "acceptance_id": "V12-S2-A4",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:17e29fcaa3669bc525305495019a0df35c7336a4c232635ce527f1fd42cfbf6c"
+        }
+      ]
+    },
+    {
+      "id": "approval-review-2dcd2904",
+      "kind": "review",
+      "authority_role": "reviewer",
+      "task_revision": 1,
+      "intent_content_hash": "sha256:168178dc437c1532bedfaa6e05238713d106ef8fa6e1697fe7ff4e1a59512e00",
+      "diff_hash": "sha256:406ecde44bee9edeb09e5a3450c292b6981006bdcbd6fd5367fbbb179a56a2cd",
+      "actor_id": "cli:pi:05424021-78f0-4382-86f1-b6b2d175b0e0",
+      "summary": "Blast radius tier high: central kernel settlement/storage read paths (plugins/immune-brain/runtime/kernel/storage.ts, kernel/sqlite_store.ts), the imm-kernel CLI authoring/validate/approve surface (runtime/commands/kernel.ts), and the persisted run/audit shape now defaulting to SQLite-only proof are load-bearing; every source path was read as a complete per-file diff, the 18 plugins/immune-brain-antigravity copies and dist/claude/mcp-server.mjs, dist/antigravity/mcp-server.mjs were accepted under the declared derived-bundle proof (all listed in docs/agents/derived-files.json outputs with sources read here and V12-S2-A4's settled-QA check bun scripts/sync-dist-docs.ts --check && build-claude-plugin.ts --check && build-antigravity-plugin.ts --check passing on this snapshot), and the A1-A4 assertions are satisfied with fail-closed traversal, untracked docs/plans and unsafe-shorthand cases pinned by tests.",
+      "acceptance_results": [],
+      "review_revision": {
+        "contract": "assurance_kernel/review_revision_identity/v2",
+        "base_head": "d52039807524dac5ca2b4bc6943c0daca64cff81",
+        "review_commit": "a9455ae3be2c71f6d98c02ce50bf5b3df28bb59d"
+      },
+      "advisory_findings": [
+        {
+          "id": "review-1e5304e45561-1-review-1",
+          "acceptance_id": "V12-S2-A2",
+          "summary": "Switching audit_export from local to git later re-exports every historically settled local run into .imm/audit/, a mode-switch backlog path neither the acceptance nor docs/reference/immune-brain-config.md describes.",
+          "anchor": "sha256:f180a54f09f221f473af354f99d9763faab88237a2f4d0a858b45a58d83bbbf1",
+          "evidence": {
+            "trigger": "A store with N runs settled under the default audit_export: local (audit_exported_at stays NULL, as tests/kernel-canary-terminal-transaction.test.ts asserts) then a user sets audit_export: \"git\" and any kernel mutation opens the store -> retryPendingAuditExports is no longer short-circuited, listPendingAuditExports returns all N historical terminal runs, and N new .imm/audit/<task>/<run>/ pairs appear as untracked working-tree dirt outside the current task's settle commit.",
+            "caller_chain": [
+              "plugins/immune-brain/runtime/kernel/storage.ts:retryPendingAuditExports",
+              "plugins/immune-brain/runtime/kernel/sqlite_store.ts:listPendingAuditExports",
+              "plugins/immune-brain/runtime/kernel/storage.ts:exportTerminalAudit",
+              "plugins/immune-brain/runtime/config/layered_config.ts:readAuditExportMode"
+            ],
+            "violated": {
+              "kind": "acceptance",
+              "ref": "V12-S2-A2"
+            }
+          }
+        }
+      ],
+      "reviewer_verdict_sha256": "sha256:9be5a81a3d2f88d3b9cea822508ceb5126d70e129cbe9eadf7524d513575edd9"
+    }
+  ],
+  "findings": [],
+  "history": [
+    {
+      "id": "freeze_artifacts:v12-foreground-simplification-s2:2026-12-02T10:54:34.169Z",
+      "at": "2026-12-02T10:54:34.169Z",
+      "type": "freeze_artifacts",
+      "from_state": "active:active",
+      "to_state": "active:frozen",
+      "reason": "TaskIntent frozen in place at docs/plans/v12-foreground-simplification-s2.intent.json"
+    },
+    {
+      "id": "record_approval:v12-foreground-simplification-s2:2026-12-02T10:55:22.872Z",
+      "at": "2026-12-02T10:55:22.872Z",
+      "type": "record_approval",
+      "from_state": "active:frozen",
+      "to_state": "active:frozen",
+      "reason": "approval-qa-faae138f\naction_v2_sha256:a04cd6d13841efddc65a0dcf2deda4b6cfe8a66b6c30b292ecfe0b3e19a4dae6",
+      "authority": {
+        "authority_kind": "qa",
+        "actor_id": "deterministic-qa",
+        "confirmation_ref": "antigravity:deterministic-qa",
+        "issued_at": "2026-12-02T10:55:22.872Z"
+      }
+    },
+    {
+      "id": "record_approval:v12-foreground-simplification-s2:2026-12-02T11:01:08.274Z",
+      "at": "2026-12-02T11:01:08.274Z",
+      "type": "record_approval",
+      "from_state": "active:frozen",
+      "to_state": "active:frozen",
+      "reason": "approval-review-2dcd2904\naction_v2_sha256:b73638dee602e401d5a0390827f47f21fd718fe3bad6b070af04f84747bd2edf",
+      "authority": {
+        "authority_kind": "review",
+        "actor_id": "cli:pi:05424021-78f0-4382-86f1-b6b2d175b0e0",
+        "confirmation_ref": "antigravity:cli:pi:05424021-78f0-4382-86f1-b6b2d175b0e0",
+        "issued_at": "2026-12-02T11:01:08.274Z"
+      },
+      "review_started_at": "2026-12-02T10:55:30.955Z",
+      "review_submitted_at": "2026-12-02T11:01:06.224Z",
+      "reviewer_model": "auto/deepseek-v4.1-flash"
+    },
+    {
+      "id": "complete:v12-foreground-simplification-s2:2026-12-02T11:01:14.156Z",
+      "at": "2026-12-02T11:01:14.156Z",
+      "type": "complete",
+      "from_state": "active:frozen",
+      "to_state": "done:frozen",
+      "reason": "action_v2_sha256:d27a4d2e22b68a8c8bb9c50772fa1f213e190ec98c1fbe01daa9eaf9ade60e1b"
+    }
+  ]
+}

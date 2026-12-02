@@ -78,6 +78,7 @@ import {
 	insertRunRow,
 	listPendingAuditExports,
 	listPendingRelocations,
+	listTerminalRunRows,
 	markAuditExported,
 	setPendingRelocations,
 	readOperationRow,
@@ -102,6 +103,7 @@ import type {
 	V3AuthorityObservation,
 } from "./types";
 import { TASK_RECORD_CONTRACT_V4 } from "./types";
+import { readAuditExportMode } from "../config/layered_config";
 
 export {
 	KernelSchemaError,
@@ -1019,56 +1021,111 @@ export interface SettledRunEvidence {
 	audit_exported: boolean;
 }
 
-export function readSettledRunEvidence(root: string, taskId: string): SettledRunEvidence | null {
+function parseAndValidateSettledRun(run: KernelRunRow): SettledRunEvidence {
+	const taskId = run.task_id;
+	// A settled run always carries the proof its settlement committed; a
+	// store missing it is corrupt and must never project as a settled task.
+	if (run.terminal_proof_json === null)
+		throw new KernelStoreSecurityError(
+			`task ${taskId} is ${run.state} without a committed terminal proof`,
+		);
+	const record = settledRecordFromRun(run);
+	const record_revision = canonicalRecordHash(record as TaskRecord);
+	// The proof binds the raw committed bytes, not the canonical
+	// re-serialization: a store migrated from the prior runtime keeps
+	// historical record bytes whose serialization need not be canonical.
+	const record_revision_raw = revisionForContent(run.record_json);
+	const proof = parseTaskTombstone(
+		JSON.parse(run.terminal_proof_json) as Record<string, unknown>,
+	);
+	if (proof.task_id !== taskId)
+		throw new KernelStoreSecurityError("settled run proof identity is inconsistent");
+	if (proof.final_record_hash !== record_revision_raw)
+		throw new KernelStoreSecurityError("settled run proof does not match its task record");
+	// Three independent facts of one settlement must agree before the
+	// read answers: the run row's state, the record's own lifecycle, and
+	// the proof's terminal lifecycle. A store that disagrees with itself
+	// is corrupt evidence and must fail closed rather than project a
+	// settled task whose record is still live.
+	if (record.lifecycle !== run.state || proof.terminal_lifecycle !== run.state)
+		throw new KernelStoreSecurityError(
+			`settled run facts disagree: run state ${run.state}, record lifecycle ${record.lifecycle}, proof terminal ${proof.terminal_lifecycle}`,
+		);
+	return {
+		contract: "assurance_kernel/settled_run_evidence/v1" as const,
+		task_id: taskId,
+		run_id: run.run_id,
+		created_at: run.created_at,
+		enrollment_event_id: run.enrollment_event_id,
+		lifecycle: run.state as "done" | "stopped",
+		record,
+		record_revision,
+		record_revision_raw,
+		record_json: run.record_json,
+		proof,
+		proof_json: run.terminal_proof_json,
+		audit_exported: run.audit_exported_at !== null,
+	};
+}
+
+export function readSettledRunEvidence(
+	root: string,
+	taskId: string,
+	runId?: string,
+): SettledRunEvidence | null {
 	validateTaskId(taskId);
 	const read = withKernelRead(root, (db) => {
 		const run = readRunRowByTask(db, taskId);
 		if (!run || run.state === "active") return null;
-		// A settled run always carries the proof its settlement committed; a
-		// store missing it is corrupt and must never project as a settled task.
-		if (run.terminal_proof_json === null)
-			throw new KernelStoreSecurityError(
-				`task ${taskId} is ${run.state} without a committed terminal proof`,
-			);
-		const record = settledRecordFromRun(run);
-		const record_revision = canonicalRecordHash(record as TaskRecord);
-		// The proof binds the raw committed bytes, not the canonical
-		// re-serialization: a store migrated from the prior runtime keeps
-		// historical record bytes whose serialization need not be canonical.
-		const record_revision_raw = revisionForContent(run.record_json);
-		const proof = parseTaskTombstone(
-			JSON.parse(run.terminal_proof_json) as Record<string, unknown>,
-		);
-		if (proof.task_id !== taskId)
-			throw new KernelStoreSecurityError("settled run proof identity is inconsistent");
-		if (proof.final_record_hash !== record_revision_raw)
-			throw new KernelStoreSecurityError("settled run proof does not match its task record");
-		// Three independent facts of one settlement must agree before the
-		// read answers: the run row's state, the record's own lifecycle, and
-		// the proof's terminal lifecycle. A store that disagrees with itself
-		// is corrupt evidence and must fail closed rather than project a
-		// settled task whose record is still live.
-		if (record.lifecycle !== run.state || proof.terminal_lifecycle !== run.state)
-			throw new KernelStoreSecurityError(
-				`settled run facts disagree: run state ${run.state}, record lifecycle ${record.lifecycle}, proof terminal ${proof.terminal_lifecycle}`,
-			);
-		return {
-			contract: "assurance_kernel/settled_run_evidence/v1" as const,
-			task_id: taskId,
-			run_id: run.run_id,
-			created_at: run.created_at,
-			enrollment_event_id: run.enrollment_event_id,
-			lifecycle: run.state as "done" | "stopped",
-			record,
-			record_revision,
-			record_revision_raw,
-			record_json: run.record_json,
-			proof,
-			proof_json: run.terminal_proof_json,
-			audit_exported: run.audit_exported_at !== null,
-		};
+		if (runId !== undefined && run.run_id !== runId) return null;
+		return parseAndValidateSettledRun(run);
 	});
 	return read ?? null;
+}
+
+export type LocalSqliteAuditRunResult =
+	| {
+			ok: true;
+			task_id: string;
+			run_id: string;
+			recordRevision: string;
+			record: TaskRecord | TaskRecordV3;
+			proof: TaskTombstone;
+	  }
+	| {
+			ok: false;
+			task_id: string;
+			run_id: string;
+			error: string;
+	  };
+
+/**
+ * Read-only fallback over terminal runs stored in `.imm/state/kernel.sqlite`
+ * for `audit_export: "local"` statistics and audit inspection.
+ */
+export function readLocalSqliteAuditRuns(root: string): LocalSqliteAuditRunResult[] {
+	const rows = withKernelRead(root, (db) => listTerminalRunRows(db));
+	if (!rows) return [];
+	return rows.map((run) => {
+		try {
+			const settled = parseAndValidateSettledRun(run);
+			return {
+				ok: true as const,
+				task_id: settled.task_id,
+				run_id: settled.run_id,
+				recordRevision: settled.record_revision_raw,
+				record: settled.record,
+				proof: settled.proof,
+			};
+		} catch (error) {
+			return {
+				ok: false as const,
+				task_id: run.task_id,
+				run_id: run.run_id,
+				error: error instanceof Error ? error.message : String(error),
+			};
+		}
+	});
 }
 
 /**
@@ -1167,8 +1224,9 @@ function exportTerminalAudit(root: string, run: KernelRunRow): void {
 	);
 }
 
-/** Retry any terminal settlement whose audit export did not complete. */
+/** Retry any terminal settlement whose audit export did not complete (only under `audit_export: "git"`). */
 function retryPendingAuditExports(root: string, db: DatabaseSync): void {
+	if (readAuditExportMode(root) !== "git") return;
 	for (const run of listPendingAuditExports(db)) {
 		exportTerminalAudit(root, run);
 		markAuditExported(db, run.run_id, nowIso());

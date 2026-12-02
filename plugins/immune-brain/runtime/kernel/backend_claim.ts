@@ -203,9 +203,26 @@ export function readTaskTombstone(root: string, taskId: string): TaskTombstone |
 	// choose among several run directories, and a foreign run must not be
 	// adopted while this worktree has its own run.
 	const localRun = withKernelRead(root, (db) => readRunRowByTask(db, taskId));
-	const proofPath = localRun
-		? auditRunTerminalProofPath(taskId, localRun.run_id)
-		: auditEvidencePaths(root, taskId).proof;
+	if (localRun) {
+		if (localRun.state === "active") return null;
+		const proofPath = auditRunTerminalProofPath(taskId, localRun.run_id);
+		const fileRaw = readJsonOrNull(join(resolve(root), proofPath));
+		if (fileRaw) {
+			const tombstone = parseTaskTombstone(fileRaw);
+			if (tombstone.task_id !== taskId)
+				throw new KernelBackendClaimError("task tombstone identity is inconsistent");
+			return tombstone;
+		}
+		if (localRun.terminal_proof_json === null) return null;
+		const parsed = JSON.parse(localRun.terminal_proof_json) as unknown;
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+			throw new KernelBackendClaimError("task tombstone must be a JSON object");
+		const tombstone = parseTaskTombstone(parsed as Record<string, unknown>);
+		if (tombstone.task_id !== taskId)
+			throw new KernelBackendClaimError("task tombstone identity is inconsistent");
+		return tombstone;
+	}
+	const proofPath = auditEvidencePaths(root, taskId).proof;
 	const raw = readJsonOrNull(join(resolve(root), proofPath));
 	if (!raw) return null;
 	const tombstone = parseTaskTombstone(raw);
