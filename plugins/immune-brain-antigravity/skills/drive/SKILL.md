@@ -12,15 +12,21 @@ and in-scope clarification retain an already-bound run.
 
 Mandatory constraints before any action: verify the active backend claim,
 TaskIntent, and TaskRecord via `imm_kernel_canary` `status` first; invalid or
-contradictory projections fail closed. A Parent Issue is not a `drive` target:
-drive its Children one at a time in dependency order. A Child
-Issue selects only its TaskIntent, verifies predecessor settlement and integration,
-then enrolls it in place. With no active claim, a standalone validated
-candidate enrolls in the current worktree through `enroll` with
-`task_id`, one native gate; an active record resumes until terminal and is never
-enrolled again. For an inline `/drive "<goal>"` request with no active claim or
-matching candidate and a clear single-task goal, author a Spec-less local
-TaskIntent at `.imm/state/intents/<task-id>.intent.json` via
+contradictory projections fail closed. A Parent Issue is not a `drive` target
+for unattended background batches (ADR 0043): for `/drive <Initiative>`
+(naming a local `docs/initiatives/<slug>.md` or a GitHub Parent Issue), resolve
+its topological Slice order and execute ready non-`critical` Slices serially in
+place on the current branch (zero extra worktrees, zero pushes) under **one**
+upfront native confirmation passed via `enroll` with `initiative_slug`,
+committing each settled Slice on its exact scoped paths and halting immediately
+on QA failure, Review rework, commit hook failure, a `critical` Slice, or dirty
+conflicts. A Child Issue selects only its TaskIntent, verifies
+predecessor settlement and integration, then enrolls it in place. With no active
+claim, a standalone validated candidate enrolls in the current worktree through
+`enroll` with `task_id`, one native gate; an active record resumes until terminal
+and is never enrolled again. For an inline `/drive "<goal>"` request with no
+active claim or matching candidate and a clear single-task goal, author a
+Spec-less local TaskIntent at `.imm/state/intents/<task-id>.intent.json` via
 `imm-kernel intent author --local --stdin --json` (accepting v2 descriptors,
 `argv` arrays, or shell-metacharacter-free command strings) and enroll it in
 place. Resume only from those authority facts:

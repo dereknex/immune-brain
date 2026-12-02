@@ -143,4 +143,12 @@ export class PiRuntime {
 	previewAuthorization(...args: Parameters<HostRuntime["previewAuthorization"]>): ReturnType<HostRuntime["previewAuthorization"]> {
 		return this.runtime.previewAuthorization(...args);
 	}
+
+	runSerialInitiative(...args: Parameters<HostRuntime["runSerialInitiative"]>): ReturnType<HostRuntime["runSerialInitiative"]> {
+		return this.runtime.runSerialInitiative(...args);
+	}
+
+	serialInitiativeState(): ReturnType<HostRuntime["serialInitiativeState"]> {
+		return this.runtime.serialInitiativeState();
+	}
 }

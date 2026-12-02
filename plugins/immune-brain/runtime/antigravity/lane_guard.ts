@@ -36,6 +36,9 @@ import {
 	sessionHash,
 	writePrivate,
 } from "../host-core/private_file";
+import { readTaskTombstone } from "../kernel/backend_claim";
+import { readTaskRecordRaw } from "../kernel/storage";
+import { normalizeInitiativeSlug } from "../local_initiative";
 import { PAUSED_GATE_GUIDANCE, resumeSuspendedRun } from "../host-core/run_continuation_session";
 import { AntigravityRuntime } from "./kernel_ports";
 import { ANTIGRAVITY_CACHE_DIR } from "./review_host";
@@ -100,6 +103,16 @@ export interface NativeConfirmationGrant {
 	binding_digest?: string;
 	rework_choice?: ReworkChoice;
 	verifier_choice?: "accept_verifier_dispute" | "dismiss_verifier_dispute";
+	initiative_slug?: string;
+	plan_digest?: string;
+}
+
+interface SerialGrantCache {
+	conversation: string;
+	workspace: string;
+	initiative_slug: string;
+	plan_digest: string;
+	queue: Array<{ taskId: string; sliceId: string; risk: "routine" | "material" }>;
 }
 
 export interface PhaseEntryLocations {
@@ -208,6 +221,22 @@ export function formatAntigravityConfirmationReason(
 		return `Authorize this replan-boundary exit for ${input.taskId}?\n\n${lines.join("\n")}`;
 	}
 
+	if (input.initiativeSerial) {
+		const serial = input.initiativeSerial;
+		const queueLines = serial.queue.map((item, idx) => `${idx + 1}. ${item.sliceId} (${item.taskId}, risk=${item.risk})`);
+		const details = [
+			`Operation: ${input.operation}`,
+			`Initiative: ${serial.initiativeId} (${serial.carrier})`,
+			`Plan digest: ${serial.planDigest}`,
+			`First task: ${input.taskId}`,
+			`Queue (${serial.queue.length}): ${queueLines.join("; ")}`,
+			"Mode: worktree-free serial in-place execution on current branch with scoped commitSettledDelivery per settled Slice (zero pushes, unrelated unstaged files preserved)",
+			serial.haltedAt ? `Serial stop boundary: ${serial.haltedAt.sliceId} (${serial.haltedAt.taskId}) — ${serial.haltedAt.reason}` : null,
+			input.gitBaseNotice,
+		].filter(Boolean);
+		return `Authorize serial execution for Initiative ${serial.initiativeId}?\n\n${details.join("\n")}`;
+	}
+
 	const details = [
 		`Operation: ${input.operation}`,
 		`Task: ${input.taskId}`,
@@ -245,8 +274,13 @@ function confirmationPath(conversation: string, admissionId: string, root: strin
 	return join(cacheDir(root, ANTIGRAVITY_CACHE_DIR), `${sessionHash(conversation)}.${sessionHash(admissionId)}.confirm`);
 }
 
+function serialGrantPath(conversation: string, root: string): string {
+	return join(cacheDir(root, ANTIGRAVITY_CACHE_DIR), `${sessionHash(conversation)}.serial-initiative`);
+}
+
 function dropConversationConfirmations(conversationId: string, root: string): void {
 	if (!conversationId) return;
+	dropPrivate(serialGrantPath(conversationId, root));
 	const dir = cacheDir(root, ANTIGRAVITY_CACHE_DIR);
 	if (!existsSync(dir)) return;
 	const prefix = `${sessionHash(conversationId)}.`;
@@ -388,6 +422,7 @@ function writeConfirmationGrant(
 		...(input.intentRevision !== undefined ? { intent_revision: input.intentRevision } : {}),
 		...(input.intentContentHash !== undefined ? { intent_content_hash: input.intentContentHash } : {}),
 		...(input.bindingDigest !== undefined ? { binding_digest: input.bindingDigest } : {}),
+		...(input.initiativeSerial ? { initiative_slug: input.initiativeSerial.initiativeId, plan_digest: input.initiativeSerial.planDigest } : {}),
 		...(choices.reworkChoice ? { rework_choice: choices.reworkChoice } : {}),
 		...(choices.verifierChoice ? { verifier_choice: choices.verifierChoice } : {}),
 	};
@@ -471,6 +506,8 @@ export async function consumeNativeConfirmation(
 		(grant.binding_digest ?? undefined) !== (input.bindingDigest ?? undefined) ||
 		(grant.intent_revision ?? undefined) !== (input.intentRevision ?? undefined) ||
 		(grant.intent_content_hash ?? undefined) !== (input.intentContentHash ?? undefined) ||
+		(grant.initiative_slug ?? undefined) !== (input.initiativeSerial?.initiativeId ?? undefined) ||
+		(grant.plan_digest ?? undefined) !== (input.initiativeSerial?.planDigest ?? undefined) ||
 		Boolean(grant.verifier_choice) !== Boolean(input.verifierDispute) ||
 		Boolean(grant.rework_choice) !== Boolean(input.reworkExits)
 	) {
@@ -541,6 +578,15 @@ export async function antigravityPostToolUseHook(
 		if (typeof payload.error === "string" && payload.error.length > 0 && isGatedTool(call.operation)) {
 			dropPrivate(admissionPath(admissionId, root));
 		}
+	}
+	if (
+		call?.operation === "stop"
+		|| (typeof payload.error === "string" && payload.error.length > 0)
+		|| (typeof payload.result === "string"
+			&& (/"state"\s*:\s*"(?:rework|failed|blocked|awaiting_user|stopped|halted)"/.test(payload.result)
+				|| /"halted"\s*:\s*\{/.test(payload.result)))
+	) {
+		dropPrivate(serialGrantPath(payload.conversationId, root));
 	}
 	try {
 		await antigravityRunContinuationPostToolUse(payload, root);
@@ -690,11 +736,43 @@ async function prepareEnrollConfirmation(
 	const { call, cwd, root, stepIdx, admissionId } = sync;
 	const taskId = typeof call.opArgs.task_id === "string" ? call.opArgs.task_id : "";
 	if (!taskId || "native_decision" in call.opArgs || "entry_token" in call.opArgs) return { decision: "allow" };
+	let initiativeSlug: string | undefined;
+	if (typeof call.opArgs.initiative_slug === "string" && call.opArgs.initiative_slug.trim()) {
+		try {
+			initiativeSlug = normalizeInitiativeSlug(call.opArgs.initiative_slug);
+		} catch (error) {
+			return { decision: "deny", reason: error instanceof Error ? error.message : String(error) };
+		}
+	}
 	let workspaceRealpath: string;
 	try {
 		workspaceRealpath = realpathSync(cwd);
 	} catch {
 		return { decision: "allow" };
+	}
+	if (initiativeSlug) {
+		const serialPath = serialGrantPath(conversationId, root);
+		let rawSerial: string | undefined;
+		try { rawSerial = readPrivate(serialPath); } catch {}
+		if (rawSerial) {
+			try {
+				const cached = JSON.parse(rawSerial) as SerialGrantCache;
+				const idx = cached.queue.findIndex((item) => item.taskId === taskId);
+				const priorsSettled = idx > 0
+					&& cached.conversation === conversationId
+					&& cached.workspace === workspaceRealpath
+					&& cached.initiative_slug === initiativeSlug
+					&& cached.queue.slice(0, idx).every((prev) => {
+						const tombstone = readTaskTombstone(cwd, prev.taskId);
+						const active = readTaskRecordRaw(cwd, prev.taskId).record;
+						return tombstone?.terminal_lifecycle === "done" && !active;
+					});
+				if (priorsSettled) {
+					return { decision: "allow" };
+				}
+			} catch {}
+			dropPrivate(serialPath);
+		}
 	}
 	const previewRuntime = new AntigravityRuntime({
 		cwd, env: {}, interactive: true,
@@ -702,12 +780,32 @@ async function prepareEnrollConfirmation(
 	});
 	let confirmInput: NativeConfirmationInput | null;
 	try {
-		confirmInput = await previewRuntime.previewEnrollment(taskId,
-			{ sessionId: conversationId, toolCallId: admissionId, taskId, interactive: true, ...(sync.state?.token ? { entryToken: sync.state.token } : {}) });
+		confirmInput = await previewRuntime.previewEnrollment(taskId, {
+			sessionId: conversationId,
+			toolCallId: admissionId,
+			taskId,
+			interactive: true,
+			...(initiativeSlug ? { initiativeSlug } : {}),
+			...(sync.state?.token ? { entryToken: sync.state.token } : {}),
+		});
 	} finally {
 		await previewRuntime.shutdown();
 	}
 	if (!confirmInput) return { decision: "allow" };
+	if (confirmInput.initiativeSerial) {
+		const dir = cacheDir(root, ANTIGRAVITY_CACHE_DIR);
+		writePrivate(
+			serialGrantPath(conversationId, root),
+			dir,
+			JSON.stringify({
+				conversation: conversationId,
+				workspace: workspaceRealpath,
+				initiative_slug: confirmInput.initiativeSerial.initiativeId,
+				plan_digest: confirmInput.initiativeSerial.planDigest,
+				queue: confirmInput.initiativeSerial.queue,
+			} satisfies SerialGrantCache),
+		);
+	}
 	return issueNativeConfirmationForceAsk(conversationId, stepIdx, admissionId, workspaceRealpath, confirmInput, root, locations);
 }
 

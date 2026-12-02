@@ -1,5 +1,13 @@
-import { writeTestReviewPacket } from "./helpers/review-packet-fixture";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "bun:test";
+import { PiRuntime } from "../plugins/immune-brain/.pi-extension/pi-host-runtime";
+import type { GithubInitiativeObservation } from "../plugins/immune-brain/runtime/github_issue_tracker";
+import type { NativeConfirmationInput } from "../plugins/immune-brain/runtime/host-core/interaction";
+import { readSettledTaskEvidence } from "../plugins/immune-brain/runtime/kernel/storage";
+import { runReservedReview } from "./helpers/cli-reviewer";
 import {
 	TASK,
 	ctx,
@@ -173,3 +181,469 @@ test("snapshot drift discards the verdict without Review authority writes", asyn
 	expect(await h.progression.submitReview(TASK, ctx, passVerdict(snapshot("review")))).toMatchObject({ state: "blocked", reason: "assurance snapshot changed before Review submission" });
 	expect(h.counts()).toMatchObject({ applyCount: 1, removeCount: 1 });
 });
+
+function createSerialInitiativeRepo(options: {
+	slug?: string;
+	riskFloorCritical?: string[];
+	slices: Array<{
+		slice_id: string;
+		task_id: string;
+		scope: string;
+		risk?: "routine" | "material" | "critical";
+		blocked_by?: string[];
+		qaExecutable?: string;
+	}>;
+	writeLocalCarrier?: boolean;
+}) {
+	const root = mkdtempSync(join(tmpdir(), "imm-serial-init-"));
+	const git = (...args: string[]) =>
+		execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }).trim();
+	git("init", "-q", "-b", "main");
+	git("config", "user.name", "Serial Author");
+	git("config", "user.email", "serial@example.test");
+	git("config", "core.hooksPath", ".git/hooks");
+	mkdirSync(join(root, "docs/plans"), { recursive: true });
+	mkdirSync(join(root, "docs/initiatives"), { recursive: true });
+	mkdirSync(join(root, ".imm"), { recursive: true });
+	mkdirSync(join(root, "app"), { recursive: true });
+	writeFileSync(join(root, ".gitignore"), ".imm/state/\n");
+	writeFileSync(
+		join(root, ".imm/config.json"),
+		`${JSON.stringify({
+			contract: "immune_brain/project_config/v2",
+			git_integration: "manual",
+			agents: { reviewer: "pi" },
+		})}\n`,
+	);
+	if (options.riskFloorCritical) {
+		writeFileSync(
+			join(root, ".imm/risk-floor.json"),
+			`${JSON.stringify({
+				contract: "assurance_kernel/risk_floor/v1",
+				critical: { paths: options.riskFloorCritical },
+			})}\n`,
+		);
+	}
+	writeFileSync(join(root, "notes.txt"), "baseline note\n");
+	for (const s of options.slices) {
+		writeFileSync(join(root, s.scope), `// ${s.task_id} initial\n`);
+		writeFileSync(
+			join(root, `docs/plans/${s.task_id}.intent.json`),
+			`${JSON.stringify(
+				{
+					contract: "assurance_kernel/task_intent/v1",
+					task_id: s.task_id,
+					owner: "user",
+					goal: `Deliver ${s.task_id}`,
+					risk: s.risk ?? "routine",
+					revision: 1,
+					scope_hint: [s.scope],
+					acceptance: [{
+						id: "A1",
+						assertion: `Deliver ${s.task_id}`,
+						verification: JSON.stringify({
+							contract: "assurance_kernel/verification_descriptor/v2",
+							command: {
+								executable: s.qaExecutable ?? "true",
+								argv: [],
+								cwd: ".",
+								timeout_ms: 60_000,
+								max_output_bytes: 65_536,
+							},
+							environment: {
+								prepare: null,
+								writable_paths: [],
+							},
+						}),
+					}],
+				},
+				null,
+				2,
+			)}\n`,
+		);
+	}
+	const slug = options.slug ?? "serial-init";
+	if (options.writeLocalCarrier !== false) {
+		const md = [
+			`# ${slug}`,
+			"",
+			...options.slices.flatMap((s) => [
+				`## ${s.slice_id}: ${s.task_id}`,
+				...(s.blocked_by?.length ? [`Blocked by: ${s.blocked_by.join(", ")}`] : []),
+				"Tasks:",
+				`- ${s.task_id}`,
+				"",
+			]),
+		].join("\n");
+		writeFileSync(join(root, `docs/initiatives/${slug}.md`), `${md}\n`);
+	}
+	git("add", "-A");
+	git("commit", "-qm", "initial fixture");
+	return { root, slug, git };
+}
+
+test("V12-S3-A1/A2: local and GitHub Initiatives run serially in place on one branch with 1 upfront gate and per-slice commits preserving unrelated dirt", async () => {
+	const local = createSerialInitiativeRepo({
+		slug: "demo-local",
+		slices: [
+			{ slice_id: "S2", task_id: "slice-two", scope: "app/two.ts", blocked_by: ["slice-one"] },
+			{ slice_id: "S1", task_id: "slice-one", scope: "app/one.ts" },
+		],
+	});
+	const gh = createSerialInitiativeRepo({
+		slug: "demo-gh",
+		writeLocalCarrier: false,
+		slices: [
+			{ slice_id: "S1", task_id: "gh-one", scope: "app/one.ts" },
+			{ slice_id: "S2", task_id: "gh-two", scope: "app/two.ts", blocked_by: ["gh-one"] },
+		],
+	});
+	try {
+		for (const [label, fixture, readInitiative] of [
+			["local", local, undefined],
+			[
+				"github",
+				gh,
+				async (_root: string, id: string): Promise<GithubInitiativeObservation> => ({
+					contract: "immune_brain/github_initiative_observation/v1",
+					initiative_id: id,
+					issue_number: 42,
+					tasks: [
+						{ task_id: "gh-two", slice_id: "S2", issue_number: 44, blocked_by: ["gh-one"] },
+						{ task_id: "gh-one", slice_id: "S1", issue_number: 43, blocked_by: [] },
+					],
+				}),
+			],
+		] as const) {
+			const { root, slug, git } = fixture;
+			const startHead = git("rev-parse", "HEAD");
+			// Pre-existing unstaged + untracked baseline dirt outside scope.
+			writeFileSync(join(root, "notes.txt"), "user WIP note\n");
+			writeFileSync(join(root, "scratch.md"), "user scratch\n");
+			const gates: NativeConfirmationInput[] = [];
+			const runtime = new PiRuntime({
+				cwd: root,
+				interactive: true,
+				probeHost: () => ({ ok: true }),
+				requestConfirmation: async (input) => {
+					gates.push(input);
+					return { decision: "accept", requestId: `req-${gates.length}` };
+				},
+			});
+			const seenHeads: string[] = [];
+			const run = await runtime.runSerialInitiative(
+				slug,
+				{ sessionId: `sess-${label}`, toolCallId: `call-${label}`, workspace: root, interactive: true },
+				{
+					readInitiative,
+					executeSlice: (slice, context) => {
+						seenHeads.push(context.head);
+						const target = slice.slice_id === "S1" ? "app/one.ts" : "app/two.ts";
+						writeFileSync(join(root, target), `// ${slice.task_id} delivered\n`);
+						git("add", "--", target);
+					},
+				},
+			);
+			await runtime.shutdown();
+			expect(run.state).toBe("completed");
+			expect(run.carrier).toBe(label);
+			expect(gates).toHaveLength(1);
+			expect(gates[0]!.initiativeSerial?.queue.map((q) => q.sliceId)).toEqual(["S1", "S2"]);
+			expect(run.completed.map((c) => c.slice_id)).toEqual(["S1", "S2"]);
+			expect(seenHeads).toEqual([startHead, run.completed[0]!.commit]);
+			expect(git("symbolic-ref", "--short", "HEAD")).toBe("main");
+			expect(git("worktree", "list", "--porcelain").split("\n\n").filter(Boolean)).toHaveLength(1);
+			expect(git("log", "-2", "--format=%s").split("\n")).toEqual([
+				`imm(${run.completed[1]!.task_id}): settled delivery`,
+				`imm(${run.completed[0]!.task_id}): settled delivery`,
+			]);
+			expect(readFileSync(join(root, "notes.txt"), "utf8")).toBe("user WIP note\n");
+			expect(readFileSync(join(root, "scratch.md"), "utf8")).toBe("user scratch\n");
+			expect(existsSync(join(root, ".imm/audit"))).toBe(false);
+		}
+	} finally {
+		rmSync(local.root, { recursive: true, force: true });
+		rmSync(gh.root, { recursive: true, force: true });
+	}
+}, 60_000);
+
+test("V12-S3-A3: serial execution halts immediately on QA failure, Review rework, commit hook failure, critical Slice, or dirty conflict", async () => {
+	// 1. QA failure on Slice 2 preserves Slice 1 commit and never enrolls Slice 3.
+	const qaRepo = createSerialInitiativeRepo({
+		slug: "qa-halt",
+		slices: [
+			{ slice_id: "S1", task_id: "qa-one", scope: "app/one.ts" },
+			{ slice_id: "S2", task_id: "qa-two", scope: "app/two.ts", blocked_by: ["qa-one"], qaExecutable: "false" },
+			{ slice_id: "S3", task_id: "qa-three", scope: "app/three.ts", blocked_by: ["qa-two"] },
+		],
+	});
+	// 2. Review rework on material Slice 2 preserves Slice 1 commit and never enrolls Slice 3.
+	const revRepo = createSerialInitiativeRepo({
+		slug: "rev-halt",
+		slices: [
+			{ slice_id: "S1", task_id: "rev-one", scope: "app/one.ts", risk: "routine" },
+			{ slice_id: "S2", task_id: "rev-two", scope: "app/two.ts", risk: "material", blocked_by: ["rev-one"] },
+			{ slice_id: "S3", task_id: "rev-three", scope: "app/three.ts", risk: "routine", blocked_by: ["rev-two"] },
+		],
+	});
+	// 3. Commit hook failure on Slice 1 leaves HEAD untouched and never enrolls Slice 2.
+	const hookRepo = createSerialInitiativeRepo({
+		slug: "hook-halt",
+		slices: [
+			{ slice_id: "S1", task_id: "hook-one", scope: "app/one.ts" },
+			{ slice_id: "S2", task_id: "hook-two", scope: "app/two.ts", blocked_by: ["hook-one"] },
+		],
+	});
+	// 4. Critical Slice (S2 critical) runs S1 only then halts with critical_slice without enrolling S2/S3;
+	//    leading critical Slice opens 0 native gates.
+	const critMidRepo = createSerialInitiativeRepo({
+		slug: "crit-mid",
+		slices: [
+			{ slice_id: "S1", task_id: "cm-one", scope: "app/one.ts", risk: "routine" },
+			{ slice_id: "S2", task_id: "cm-two", scope: "app/two.ts", risk: "critical", blocked_by: ["cm-one"] },
+			{ slice_id: "S3", task_id: "cm-three", scope: "app/three.ts", risk: "routine", blocked_by: ["cm-two"] },
+		],
+	});
+	const critLeadRepo = createSerialInitiativeRepo({
+		slug: "crit-lead",
+		riskFloorCritical: ["app/one.ts"],
+		slices: [
+			{ slice_id: "S1", task_id: "cl-one", scope: "app/one.ts", risk: "routine" },
+			{ slice_id: "S2", task_id: "cl-two", scope: "app/two.ts", risk: "routine", blocked_by: ["cl-one"] },
+		],
+	});
+	// 5. Dirty conflicts: pre-existing staged dirt (0 gates), and mutating baseline file during S1 halts before S2.
+	const stagedDirtyRepo = createSerialInitiativeRepo({
+		slug: "staged-dirt",
+		slices: [
+			{ slice_id: "S1", task_id: "sd-one", scope: "app/one.ts" },
+			{ slice_id: "S2", task_id: "sd-two", scope: "app/two.ts", blocked_by: ["sd-one"] },
+		],
+	});
+	const baselineMutRepo = createSerialInitiativeRepo({
+		slug: "baseline-dirt",
+		slices: [
+			{ slice_id: "S1", task_id: "bd-one", scope: "app/one.ts" },
+			{ slice_id: "S2", task_id: "bd-two", scope: "app/two.ts", blocked_by: ["bd-one"] },
+		],
+	});
+
+	try {
+		// Case 1: QA fail
+		{
+			const rt = new PiRuntime({
+				cwd: qaRepo.root,
+				interactive: true,
+				probeHost: () => ({ ok: true }),
+				requestConfirmation: async () => ({ decision: "accept", requestId: "r-qa" }),
+			});
+			const executed: string[] = [];
+			const res = await rt.runSerialInitiative(
+				qaRepo.slug,
+				{ sessionId: "s", toolCallId: "c", workspace: qaRepo.root, interactive: true },
+				{
+					executeSlice: (slice) => {
+						executed.push(slice.task_id);
+						const p = slice.slice_id === "S1" ? "app/one.ts" : slice.slice_id === "S2" ? "app/two.ts" : "app/three.ts";
+						writeFileSync(join(qaRepo.root, p), `// ${slice.task_id}\n`);
+						qaRepo.git("add", "--", p);
+					},
+				},
+			);
+			await rt.shutdown();
+			expect(res).toMatchObject({ state: "halted", halt_reason: "qa_failed", halted_task_id: "qa-two" });
+			expect(res.completed.map((c) => c.task_id)).toEqual(["qa-one"]);
+			expect(executed).toEqual(["qa-one", "qa-two"]);
+			expect(readSettledTaskEvidence(qaRepo.root, "qa-three")).toBeNull();
+			expect(qaRepo.git("log", "-1", "--format=%s")).toBe("imm(qa-one): settled delivery");
+		}
+
+		// Case 2: Review rework on material Slice 2
+		{
+			const rt = new PiRuntime({
+				cwd: revRepo.root,
+				interactive: true,
+				probeHost: () => ({ ok: true }),
+				requestConfirmation: async () => ({ decision: "accept", requestId: "r-rev" }),
+			});
+			const executed: string[] = [];
+			const res = await rt.runSerialInitiative(
+				revRepo.slug,
+				{ sessionId: "s", toolCallId: "c", workspace: revRepo.root, interactive: true },
+				{
+					executeSlice: (slice) => {
+						executed.push(slice.task_id);
+						const p = slice.slice_id === "S1" ? "app/one.ts" : "app/two.ts";
+						writeFileSync(join(revRepo.root, p), `// ${slice.task_id}\n`);
+						revRepo.git("add", "--", p);
+					},
+					reviewSlice: (slice, advanceResult) => {
+						const verdict = {
+							contract: "assurance_kernel/assurance_verdict/v2",
+							role: "review",
+							task_id: slice.task_id,
+							snapshot_digest: advanceResult.snapshot_digest,
+							decision: "rework",
+							findings: [
+								{
+									id: "rev-1",
+									kind: "blocking",
+									acceptance_id: "A1",
+									summary: "blocking review finding",
+									evidence: {
+										trigger: "edge fails",
+										caller_chain: ["app/two.ts"],
+										violated: { kind: "acceptance", ref: "A1" },
+									},
+								},
+							],
+						};
+						runReservedReview(advanceResult, verdict);
+						return undefined;
+					},
+				},
+			);
+			await rt.shutdown();
+			expect(res).toMatchObject({ state: "halted", halt_reason: "review_rework", halted_task_id: "rev-two" });
+			expect(res.completed.map((c) => c.task_id)).toEqual(["rev-one"]);
+			expect(executed).toEqual(["rev-one", "rev-two"]);
+			expect(readSettledTaskEvidence(revRepo.root, "rev-three")).toBeNull();
+		}
+
+		// Case 3: pre-commit hook failure on Slice 1
+		{
+			const baseHead = hookRepo.git("rev-parse", "HEAD");
+			const hookPath = join(hookRepo.root, ".git/hooks/pre-commit");
+			writeFileSync(hookPath, "#!/bin/sh\necho 'hook rejected' >&2\nexit 1\n");
+			chmodSync(hookPath, 0o755);
+			const rt = new PiRuntime({
+				cwd: hookRepo.root,
+				interactive: true,
+				probeHost: () => ({ ok: true }),
+				requestConfirmation: async () => ({ decision: "accept", requestId: "r-hook" }),
+			});
+			const executed: string[] = [];
+			const res = await rt.runSerialInitiative(
+				hookRepo.slug,
+				{ sessionId: "s", toolCallId: "c", workspace: hookRepo.root, interactive: true },
+				{
+					executeSlice: (slice) => {
+						executed.push(slice.task_id);
+						writeFileSync(join(hookRepo.root, "app/one.ts"), "// hook-one\n");
+						hookRepo.git("add", "--", "app/one.ts");
+					},
+				},
+			);
+			await rt.shutdown();
+			expect(res).toMatchObject({ state: "halted", halt_reason: "commit_failed", halted_task_id: "hook-one" });
+			expect(res.completed).toEqual([]);
+			expect(executed).toEqual(["hook-one"]);
+			expect(hookRepo.git("rev-parse", "HEAD")).toBe(baseHead);
+		}
+
+		// Case 4a: mid critical Slice (S2 critical stops after S1 commits; S2 & S3 never enrolled)
+		{
+			const rt = new PiRuntime({
+				cwd: critMidRepo.root,
+				interactive: true,
+				probeHost: () => ({ ok: true }),
+				requestConfirmation: async () => ({ decision: "accept", requestId: "r-cm" }),
+			});
+			const executed: string[] = [];
+			const res = await rt.runSerialInitiative(
+				critMidRepo.slug,
+				{ sessionId: "s", toolCallId: "c", workspace: critMidRepo.root, interactive: true },
+				{
+					executeSlice: (slice) => {
+						executed.push(slice.task_id);
+						writeFileSync(join(critMidRepo.root, "app/one.ts"), "// cm-one\n");
+						critMidRepo.git("add", "--", "app/one.ts");
+					},
+				},
+			);
+			await rt.shutdown();
+			expect(res).toMatchObject({ state: "halted", halt_reason: "critical_slice", halted_task_id: "cm-two" });
+			expect(res.completed.map((c) => c.task_id)).toEqual(["cm-one"]);
+			expect(executed).toEqual(["cm-one"]);
+		}
+
+		// Case 4b: leading risk-floor escalated critical Slice opens 0 native gates
+		{
+			let gates = 0;
+			const rt = new PiRuntime({
+				cwd: critLeadRepo.root,
+				interactive: true,
+				probeHost: () => ({ ok: true }),
+				requestConfirmation: async () => {
+					gates += 1;
+					return { decision: "accept", requestId: "r-cl" };
+				},
+			});
+			const res = await rt.runSerialInitiative(
+				critLeadRepo.slug,
+				{ sessionId: "s", toolCallId: "c", workspace: critLeadRepo.root, interactive: true },
+				{ executeSlice: () => { throw new Error("should not execute"); } },
+			);
+			await rt.shutdown();
+			expect(gates).toBe(0);
+			expect(res).toMatchObject({ state: "halted", halt_reason: "critical_slice", halted_task_id: "cl-one" });
+			expect(res.completed).toEqual([]);
+		}
+
+		// Case 5a: pre-existing staged dirt refuses before opening gate
+		{
+			writeFileSync(join(stagedDirtyRepo.root, "notes.txt"), "staged unrelated\n");
+			stagedDirtyRepo.git("add", "--", "notes.txt");
+			let gates = 0;
+			const rt = new PiRuntime({
+				cwd: stagedDirtyRepo.root,
+				interactive: true,
+				probeHost: () => ({ ok: true }),
+				requestConfirmation: async () => {
+					gates += 1;
+					return { decision: "accept", requestId: "r-sd" };
+				},
+			});
+			const res = await rt.runSerialInitiative(
+				stagedDirtyRepo.slug,
+				{ sessionId: "s", toolCallId: "c", workspace: stagedDirtyRepo.root, interactive: true },
+				{ executeSlice: () => { throw new Error("should not execute"); } },
+			);
+			await rt.shutdown();
+			expect(gates).toBe(0);
+			expect(res).toMatchObject({ state: "halted", halt_reason: "dirty_conflict", halted_task_id: "sd-one" });
+		}
+
+		// Case 5b: mutating baseline unstaged file during S1 halts with dirty_conflict without enrolling S2
+		{
+			writeFileSync(join(baselineMutRepo.root, "notes.txt"), "baseline wip\n");
+			const rt = new PiRuntime({
+				cwd: baselineMutRepo.root,
+				interactive: true,
+				probeHost: () => ({ ok: true }),
+				requestConfirmation: async () => ({ decision: "accept", requestId: "r-bd" }),
+			});
+			const executed: string[] = [];
+			const res = await rt.runSerialInitiative(
+				baselineMutRepo.slug,
+				{ sessionId: "s", toolCallId: "c", workspace: baselineMutRepo.root, interactive: true },
+				{
+					executeSlice: (slice) => {
+						executed.push(slice.task_id);
+						writeFileSync(join(baselineMutRepo.root, "app/one.ts"), "// bd-one\n");
+						baselineMutRepo.git("add", "--", "app/one.ts");
+						writeFileSync(join(baselineMutRepo.root, "notes.txt"), "corrupted during S1\n");
+					},
+				},
+			);
+			await rt.shutdown();
+			expect(res).toMatchObject({ state: "halted", halt_reason: "dirty_conflict", halted_task_id: "bd-one" });
+			expect(res.completed).toEqual([]);
+			expect(executed).toEqual(["bd-one"]);
+		}
+	} finally {
+		for (const f of [qaRepo, revRepo, hookRepo, critMidRepo, critLeadRepo, stagedDirtyRepo, baselineMutRepo]) {
+			rmSync(f.root, { recursive: true, force: true });
+		}
+	}
+}, 60_000);

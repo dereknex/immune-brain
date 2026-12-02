@@ -109,4 +109,12 @@ export class AntigravityRuntime {
 	previewEnrollment(...args: Parameters<HostRuntime["previewEnrollment"]>): ReturnType<HostRuntime["previewEnrollment"]> {
 		return this.runtime.previewEnrollment(...args);
 	}
+
+	runSerialInitiative(...args: Parameters<HostRuntime["runSerialInitiative"]>): ReturnType<HostRuntime["runSerialInitiative"]> {
+		return this.runtime.runSerialInitiative(...args);
+	}
+
+	serialInitiativeState(): ReturnType<HostRuntime["serialInitiativeState"]> {
+		return this.runtime.serialInitiativeState();
+	}
 }

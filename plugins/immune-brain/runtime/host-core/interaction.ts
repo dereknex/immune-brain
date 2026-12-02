@@ -102,6 +102,14 @@ export interface NativeConfirmationInput {
 	reworkExits?: ReworkExitsReadiness;
 	verifierDispute?: { claim: string; trigger: string; caller_chain: string[]; counter_path: string };
 	reviewRetryNotice?: string;
+	/** Present only when authorizing a serial worktree-free Initiative execution run. */
+	initiativeSerial?: {
+		initiativeId: string;
+		carrier: "local" | "github";
+		planDigest: string;
+		queue: Array<{ taskId: string; sliceId: string; risk: "routine" | "material" }>;
+		haltedAt: { taskId: string; sliceId: string; reason: string } | null;
+	};
 	signal?: AbortSignal;
 }
 

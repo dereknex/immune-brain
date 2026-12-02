@@ -1,0 +1,149 @@
+{
+  "contract": "assurance_kernel/task_record/v4",
+  "task_id": "v12-foreground-simplification-s3",
+  "intent_snapshot": {
+    "contract": "assurance_kernel/task_intent/v1",
+    "task_id": "v12-foreground-simplification-s3",
+    "goal": "Meet S3 of docs/specs/v12-foreground-simplification.spec.md: add worktree-free, single-branch serial in-place execution for /drive <Initiative> (local docs/initiatives/*.md and GitHub Parent Issues) authorized by one upfront native confirmation that commits each settled Slice via commitSettledDelivery to advance HEAD while preserving unrelated unstaged files and halting immediately on QA/Review/hook/critical/dirt blockers.",
+    "acceptance": [
+      {
+        "id": "V12-S3-A1",
+        "assertion": "/drive <Initiative> resolves topological order for local docs/initiatives/*.md and GitHub Parent Issues and runs unblocked non-critical Slices serially in place with zero extra git worktrees or branch switches (tests/local-initiative.test.ts, tests/pi-canary-assurance-continuation.test.ts).",
+        "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/local-initiative.test.ts\",\n      \"tests/pi-canary-assurance-continuation.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+      },
+      {
+        "id": "V12-S3-A2",
+        "assertion": "Under single upfront Initiative authorization, each settled done Slice invokes commitSettledDelivery on exact scoped paths (imm(<slice-id>): settled delivery) advancing HEAD without pushing or touching unrelated unstaged files, while standalone single-task manual remains uncommitted (tests/workflow-autocommit.test.ts).",
+        "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/workflow-autocommit.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+      },
+      {
+        "id": "V12-S3-A3",
+        "assertion": "Serial execution halts immediately on QA failure, Review rework, commit hook failure, critical Slice, or dirty conflict without enrolling downstream Slices, and derived Host bundle checks exit 0.",
+        "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun test tests/pi-canary-assurance-continuation.test.ts && bun scripts/sync-dist-docs.ts --check && bun scripts/build-claude-plugin.ts --check && bun scripts/build-antigravity-plugin.ts --check\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+      }
+    ],
+    "scope_hint": [
+      "docs/initiatives/v12-foreground-simplification.md",
+      "docs/plans/v12-foreground-simplification-s3.intent.json",
+      "docs/specs/v12-foreground-simplification.spec.md",
+      "plugins/immune-brain-antigravity",
+      "plugins/immune-brain/.pi-extension",
+      "plugins/immune-brain/dist",
+      "plugins/immune-brain/runtime/antigravity",
+      "plugins/immune-brain/runtime/assurance/workflow_autocommit.ts",
+      "plugins/immune-brain/runtime/claude",
+      "plugins/immune-brain/runtime/github_issue_tracker.ts",
+      "plugins/immune-brain/runtime/host-core",
+      "plugins/immune-brain/runtime/local_initiative.ts",
+      "plugins/immune-brain/skills/drive",
+      "tests"
+    ],
+    "risk": "material",
+    "revision": 1,
+    "owner": "user"
+  },
+  "intent_ref": {
+    "path": "docs/plans/v12-foreground-simplification-s3.intent.json",
+    "content_hash": "sha256:b718d8782a6dbf7abfeb566790f2415ab1cfc8d8d47710a4a55cfed8f487654a"
+  },
+  "lifecycle": "done",
+  "artifact_state": "frozen",
+  "baseline": "sha256:b718d8782a6dbf7abfeb566790f2415ab1cfc8d8d47710a4a55cfed8f487654a",
+  "git_base_head": "bc916a23b5772a09bffb9295dc81444372c41e4c",
+  "attestations": [
+    {
+      "id": "approval-qa-09a63d4f",
+      "kind": "qa",
+      "authority_role": "qa",
+      "task_revision": 1,
+      "intent_content_hash": "sha256:b718d8782a6dbf7abfeb566790f2415ab1cfc8d8d47710a4a55cfed8f487654a",
+      "diff_hash": "sha256:17bc760c90f253353a78c7d5d2052790a1a8cfcf7d217d3bc8ea1ef755490604",
+      "actor_id": "deterministic-qa",
+      "summary": "all 4 project verification check(s) passed; execution=sha256:179171cc328cee031d33ff871a7769a97f08448e4ba1c0beedd9b74e57c0b648",
+      "acceptance_results": [
+        {
+          "acceptance_id": "V12-S3-A1",
+          "status": "passed",
+          "summary": "host-attested QA: all 4 project verification check(s) passed; execution=sha256:179171cc328cee031d33ff871a7769a97f08448e4ba1c0beedd9b74e57c0b648"
+        },
+        {
+          "acceptance_id": "V12-S3-A2",
+          "status": "passed",
+          "summary": "host-attested QA: all 4 project verification check(s) passed; execution=sha256:179171cc328cee031d33ff871a7769a97f08448e4ba1c0beedd9b74e57c0b648"
+        },
+        {
+          "acceptance_id": "V12-S3-A3",
+          "status": "passed",
+          "summary": "host-attested QA: all 4 project verification check(s) passed; execution=sha256:179171cc328cee031d33ff871a7769a97f08448e4ba1c0beedd9b74e57c0b648"
+        }
+      ]
+    },
+    {
+      "id": "approval-review-c1f96f6c",
+      "kind": "review",
+      "authority_role": "reviewer",
+      "task_revision": 1,
+      "intent_content_hash": "sha256:b718d8782a6dbf7abfeb566790f2415ab1cfc8d8d47710a4a55cfed8f487654a",
+      "diff_hash": "sha256:17bc760c90f253353a78c7d5d2052790a1a8cfcf7d217d3bc8ea1ef755490604",
+      "actor_id": "cli:pi:57b09b41-1a4e-42c5-999c-7fbc533fedfc",
+      "summary": "Blast radius high: Enrollment/commit authority seam (host-core/runtime.ts serial session, workflow_autocommit.ts commitSettledDelivery, antigravity lane_guard serial grant) plus derived Host bundles; A1-A3 are satisfied by deterministic topological queue planning, one upfront gate with per-Slice scoped settle commits advancing HEAD (hooks run, no push, unrelated dirt preserved, standalone manual still uncommitted) and immediate halts on qa/rework/hook/critical/dirty, with tests asserting each negative case. Twelve antigravity/dist paths cleared by declared derived-bundle proof (unchanged docs/agents/derived-files.json entries, all changed non-derived sources read, A3 verification descriptor runs build-claude-plugin.ts --check and build-antigravity-plugin.ts --check with settled QA pass, both bundles carry the new serial identifiers).",
+      "acceptance_results": [],
+      "review_revision": {
+        "contract": "assurance_kernel/review_revision_identity/v2",
+        "base_head": "bc916a23b5772a09bffb9295dc81444372c41e4c",
+        "review_commit": "763fb771a76eea16a86e82ea8bbdc1e8d00e8070"
+      },
+      "reviewer_verdict_sha256": "sha256:2e90a6a40ee3e42bb625f6e323d695499d0f17ca9b2e5e115291021ca17cf522"
+    }
+  ],
+  "findings": [],
+  "history": [
+    {
+      "id": "freeze_artifacts:v12-foreground-simplification-s3:2026-12-02T11:22:58.878Z",
+      "at": "2026-12-02T11:22:58.878Z",
+      "type": "freeze_artifacts",
+      "from_state": "active:active",
+      "to_state": "active:frozen",
+      "reason": "TaskIntent frozen in place at docs/plans/v12-foreground-simplification-s3.intent.json"
+    },
+    {
+      "id": "record_approval:v12-foreground-simplification-s3:2026-12-02T11:24:14.884Z",
+      "at": "2026-12-02T11:24:14.884Z",
+      "type": "record_approval",
+      "from_state": "active:frozen",
+      "to_state": "active:frozen",
+      "reason": "approval-qa-09a63d4f\naction_v2_sha256:76c4ef3191f1d68baa5f83a03df77423be2f0954332b60ce162571c64f0f81ed",
+      "authority": {
+        "authority_kind": "qa",
+        "actor_id": "deterministic-qa",
+        "confirmation_ref": "antigravity:deterministic-qa",
+        "issued_at": "2026-12-02T11:24:14.884Z"
+      }
+    },
+    {
+      "id": "record_approval:v12-foreground-simplification-s3:2026-12-02T11:56:34.604Z",
+      "at": "2026-12-02T11:56:34.604Z",
+      "type": "record_approval",
+      "from_state": "active:frozen",
+      "to_state": "active:frozen",
+      "reason": "approval-review-c1f96f6c\naction_v2_sha256:75448e23215973c5b2c56e860e4abfc1d302763ab7fc7ff69f2a10076a113293",
+      "authority": {
+        "authority_kind": "review",
+        "actor_id": "cli:pi:57b09b41-1a4e-42c5-999c-7fbc533fedfc",
+        "confirmation_ref": "antigravity:cli:pi:57b09b41-1a4e-42c5-999c-7fbc533fedfc",
+        "issued_at": "2026-12-02T11:56:34.604Z"
+      },
+      "review_started_at": "2026-12-02T11:24:19.643Z",
+      "review_submitted_at": "2026-12-02T11:56:33.477Z",
+      "reviewer_model": "auto/deepseek-v4.1-flash"
+    },
+    {
+      "id": "complete:v12-foreground-simplification-s3:2026-12-02T11:56:37.983Z",
+      "at": "2026-12-02T11:56:37.983Z",
+      "type": "complete",
+      "from_state": "active:frozen",
+      "to_state": "done:frozen",
+      "reason": "action_v2_sha256:8242876664604aa86295a07eaa609f983b3683957504abf4a201e81d028a14b0"
+    }
+  ]
+}

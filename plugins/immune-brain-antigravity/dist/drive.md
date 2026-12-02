@@ -22,10 +22,25 @@ active and what it waits for. The notice resumes nothing. Read the current
 Host's `status` projection first and verify the exact active backend claim,
 TaskIntent, and TaskRecord. Invalid or contradictory projections fail closed. A
 candidate TaskIntent is not Enrollment authority. A Parent Issue is not a
-`drive` target: no batch runs inside Immune-Brain (ADR 0043 Slice 3), so name
-its first unblocked Child instead and drive each Child in dependency order. A
-Child entry verifies prerequisite settlement and integration before its
-single-task native gate; it starts no other Slice.
+`drive` target: no batch runs inside Immune-Brain (ADR 0043 Slice 3), so for
+single-task routing name its first unblocked Child instead and drive each Child
+in dependency order. For explicit `/drive <Initiative>` serial execution
+(targeting a local `docs/initiatives/<slug>.md` or a GitHub Parent Issue, ADR
+0044 D7): resolve deterministic topological order over the carrier's Slices,
+queue unblocked non-`critical` Slices ahead of any `critical` Slice (without
+creating extra `git worktree` checkouts or switching branches), preflight clean
+scope before prompting, open **one** upfront native confirmation via `enroll`
+with parameter `initiative_slug`, then execute each queued Slice serially in
+place. After each Slice settles `done`, `commitSettledDelivery` creates one
+local path-scoped `imm(<slice-id>): settled delivery` commit advancing `HEAD`
+for the next Slice while running Git hooks normally, leaving unrelated unstaged
+baseline files untouched, and never pushing. Standalone single-task entries
+under `Git integration: manual` remain uncommitted by default. Serial execution
+halts immediately without enrolling downstream Slices if any Slice hits a QA
+failure, Review rework, commit hook rejection, a `critical` Slice (which
+requires an explicit single-task human turn), or a dirty conflict. A Child
+entry verifies prerequisite settlement and integration before its single-task
+native gate; it starts no other Slice.
 
 Every new single-task `drive` entry runs in place in the current worktree
 (Spec retire-unattended-batch D2), including a GitHub Initiative Child entry.

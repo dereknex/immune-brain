@@ -11,7 +11,7 @@
 // Verification: `bun test tests/dual-host-assurance-conformance.test.ts -t 'runtime composition'`.
 
 import { stagePlanningArtifactTransition, type VerdictAuthority } from "../assurance/verdict_authority";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 
@@ -59,7 +59,16 @@ import { applyScopeRiskFloor, readRiskFloor } from "../kernel/risk_floor";
 import { inspectSpecBinding } from "../kernel/spec_binding";
 import { preparePiCanary } from "../assurance/enrollment";
 import { reconcileKernelAuthority, repairKernelAuthority } from "../kernel/storage";
-import { withSettleCommit } from "../assurance/workflow_autocommit";
+import { withSettleCommit, type SettleCommitResult } from "../assurance/workflow_autocommit";
+import {
+	normalizeInitiativeSlug,
+	observeInitiative,
+	planSerialInitiativeQueue,
+	type InitiativeObservationReader,
+	type SerialInitiativePlan,
+	type SerialInitiativeQueueItem,
+	type SerialInitiativeSliceStatus,
+} from "../local_initiative";
 import { runDeterministicQa } from "../assurance/qa";
 import { taskDeliveryIdentity } from "../workspace_scope";
 import { deriveAuthorizationOperation, reviewRetryNotice } from "../authorization_operation";
@@ -335,6 +344,122 @@ export interface HostRuntimeOptions {
 	requestConfirmation?: NativeConfirmationPort;
 }
 
+export type SerialInitiativeHaltReason =
+	| "qa_failed"
+	| "review_rework"
+	| "review_blocked"
+	| "commit_failed"
+	| "critical_slice"
+	| "dirty_conflict"
+	| "awaiting_user"
+	| "user_cancelled"
+	| "stopped"
+	| "enrollment_refused";
+
+export interface SerialInitiativeCompletedSlice {
+	task_id: string;
+	slice_id: string;
+	commit: string;
+	paths: string[];
+}
+
+export interface SerialInitiativeSessionSummary {
+	initiative_id: string;
+	carrier: "local" | "github";
+	plan_digest: string;
+	cursor: number;
+	queue_length: number;
+	completed: SerialInitiativeCompletedSlice[];
+	halted: { reason: SerialInitiativeHaltReason; task_id: string; detail: string } | null;
+}
+
+export interface SerialInitiativeCallbacks {
+	readInitiative?: InitiativeObservationReader;
+	executeSlice: (slice: SerialInitiativeQueueItem, context: { cwd: string; head: string }) => Promise<void> | void;
+	reviewSlice?: (
+		slice: SerialInitiativeQueueItem,
+		advanceResult: Record<string, unknown>,
+	) => Promise<unknown> | unknown;
+	verifySlice?: (
+		slice: SerialInitiativeQueueItem,
+		reviewResult: Record<string, unknown>,
+	) => Promise<string | undefined> | string | undefined;
+}
+
+export interface SerialInitiativeRunResult {
+	contract: "immune_brain/serial_initiative_result/v1";
+	initiative_id: string;
+	carrier: "local" | "github";
+	plan_digest: string;
+	state: "completed" | "halted";
+	halt_reason: SerialInitiativeHaltReason | null;
+	halted_task_id: string | null;
+	detail: string | null;
+	completed: SerialInitiativeCompletedSlice[];
+	remaining: SerialInitiativeSliceStatus[];
+}
+
+interface SerialInitiativeSession {
+	initiative_id: string;
+	carrier: "local" | "github";
+	workspace: string;
+	request_id: string;
+	plan_digest: string;
+	queue: SerialInitiativeQueueItem[];
+	ordered: SerialInitiativeSliceStatus[];
+	halted_at: SerialInitiativePlan["halted_at"];
+	cursor: number;
+	completed: SerialInitiativeCompletedSlice[];
+	halted: { reason: SerialInitiativeHaltReason; task_id: string; detail: string } | null;
+}
+
+function classifyDirtyDiagnostic(detail: string): boolean {
+	return /baseline_dirt_modified|workspace_not_clean|dirty|protected_input_or_output_drift/i.test(detail);
+}
+
+function classifySerialHaltFromResult(
+	taskId: string,
+	result: Record<string, unknown>,
+): { reason: SerialInitiativeHaltReason; task_id: string; detail: string } | null {
+	const state = result.state;
+	const operation = result.operation;
+	const summary = typeof result.summary === "string" ? result.summary : "";
+	const reasonText = typeof result.reason === "string" ? result.reason : "";
+	const recoveryError = typeof result.recovery_error === "string" ? result.recovery_error : "";
+	const diag = [summary, reasonText, recoveryError].filter(Boolean).join("; ");
+	if (state === "rework") {
+		return {
+			reason: operation === "qa" ? "qa_failed" : "review_rework",
+			task_id: taskId,
+			detail: diag || (operation === "qa" ? "deterministic QA requested rework" : "Review requested rework"),
+		};
+	}
+	if (state === "awaiting_user") {
+		return { reason: "awaiting_user", task_id: taskId, detail: diag || "awaiting literal-user decision" };
+	}
+	if (state === "cancelled") {
+		return { reason: "user_cancelled", task_id: taskId, detail: diag || "cancelled" };
+	}
+	if (state === "stopped") {
+		return { reason: "stopped", task_id: taskId, detail: diag || "task stopped" };
+	}
+	if (
+		state === "failed"
+		|| state === "blocked"
+		|| state === "review_preparation_failed"
+		|| state === "settlement_unknown"
+	) {
+		if (classifyDirtyDiagnostic(diag)) {
+			return { reason: "dirty_conflict", task_id: taskId, detail: diag || "dirty conflict" };
+		}
+		if (operation === "qa" || /\bqa\b/i.test(diag)) {
+			return { reason: "qa_failed", task_id: taskId, detail: diag || "deterministic QA failed" };
+		}
+		return { reason: "review_blocked", task_id: taskId, detail: diag || `blocked (${String(state)})` };
+	}
+	return null;
+}
+
 /**
  * One Host's adapter runtime. Every host-neutral step — Kernel operations and
  * native gate plumbing — lives here; the adapter supplies a
@@ -357,6 +482,8 @@ export class HostRuntime {
 	private mutationRegistry: MutationAuthorityRegistry | null = null;
 	private enrollmentRegistry = createEnrollmentAuthorityRegistry();
 	private app: ReturnType<typeof createCanaryApplication> | null = null;
+	/** Ephemeral serial Initiative frontier; never persisted as a second workflow store (ADR 0044 D7). */
+	private serialInitiative: SerialInitiativeSession | null = null;
 
 	constructor(readonly profile: HostRuntimeProfile, options: HostRuntimeOptions) {
 		this.cwd = options.cwd;
@@ -406,7 +533,23 @@ export class HostRuntime {
 	}
 
 	async shutdown(): Promise<void> {
+		this.serialInitiative = null;
 		await this.coordinator.onSessionShutdown();
+	}
+
+	/** Read-only view of the active in-memory serial Initiative session, or null. */
+	serialInitiativeState(): SerialInitiativeSessionSummary | null {
+		const session = this.serialInitiative;
+		if (!session) return null;
+		return {
+			initiative_id: session.initiative_id,
+			carrier: session.carrier,
+			plan_digest: session.plan_digest,
+			cursor: session.cursor,
+			queue_length: session.queue.length,
+			completed: session.completed.map((item) => ({ ...item, paths: [...item.paths] })),
+			halted: session.halted ? { ...session.halted } : null,
+		};
 	}
 
 	/**
@@ -457,7 +600,8 @@ export class HostRuntime {
 		reworkExits?: ReworkExitsReadiness;
 		verifierDispute?: NativeConfirmationInput["verifierDispute"];
 		reviewRetryNotice?: string;
-	} = {}): Promise<{ confirmation_ref: string; reworkChoice?: ReworkChoice; verifierChoice?: NativeConfirmationResult["verifierChoice"] }> {
+		initiativeSerial?: NativeConfirmationInput["initiativeSerial"];
+	} = {}): Promise<{ requestId: string; confirmation_ref: string; reworkChoice?: ReworkChoice; verifierChoice?: NativeConfirmationResult["verifierChoice"] }> {
 		throwIfCancelled(meta.signal);
 		const probe = this.probeHost();
 		if (!probe.ok) throw new NativeAuthorityError("unsupported_host", probe.reason);
@@ -470,14 +614,16 @@ export class HostRuntime {
 		throwIfCancelled(meta.signal);
 		const gate = evaluateNativeGate({ operation, interactive, decision: result.decision });
 		if (!gate.ok) throw gate.error;
-		const { reworkExits: _exits, verifierDispute: _dispute, ...refBinding } = binding;
+		const { reworkExits: _exits, verifierDispute: _dispute, initiativeSerial, ...refBinding } = binding;
 		return {
+			requestId: result.requestId,
 			confirmation_ref: this.profile.confirmationRef({
 				connectionId: meta.sessionId,
 				toolCallId: meta.toolCallId,
 				requestId: result.requestId,
 				operation,
 				taskId: meta.taskId,
+				...(initiativeSerial ? { initiativeSlug: initiativeSerial.initiativeId, planDigest: initiativeSerial.planDigest } : {}),
 				...refBinding,
 			}),
 			...(result.reworkChoice ? { reworkChoice: result.reworkChoice } : {}),
@@ -495,14 +641,55 @@ export class HostRuntime {
 		return projectAssurance(this.cwd, taskId, nextScope ? nextScopeDiffProvider(nextScope) : diffSnapshotOf);
 	}
 
-	/**
-	 * In-place Enrollment of one validated TaskIntent in this workspace. Every
-	 * refusal the Kernel can foresee is raised before the native gate opens, so
-	 * the user never confirms a task that cannot commit; the Kernel then
-	 * recomputes the confirmed preparation digest under its store lock.
-	 */
-	async enroll(taskId: string, meta: ToolMeta) {
-		const now = new Date().toISOString();
+	private isSerialAuthorizedSlice(taskId: string): boolean {
+		const session = this.serialInitiative;
+		if (!session || session.halted) return false;
+		const current = session.queue[session.cursor];
+		return current?.task_id === taskId;
+	}
+
+	private observeSerialSliceResult<T>(taskId: string, result: T): T {
+		const session = this.serialInitiative;
+		if (!session || result === null || typeof result !== "object") return result;
+		const current = session.queue[session.cursor];
+		if (current?.task_id !== taskId) return result;
+
+		const recordObj = result as Record<string, unknown>;
+		const lifecycle = (recordObj.record as { lifecycle?: unknown } | undefined)?.lifecycle;
+		if (recordObj.state === "completed" || lifecycle === "done") {
+			const settle = recordObj.settle_commit as SettleCommitResult | undefined;
+			if (!settle || !settle.committed) {
+				session.halted = {
+					reason: "commit_failed",
+					task_id: taskId,
+					detail: settle && !settle.committed ? settle.reason : "serial Initiative slice did not create a settle commit",
+				};
+			} else {
+				session.completed.push({
+					task_id: current.task_id,
+					slice_id: current.slice_id,
+					commit: settle.commit,
+					paths: [...settle.paths],
+				});
+				session.cursor += 1;
+				if (session.cursor === session.queue.length && session.halted_at) {
+					session.halted = {
+						reason: session.halted_at.status === "critical_stop" ? "critical_slice" : "enrollment_refused",
+						task_id: session.halted_at.task_id,
+						detail: session.halted_at.status === "critical_stop"
+							? `critical Slice ${session.halted_at.slice_id} (${session.halted_at.task_id}) requires explicit human confirmation`
+							: session.halted_at.reason,
+					};
+				}
+			}
+		} else {
+			const halt = classifySerialHaltFromResult(taskId, recordObj);
+			if (halt) session.halted = halt;
+		}
+		return { ...recordObj, serial_initiative: this.serialInitiativeState() } as T;
+	}
+
+	private preflightSliceEnrollment(taskId: string, now: string) {
 		const preparation = preparePiCanary(this.cwd, { task_id: taskId, now });
 		// No TaskRecord exists yet, so the sidecar path comes from the preparation's own read.
 		const { intent, intent_ref, content_hash } = readTaskIntent(this.cwd, taskId, preparation.intent?.path);
@@ -519,34 +706,22 @@ export class HostRuntime {
 		const dirt = singleTaskEnrollmentDirt(this.cwd, intent_ref.path, intent);
 		if (dirt.length > 0) throw new EnrollmentRehearsalError([`workspace_not_clean: ${dirt.join(", ")}`]);
 		const projectedRisk = applyScopeRiskFloor(intent, readRiskFloor(this.cwd)).risk;
-		let confirmationRef: string;
-		if (projectedRisk === "routine" && meta.entryToken) {
-			if (this.previewing) return null as never;
-			confirmationRef = this.profile.confirmationRef({
-				connectionId: meta.sessionId,
-				toolCallId: meta.toolCallId,
-				requestId: entryTokenRequestId(meta.entryToken),
-				operation: "enroll",
-				taskId,
-				intentRevision: preparation.intent.revision,
-				intentContentHash: preparation.intent.content_hash,
-				bindingDigest: preparation.digest,
-			});
-		} else {
-			const gate = await this.gate("enroll", { ...meta, taskId }, {
-				risk: intent.risk,
-				intentRevision: preparation.intent.revision,
-				intentContentHash: preparation.intent.content_hash,
-				bindingDigest: preparation.digest,
-				gitBaseNotice: `Goal: ${intent.goal}\nGit base: ${preparation.git_base_head} (implemented in this workspace)`,
-			});
-			confirmationRef = gate.confirmation_ref;
-		}
+		return { preparation, intent, projectedRisk };
+	}
+
+	private async commitSliceEnrollment(
+		taskId: string,
+		preflight: ReturnType<HostRuntime["preflightSliceEnrollment"]>,
+		confirmationRef: string,
+		now: string,
+		signal?: AbortSignal,
+	) {
+		const { preparation } = preflight;
 		const capabilityBinding: EnrollmentCapabilityBinding = {
 			task_id: taskId,
-			intent_path: preparation.intent.path,
-			intent_revision: preparation.intent.revision,
-			intent_content_hash: preparation.intent.content_hash,
+			intent_path: preparation.intent!.path,
+			intent_revision: preparation.intent!.revision,
+			intent_content_hash: preparation.intent!.content_hash,
 			preparation_digest: preparation.digest,
 			actor_id: LITERAL_USER_ACTOR_ID,
 			confirmation_ref: confirmationRef,
@@ -556,26 +731,434 @@ export class HostRuntime {
 			binding: capabilityBinding,
 			confirmation: { source: "user_session" },
 			now,
-			checkpoint: () => !meta.signal?.aborted,
+			checkpoint: () => !signal?.aborted,
 		});
 		if (outcome.outcome === "cancelled") throw new NativeAuthorityError("user_cancelled", "enrollment cancelled before commit");
+	}
+
+	private buildSerialConfirmationPayload(plan: SerialInitiativePlan): NonNullable<NativeConfirmationInput["initiativeSerial"]> {
+		return {
+			initiativeId: plan.initiative_id,
+			carrier: plan.carrier,
+			planDigest: plan.plan_digest,
+			queue: plan.queue.map((item) => ({ taskId: item.task_id, sliceId: item.slice_id, risk: item.risk })),
+			haltedAt: plan.halted_at
+				? { taskId: plan.halted_at.task_id, sliceId: plan.halted_at.slice_id, reason: plan.halted_at.reason }
+				: null,
+		};
+	}
+
+	/**
+	 * In-place Enrollment of one validated TaskIntent in this workspace. Every
+	 * refusal the Kernel can foresee is raised before the native gate opens, so
+	 * the user never confirms a task that cannot commit; the Kernel then
+	 * recomputes the confirmed preparation digest under its store lock.
+	 */
+	async enroll(taskId: string, meta: ToolMeta) {
+		const now = new Date().toISOString();
+		if (meta.initiativeSlug) {
+			const slug = normalizeInitiativeSlug(meta.initiativeSlug);
+			const workspace = realpathSync(this.cwd);
+			const existing = this.serialInitiative;
+			if (existing && (existing.initiative_id !== slug || existing.workspace !== workspace)) {
+				throw new EnrollmentRehearsalError([
+					`serial_initiative_conflict: active serial session owns ${existing.initiative_id}; halt or finish it before starting ${slug}`,
+				]);
+			}
+			if (existing) {
+				if (existing.halted) {
+					throw new EnrollmentRehearsalError([`serial_initiative_halted: ${existing.halted.reason}: ${existing.halted.detail}`]);
+				}
+				const expected = existing.queue[existing.cursor];
+				if (!expected || expected.task_id !== taskId) {
+					throw new EnrollmentRehearsalError([
+						`serial_initiative_order_mismatch: expected ${expected?.task_id ?? "none"}, got ${taskId}`,
+					]);
+				}
+				const preflight = this.preflightSliceEnrollment(taskId, now);
+				if (preflight.projectedRisk === "critical") {
+					existing.halted = {
+						reason: "critical_slice",
+						task_id: taskId,
+						detail: `critical Slice ${expected.slice_id} (${taskId}) requires explicit human confirmation`,
+					};
+					throw new EnrollmentRehearsalError([`critical_slice_requires_human: ${existing.halted.detail}`]);
+				}
+				if (preflight.preparation.intent!.content_hash !== expected.intent_content_hash) {
+					existing.halted = {
+						reason: "enrollment_refused",
+						task_id: taskId,
+						detail: `TaskIntent for ${taskId} changed after upfront serial Initiative confirmation`,
+					};
+					throw new EnrollmentRehearsalError([existing.halted.detail]);
+				}
+				if (this.previewing) return null as never;
+				const confirmationRef = this.profile.confirmationRef({
+					connectionId: meta.sessionId,
+					toolCallId: meta.toolCallId,
+					requestId: existing.request_id,
+					operation: "enroll",
+					taskId,
+					initiativeSlug: existing.initiative_id,
+					intentRevision: preflight.preparation.intent!.revision,
+					intentContentHash: preflight.preparation.intent!.content_hash,
+					bindingDigest: preflight.preparation.digest,
+					planDigest: existing.plan_digest,
+				});
+				await this.commitSliceEnrollment(taskId, preflight, confirmationRef, now, meta.signal);
+				return {
+					...(await this.status(taskId)),
+					state: "enrolled" as const,
+					task_id: taskId,
+					serial_initiative: this.serialInitiativeState(),
+				};
+			}
+
+			const observation = await observeInitiative(this.cwd, slug);
+			const plan = planSerialInitiativeQueue(this.cwd, observation);
+			if (plan.queue.length === 0) {
+				if (plan.halted_at?.status === "critical_stop") {
+					throw new EnrollmentRehearsalError([
+						`critical_slice_requires_human: critical Slice ${plan.halted_at.slice_id} (${plan.halted_at.task_id}) requires explicit single-task human confirmation`,
+					]);
+				}
+				throw new EnrollmentRehearsalError([plan.halted_at?.reason ?? `Initiative ${slug} has no enrollable non-critical Slice`]);
+			}
+			const first = plan.queue[0]!;
+			if (first.task_id !== taskId) {
+				throw new EnrollmentRehearsalError([`serial_initiative_order_mismatch: expected ${first.task_id}, got ${taskId}`]);
+			}
+			const preflight = this.preflightSliceEnrollment(taskId, now);
+			if (preflight.projectedRisk === "critical") {
+				throw new EnrollmentRehearsalError([
+					`critical_slice_requires_human: critical Slice ${first.slice_id} (${taskId}) requires explicit single-task human confirmation`,
+				]);
+			}
+			const gate = await this.gate("enroll", { ...meta, taskId, initiativeSlug: plan.initiative_id }, {
+				risk: preflight.projectedRisk,
+				intentRevision: preflight.preparation.intent!.revision,
+				intentContentHash: preflight.preparation.intent!.content_hash,
+				bindingDigest: preflight.preparation.digest,
+				gitBaseNotice: `Goal: ${preflight.intent.goal}\nGit base: ${preflight.preparation.git_base_head} (serial Initiative ${plan.initiative_id}: ${plan.queue.length} slice(s))`,
+				initiativeSerial: this.buildSerialConfirmationPayload(plan),
+			});
+			this.serialInitiative = {
+				initiative_id: plan.initiative_id,
+				carrier: plan.carrier,
+				workspace,
+				request_id: gate.requestId,
+				plan_digest: plan.plan_digest,
+				queue: plan.queue,
+				ordered: plan.ordered,
+				halted_at: plan.halted_at,
+				cursor: 0,
+				completed: [],
+				halted: null,
+			};
+			try {
+				await this.commitSliceEnrollment(taskId, preflight, gate.confirmation_ref, now, meta.signal);
+			} catch (error) {
+				this.serialInitiative = null;
+				throw error;
+			}
+			return {
+				...(await this.status(taskId)),
+				state: "enrolled" as const,
+				task_id: taskId,
+				serial_initiative: this.serialInitiativeState(),
+			};
+		}
+
+		const preflight = this.preflightSliceEnrollment(taskId, now);
+		const { preparation, intent, projectedRisk } = preflight;
+		let confirmationRef: string;
+		if (projectedRisk === "routine" && meta.entryToken) {
+			if (this.previewing) return null as never;
+			confirmationRef = this.profile.confirmationRef({
+				connectionId: meta.sessionId,
+				toolCallId: meta.toolCallId,
+				requestId: entryTokenRequestId(meta.entryToken),
+				operation: "enroll",
+				taskId,
+				intentRevision: preparation.intent!.revision,
+				intentContentHash: preparation.intent!.content_hash,
+				bindingDigest: preparation.digest,
+			});
+		} else {
+			const gate = await this.gate("enroll", { ...meta, taskId }, {
+				risk: intent.risk,
+				intentRevision: preparation.intent!.revision,
+				intentContentHash: preparation.intent!.content_hash,
+				bindingDigest: preparation.digest,
+				gitBaseNotice: `Goal: ${intent.goal}\nGit base: ${preparation.git_base_head} (implemented in this workspace)`,
+			});
+			confirmationRef = gate.confirmation_ref;
+		}
+		await this.commitSliceEnrollment(taskId, preflight, confirmationRef, now, meta.signal);
 		return { ...(await this.status(taskId)), state: "enrolled" as const, task_id: taskId };
 	}
 
 	async advance(taskId: string, signal?: AbortSignal, _meta?: ToolMeta) {
-		return withSettleCommit(this.cwd, taskId, await this.withTerminalTracker(taskId, await this.coordinator.advance(taskId, { cwd: this.cwd }, signal)), signal);
+		const serialAuthorized = this.isSerialAuthorizedSlice(taskId);
+		const settled = withSettleCommit(
+			this.cwd,
+			taskId,
+			await this.withTerminalTracker(taskId, await this.coordinator.advance(taskId, { cwd: this.cwd }, signal)),
+			{ signal, sequentialInitiativeAuthorized: serialAuthorized },
+		);
+		return this.observeSerialSliceResult(taskId, settled);
 	}
 
 	async submitReview(taskId: string, verdictInput: unknown, meta?: ToolMeta) {
-		return withSettleCommit(this.cwd, taskId, await this.withTerminalTracker(
+		const serialAuthorized = this.isSerialAuthorizedSlice(taskId);
+		const settled = withSettleCommit(
+			this.cwd,
 			taskId,
-			await submitHostReview(this.reviewHost, this.coordinator, { cwd: this.cwd }, taskId, verdictInput),
-		), meta?.signal);
+			await this.withTerminalTracker(
+				taskId,
+				await submitHostReview(this.reviewHost, this.coordinator, { cwd: this.cwd }, taskId, verdictInput),
+			),
+			{ signal: meta?.signal, sequentialInitiativeAuthorized: serialAuthorized },
+		);
+		return this.observeSerialSliceResult(taskId, settled);
 	}
 
 	async submitVerification(taskId: string, result: string | undefined, meta?: ToolMeta) {
-		return withSettleCommit(this.cwd, taskId, await this.withTerminalTracker(taskId,
-			await this.coordinator.submitVerification(taskId, { cwd: this.cwd }, result)), meta?.signal);
+		const serialAuthorized = this.isSerialAuthorizedSlice(taskId);
+		const settled = withSettleCommit(
+			this.cwd,
+			taskId,
+			await this.withTerminalTracker(taskId, await this.coordinator.submitVerification(taskId, { cwd: this.cwd }, result)),
+			{ signal: meta?.signal, sequentialInitiativeAuthorized: serialAuthorized },
+		);
+		return this.observeSerialSliceResult(taskId, settled);
+	}
+
+	/**
+	 * Execute unblocked non-critical Initiative slices serially in place on the
+	 * current branch under one upfront native confirmation, committing each settled
+	 * slice to advance HEAD and halting immediately on any QA/Review/hook/dirt/critical blocker.
+	 */
+	async runSerialInitiative(
+		initiativeId: string,
+		meta: Omit<ToolMeta, "taskId"> & { taskId?: string },
+		callbacks: SerialInitiativeCallbacks,
+	): Promise<SerialInitiativeRunResult> {
+		const slug = normalizeInitiativeSlug(initiativeId);
+		const observation = callbacks.readInitiative
+			? await callbacks.readInitiative(this.cwd, slug)
+			: await observeInitiative(this.cwd, slug);
+		const plan = planSerialInitiativeQueue(this.cwd, observation);
+		const remainingFrom = (completedIds: Set<string>) =>
+			plan.ordered.filter((item) => item.status !== "already_settled" && !completedIds.has(item.task_id));
+
+		if (plan.queue.length === 0) {
+			if (plan.halted_at?.status === "critical_stop") {
+				return {
+					contract: "immune_brain/serial_initiative_result/v1",
+					initiative_id: plan.initiative_id,
+					carrier: plan.carrier,
+					plan_digest: plan.plan_digest,
+					state: "halted",
+					halt_reason: "critical_slice",
+					halted_task_id: plan.halted_at.task_id,
+					detail: `critical Slice ${plan.halted_at.slice_id} (${plan.halted_at.task_id}) requires explicit human confirmation`,
+					completed: [],
+					remaining: remainingFrom(new Set()),
+				};
+			}
+			if (plan.ordered.every((item) => item.status === "already_settled")) {
+				return {
+					contract: "immune_brain/serial_initiative_result/v1",
+					initiative_id: plan.initiative_id,
+					carrier: plan.carrier,
+					plan_digest: plan.plan_digest,
+					state: "completed",
+					halt_reason: null,
+					halted_task_id: null,
+					detail: null,
+					completed: [],
+					remaining: [],
+				};
+			}
+			const firstStop = plan.halted_at;
+			return {
+				contract: "immune_brain/serial_initiative_result/v1",
+				initiative_id: plan.initiative_id,
+				carrier: plan.carrier,
+				plan_digest: plan.plan_digest,
+				state: "halted",
+				halt_reason: "enrollment_refused",
+				halted_task_id: firstStop?.task_id ?? null,
+				detail: firstStop?.reason ?? `Initiative ${plan.initiative_id} has no enrollable non-critical Slice`,
+				completed: [],
+				remaining: remainingFrom(new Set()),
+			};
+		}
+
+		const firstSlice = plan.queue[0]!;
+		const firstNow = new Date().toISOString();
+		const workspace = realpathSync(this.cwd);
+		let firstPreflight: ReturnType<HostRuntime["preflightSliceEnrollment"]>;
+		try {
+			firstPreflight = this.preflightSliceEnrollment(firstSlice.task_id, firstNow);
+		} catch (error) {
+			const detail = error instanceof Error ? error.message : String(error);
+			return {
+				contract: "immune_brain/serial_initiative_result/v1",
+				initiative_id: plan.initiative_id,
+				carrier: plan.carrier,
+				plan_digest: plan.plan_digest,
+				state: "halted",
+				halt_reason: classifyDirtyDiagnostic(detail) ? "dirty_conflict" : "enrollment_refused",
+				halted_task_id: firstSlice.task_id,
+				detail,
+				completed: [],
+				remaining: remainingFrom(new Set()),
+			};
+		}
+
+		const gate = await this.gate("enroll", { ...meta, taskId: firstSlice.task_id, initiativeSlug: plan.initiative_id }, {
+			risk: firstPreflight.projectedRisk,
+			intentRevision: firstPreflight.preparation.intent!.revision,
+			intentContentHash: firstPreflight.preparation.intent!.content_hash,
+			bindingDigest: firstPreflight.preparation.digest,
+			gitBaseNotice: `Goal: ${firstPreflight.intent.goal}\nGit base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.initiative_id}: ${plan.queue.length} slice(s))`,
+			initiativeSerial: this.buildSerialConfirmationPayload(plan),
+		});
+
+		this.serialInitiative = {
+			initiative_id: plan.initiative_id,
+			carrier: plan.carrier,
+			workspace,
+			request_id: gate.requestId,
+			plan_digest: plan.plan_digest,
+			queue: plan.queue,
+			ordered: plan.ordered,
+			halted_at: plan.halted_at,
+			cursor: 0,
+			completed: [],
+			halted: null,
+		};
+
+		try {
+			for (let index = 0; index < plan.queue.length; index += 1) {
+				const slice = plan.queue[index]!;
+				if (meta.signal?.aborted) {
+					this.serialInitiative.halted = { reason: "user_cancelled", task_id: slice.task_id, detail: "cancelled before slice" };
+					break;
+				}
+				try {
+					if (index === 0) {
+						await this.commitSliceEnrollment(slice.task_id, firstPreflight, gate.confirmation_ref, firstNow, meta.signal);
+					} else {
+						await this.enroll(slice.task_id, { ...meta, taskId: slice.task_id, initiativeSlug: plan.initiative_id });
+					}
+				} catch (error) {
+					const detail = error instanceof Error ? error.message : String(error);
+					if (!this.serialInitiative.halted) {
+						this.serialInitiative.halted = {
+							reason: error instanceof NativeAuthorityError && error.reasonCode === "user_cancelled"
+								? "user_cancelled"
+								: detail.includes("critical_slice_requires_human")
+									? "critical_slice"
+									: classifyDirtyDiagnostic(detail)
+										? "dirty_conflict"
+										: "enrollment_refused",
+							task_id: slice.task_id,
+							detail,
+						};
+					}
+					break;
+				}
+
+				const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: this.cwd, encoding: "utf8" }).trim();
+				try {
+					await callbacks.executeSlice(slice, { cwd: this.cwd, head });
+					let stepResult = await this.advance(slice.task_id, meta.signal, { ...meta, taskId: slice.task_id }) as Record<string, unknown>;
+					while (!this.serialInitiative.halted && (stepResult.state === "review_ready" || stepResult.state === "verification_ready")) {
+						if (stepResult.state === "review_ready") {
+							if (!callbacks.reviewSlice) {
+								this.serialInitiative.halted = {
+									reason: "review_blocked",
+									task_id: slice.task_id,
+									detail: `slice ${slice.task_id} requires Review`,
+								};
+								break;
+							}
+							const verdict = await callbacks.reviewSlice(slice, stepResult);
+							stepResult = await this.submitReview(slice.task_id, verdict, { ...meta, taskId: slice.task_id }) as Record<string, unknown>;
+						} else {
+							const verification = callbacks.verifySlice ? await callbacks.verifySlice(slice, stepResult) : undefined;
+							stepResult = await this.submitVerification(slice.task_id, verification, { ...meta, taskId: slice.task_id }) as Record<string, unknown>;
+						}
+					}
+					if (!this.serialInitiative.halted && stepResult.state !== "completed") {
+						this.serialInitiative.halted = classifySerialHaltFromResult(slice.task_id, stepResult) ?? {
+							reason: "review_blocked",
+							task_id: slice.task_id,
+							detail: `slice ended in non-terminal state ${String(stepResult.state)}`,
+						};
+					}
+				} catch (error) {
+					const detail = error instanceof Error ? error.message : String(error);
+					if (!this.serialInitiative.halted) {
+						this.serialInitiative.halted = {
+							reason: error instanceof NativeAuthorityError && error.reasonCode === "user_cancelled"
+								? "user_cancelled"
+								: classifyDirtyDiagnostic(detail)
+									? "dirty_conflict"
+									: "qa_failed",
+							task_id: slice.task_id,
+							detail,
+						};
+					}
+				}
+
+				if (this.serialInitiative.halted) break;
+			}
+
+			const completed = this.serialInitiative.completed.map((item) => ({ ...item, paths: [...item.paths] }));
+			const completedIds = new Set(completed.map((item) => item.task_id));
+			const halted = this.serialInitiative.halted
+				?? (plan.halted_at
+					? {
+							reason: (plan.halted_at.status === "critical_stop" ? "critical_slice" : "enrollment_refused") as SerialInitiativeHaltReason,
+							task_id: plan.halted_at.task_id,
+							detail: plan.halted_at.status === "critical_stop"
+								? `critical Slice ${plan.halted_at.slice_id} (${plan.halted_at.task_id}) requires explicit human confirmation`
+								: plan.halted_at.reason,
+						}
+					: null);
+			if (halted) {
+				return {
+					contract: "immune_brain/serial_initiative_result/v1",
+					initiative_id: plan.initiative_id,
+					carrier: plan.carrier,
+					plan_digest: plan.plan_digest,
+					state: "halted",
+					halt_reason: halted.reason,
+					halted_task_id: halted.task_id,
+					detail: halted.detail,
+					completed,
+					remaining: remainingFrom(completedIds),
+				};
+			}
+			return {
+				contract: "immune_brain/serial_initiative_result/v1",
+				initiative_id: plan.initiative_id,
+				carrier: plan.carrier,
+				plan_digest: plan.plan_digest,
+				state: "completed",
+				halt_reason: null,
+				halted_task_id: null,
+				detail: null,
+				completed,
+				remaining: [],
+			};
+		} finally {
+			this.serialInitiative = null;
+		}
 	}
 
 	/**
@@ -875,6 +1458,9 @@ export class HostRuntime {
 		// Pi Host does after its own settlement. It runs once the mutation's own
 		// try/catch has closed, so observation can never roll the staged intent back
 		// or turn a committed mutation into an exception.
+		if (op === "stop" && this.serialInitiative && this.serialInitiative.queue[this.serialInitiative.cursor]?.task_id === taskId) {
+			this.serialInitiative.halted = { reason: "stopped", task_id: taskId, detail: stopReason(extra.reason) };
+		}
 		return this.withTerminalTracker(taskId, committed);
 	}
 

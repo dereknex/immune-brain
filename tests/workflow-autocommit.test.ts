@@ -514,4 +514,43 @@ describe("settle commit under the Git integration preference (ADR 0024, SCN-4)",
 		expect(withSettleCommit(root, taskId, review)).toBe(review);
 		expect(git(root, "rev-parse", "HEAD")).toBe(base);
 	});
+
+	test("upfront serial Initiative authorization commits exact scoped paths per settled Slice even under manual while standalone manual stays uncommitted (V12-S3-A2)", () => {
+		const { root, base } = settled("manual", ".imm/state/\n.imm/config.json\n", null);
+		const outside = [observed(root, "other/staged.ts"), observed(root, "other/loose.ts")];
+		writeFileSync(join(root, "scratch.md"), "keep me unstaged\n");
+		// Standalone manual without sequentialInitiativeAuthorized commits nothing.
+		expect(commitSettledDelivery(root, taskId)).toBeNull();
+		expect(git(root, "rev-parse", "HEAD")).toBe(base);
+
+		// With sequentialInitiativeAuthorized, withSettleCommit commits only the slice's scoped paths.
+		const committed = withSettleCommit(root, taskId, { state: "completed" }, { sequentialInitiativeAuthorized: true });
+		expect(committed).toMatchObject({
+			settle_commit: {
+				mode: "serial_initiative",
+				committed: true,
+				paths: ["src/a.ts"],
+			},
+		});
+		expect(git(root, "rev-parse", "HEAD^")).toBe(base);
+		expect(git(root, "log", "-1", "--format=%s")).toBe(settleCommitSubject(taskId));
+		expect(git(root, "show", "--name-only", "--format=", "HEAD").split("\n").filter(Boolean)).toEqual(["src/a.ts"]);
+		expect([observed(root, "other/staged.ts"), observed(root, "other/loose.ts")]).toEqual(outside);
+		expect(readFileSync(join(root, "scratch.md"), "utf8")).toBe("keep me unstaged\n");
+
+		// Failing pre-commit hook under sequentialInitiativeAuthorized returns committed: false without moving HEAD.
+		const hookRepo = settled("manual", ".imm/state/\n.imm/config.json\n", null);
+		const hookPath = join(hookRepo.root, ".git/hooks/pre-commit");
+		writeFileSync(hookPath, "#!/bin/sh\necho 'hook blocked' >&2\nexit 1\n");
+		chmodSync(hookPath, 0o755);
+		const failed = withSettleCommit(hookRepo.root, taskId, { state: "completed" }, { sequentialInitiativeAuthorized: true });
+		expect(failed).toMatchObject({
+			settle_commit: {
+				mode: "serial_initiative",
+				committed: false,
+				reason: expect.stringContaining("hook blocked"),
+			},
+		});
+		expect(git(hookRepo.root, "rev-parse", "HEAD")).toBe(hookRepo.base);
+	});
 });

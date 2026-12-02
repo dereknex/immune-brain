@@ -226,9 +226,29 @@ export function commitWorkflowPaths(projectRoot: string, input: WorkflowCommitIn
 	return { committed: true, commit: git(root, ["rev-parse", "HEAD"]).trim(), paths: dirty };
 }
 
+export interface SettleCommitOptions {
+	signal?: AbortSignal;
+	sequentialInitiativeAuthorized?: boolean;
+}
+
 export type SettleCommitResult =
-	| { mode: "auto"; committed: true; commit: string; paths: string[] }
-	| { mode: "auto"; committed: false; reason: string };
+	| { mode: "auto" | "serial_initiative"; committed: true; commit: string; paths: string[] }
+	| { mode: "auto" | "serial_initiative"; committed: false; reason: string };
+
+function resolveSettleCommitOptions(signalOrOptions?: AbortSignal | SettleCommitOptions): {
+	signal?: AbortSignal;
+	sequentialInitiativeAuthorized: boolean;
+} {
+	if (!signalOrOptions) return { signal: undefined, sequentialInitiativeAuthorized: false };
+	if (typeof (signalOrOptions as AbortSignal).aborted === "boolean" || signalOrOptions instanceof AbortSignal) {
+		return { signal: signalOrOptions as AbortSignal, sequentialInitiativeAuthorized: false };
+	}
+	const opts = signalOrOptions as SettleCommitOptions;
+	return {
+		signal: opts.signal,
+		sequentialInitiativeAuthorized: opts.sequentialInitiativeAuthorized === true,
+	};
+}
 
 /** Subject of the commit `Git integration: auto` makes for a settled delivery. */
 export function settleCommitSubject(taskId: string): string {
@@ -304,25 +324,34 @@ export function stageSettledAuditPaths(projectRoot: string, taskId: string, sign
 }
 
 /**
- * Under `Git integration: auto`, commit the settled delivery of `taskId`: the
- * in-scope changed paths of its settled snapshot plus the settled run's exact
- * non-ignored exported `.imm/audit/` pair (or the audit pair alone if scoped
- * changes were already committed with matching `diff_hash`). Returns null under
- * `manual` (the default), which commits nothing. Paths are committed only while
+ * Under `Git integration: auto` or upfront serial-Initiative authorization,
+ * commit the settled delivery of `taskId`: the in-scope changed paths of its
+ * settled snapshot plus the settled run's exact non-ignored exported
+ * `.imm/audit/` pair (or the audit pair alone if scoped changes were already
+ * committed with matching `diff_hash`). Returns null under `manual` (the default)
+ * for standalone tasks, which commit nothing. Paths are committed only while
  * the current scoped identity still equals the last settled attestation, so an
  * in-scope edit after settlement is never swept into the commit. Never throws:
  * a refused commit is reported as the reason, and the settlement itself is
  * unaffected.
  */
-export function commitSettledDelivery(projectRoot: string, taskId: string, signal?: AbortSignal): SettleCommitResult | null {
+export function commitSettledDelivery(
+	projectRoot: string,
+	taskId: string,
+	signalOrOptions?: AbortSignal | SettleCommitOptions,
+): SettleCommitResult | null {
+	const { signal, sequentialInitiativeAuthorized } = resolveSettleCommitOptions(signalOrOptions);
 	let root: string;
+	let commitMode: "auto" | "serial_initiative";
 	try {
 		root = realpathSync(resolve(projectRoot));
-		if (readGitIntegrationPreference(root).mode !== "auto") return null;
+		const prefMode = readGitIntegrationPreference(root).mode;
+		if (prefMode !== "auto" && !sequentialInitiativeAuthorized) return null;
+		commitMode = prefMode === "auto" ? "auto" : "serial_initiative";
 	} catch {
 		return null;
 	}
-	const skipped = (reason: string): SettleCommitResult => ({ mode: "auto", committed: false, reason });
+	const skipped = (reason: string): SettleCommitResult => ({ mode: commitMode, committed: false, reason });
 	try {
 		const evidence = readSettledTaskEvidence(root, taskId);
 		const record = evidence?.record as (TaskDeliveryRecord & { lifecycle?: unknown; attestations?: Array<{ diff_hash?: unknown }> }) | undefined;
@@ -335,7 +364,7 @@ export function commitSettledDelivery(projectRoot: string, taskId: string, signa
 		if (candidatePaths.length === 0) return skipped("the settled delivery changed no scoped path");
 		const result = commitWorkflowPaths(root, { paths: candidatePaths, subject: settleCommitSubject(taskId), signal });
 		return result.committed
-			? { mode: "auto", ...result }
+			? { mode: commitMode, ...result }
 			: skipped("the settled delivery is already committed");
 	} catch (error) {
 		return skipped(error instanceof Error ? error.message : String(error));
@@ -344,15 +373,22 @@ export function commitSettledDelivery(projectRoot: string, taskId: string, signa
 
 /**
  * Both Hosts' completion seam: a result that settled `done` carries the
- * `settle_commit` outcome under `Git integration: auto`; under `manual`, it
- * stages only the run's non-ignored terminal audit pair and returns `result`
- * unchanged. For any non-terminal result, `result` is returned untouched.
+ * `settle_commit` outcome under `Git integration: auto` or upfront serial-
+ * Initiative authorization; under standalone `manual`, it stages only the
+ * run's non-ignored terminal audit pair and returns `result` unchanged. For any
+ * non-terminal result, `result` is returned untouched.
  */
-export function withSettleCommit<T>(root: string, taskId: string, result: T, signal?: AbortSignal): T {
+export function withSettleCommit<T>(
+	root: string,
+	taskId: string,
+	result: T,
+	signalOrOptions?: AbortSignal | SettleCommitOptions,
+): T {
 	if (result === null || typeof result !== "object" || "settle_commit" in result) return result;
 	const lifecycle = (result as { record?: { lifecycle?: unknown } }).record?.lifecycle;
 	if ((result as { state?: unknown }).state !== "completed" && lifecycle !== "done") return result;
-	const settle = commitSettledDelivery(root, taskId, signal);
+	const { signal } = resolveSettleCommitOptions(signalOrOptions);
+	const settle = commitSettledDelivery(root, taskId, signalOrOptions);
 	if (settle) return { ...result, settle_commit: settle };
 	try {
 		stageSettledAuditPaths(root, taskId, signal);

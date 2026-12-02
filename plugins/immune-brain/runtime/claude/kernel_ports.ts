@@ -100,4 +100,12 @@ export class ClaudeRuntime {
 	authorize(...args: Parameters<HostRuntime["authorize"]>): ReturnType<HostRuntime["authorize"]> {
 		return this.runtime.authorize(...args);
 	}
+
+	runSerialInitiative(...args: Parameters<HostRuntime["runSerialInitiative"]>): ReturnType<HostRuntime["runSerialInitiative"]> {
+		return this.runtime.runSerialInitiative(...args);
+	}
+
+	serialInitiativeState(): ReturnType<HostRuntime["serialInitiativeState"]> {
+		return this.runtime.serialInitiativeState();
+	}
 }

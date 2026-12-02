@@ -154,6 +154,7 @@ export function listMcpTools() {
 			type: "object",
 			properties: {
 				...(tool.name === "submit_session_result" ? {} : { task_id: { type: "string" } }),
+				...(tool.name === "enroll" ? { initiative_slug: { type: "string" } } : {}),
 				...(tool.name === "submit_session_result" ? { slot_id: { type: "string" }, result: { type: "string" } } : {}),
 				...(tool.name === "approve_breaking_intent_revision" || tool.name === "revise_intent" ? { next_intent: { type: "object" } } : {}),
 				...(tool.name === "stop" || tool.name === "request_authorization" ? { reason: { type: "string" } } : {}),
@@ -338,6 +339,7 @@ export function createMcpRuntime(profile: McpHostProfile, options: McpRuntimeOpt
 			...(meta.admissionId ? { admissionId: meta.admissionId } : {}),
 			workspace,
 			taskId,
+			...(meta.initiativeSlug ? { initiativeSlug: meta.initiativeSlug } : {}),
 			...(entryToken ? { entryToken } : {}),
 			interactive: meta.interactive ?? options.interactive ?? negotiatedInteractive,
 			signal: meta.signal,
@@ -393,7 +395,13 @@ export function createMcpRuntime(profile: McpHostProfile, options: McpRuntimeOpt
 			if (!taskId) throw new Error("task_id is required");
 			refuseSuppliedAuthority(args);
 			// Enrollment is admitted by the literal drive entry and still opens its own native gate (ADR 0025).
-			if (name === "enroll") return runtime.enroll(taskId, gatedToolMeta(name, taskId, workspace, meta));
+			if (name === "enroll") {
+				if (args.initiative_slug !== undefined && (typeof args.initiative_slug !== "string" || !args.initiative_slug.trim())) {
+					throw new Error("initiative_slug must be a non-empty string");
+				}
+				const initiativeSlug = typeof args.initiative_slug === "string" ? args.initiative_slug.trim() : undefined;
+				return runtime.enroll(taskId, gatedToolMeta(name, taskId, workspace, { ...meta, ...(initiativeSlug ? { initiativeSlug } : {}) }));
+			}
 			// Read-only status must stay usable without trusted Host evidence, so it
 			// is dispatched before the capability probe rejects unversioned hosts.
 			if (name === "status") {
@@ -703,6 +711,25 @@ export function elicitationParams(input: NativeConfirmationInput) {
 				},
 				required: ["exit"],
 			},
+		};
+	}
+	if (input.initiativeSerial) {
+		const serial = input.initiativeSerial;
+		const queueLines = serial.queue.map((item, idx) => `${idx + 1}. ${item.sliceId} (${item.taskId}, risk=${item.risk})`);
+		const details = [
+			`Operation: ${input.operation}`,
+			`Initiative: ${serial.initiativeId} (${serial.carrier})`,
+			`Plan digest: ${serial.planDigest}`,
+			`First task: ${input.taskId}`,
+			`Queue (${serial.queue.length}): ${queueLines.join("; ")}`,
+			"Mode: worktree-free serial in-place execution on current branch with scoped commitSettledDelivery per settled Slice (zero pushes, unrelated unstaged files preserved)",
+			serial.haltedAt ? `Serial stop boundary: ${serial.haltedAt.sliceId} (${serial.haltedAt.taskId}) — ${serial.haltedAt.reason}` : null,
+			input.gitBaseNotice,
+		].filter(Boolean);
+		return {
+			mode: "form",
+			message: `Authorize serial execution for Initiative ${serial.initiativeId}?\n\n${details.join("\n")}`,
+			requestedSchema: { type: "object", properties: {} },
 		};
 	}
 	const details = [

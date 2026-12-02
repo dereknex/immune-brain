@@ -3,8 +3,17 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { GithubInitiativeObservation } from "../plugins/immune-brain/runtime/github_issue_tracker";
-import { hasLocalInitiative, observeLocalInitiative } from "../plugins/immune-brain/runtime/local_initiative";
+import { canonicalIntentHash } from "../plugins/immune-brain/runtime/kernel/intent";
+import type { GhTransport, GithubInitiativeObservation } from "../plugins/immune-brain/runtime/github_issue_tracker";
+import { seedKernelRunForTest } from "./fixtures/mutation-authority-test-seam";
+import {
+	hasLocalInitiative,
+	normalizeInitiativeSlug,
+	observeInitiative,
+	observeLocalInitiative,
+	planSerialInitiativeQueue,
+	resolveInitiativeTopologicalOrder,
+} from "../plugins/immune-brain/runtime/local_initiative";
 
 const SLUG = "local-batch";
 const CONFIRMATION_TIME = "2099-01-01T00:00:00.000Z";
@@ -133,5 +142,217 @@ describe("draw-up Local carrier shape", () => {
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("serial Initiative topological order and queue planning (V12-S3-A1, V12-S3-A3)", () => {
+	it("normalizes slugs/paths and resolves deterministic topological order across local and GitHub carriers", async () => {
+		expect(normalizeInitiativeSlug("my-init")).toBe("my-init");
+		expect(normalizeInitiativeSlug("docs/initiatives/my-init.md")).toBe("my-init");
+		expect(normalizeInitiativeSlug("./docs/initiatives/my-init.md")).toBe("my-init");
+		expect(() => normalizeInitiativeSlug("../escape")).toThrow("invalid");
+		expect(() => normalizeInitiativeSlug("docs/initiatives/sub/my-init.md")).toThrow("invalid");
+
+		const localObs = {
+			contract: "immune_brain/local_initiative_observation/v1" as const,
+			initiative_id: "diamond",
+			path: "docs/initiatives/diamond.md",
+			tasks: [
+				{ task_id: "t-d", slice_id: "S4", blocked_by: ["t-b", "t-c"] },
+				{ task_id: "t-b", slice_id: "S2", blocked_by: ["t-a"] },
+				{ task_id: "t-c", slice_id: "S3", blocked_by: ["t-a"] },
+				{ task_id: "t-a", slice_id: "S1", blocked_by: [] },
+			],
+		};
+		expect(resolveInitiativeTopologicalOrder(localObs).map((t) => t.task_id)).toEqual([
+			"t-a",
+			"t-b",
+			"t-c",
+			"t-d",
+		]);
+
+		const githubObs: GithubInitiativeObservation = {
+			contract: "immune_brain/github_initiative_observation/v1",
+			initiative_id: "gh-init",
+			issue_number: 10,
+			tasks: [
+				{ task_id: "gh-2", slice_id: "S2", issue_number: 12, blocked_by: ["gh-1"] },
+				{ task_id: "gh-1", slice_id: "S1", issue_number: 11, blocked_by: [] },
+			],
+		};
+		expect(resolveInitiativeTopologicalOrder(githubObs).map((t) => t.task_id)).toEqual(["gh-1", "gh-2"]);
+
+		// observeInitiative resolves local carrier before GitHub.
+		await withRoot(CARRIER, async (root) => {
+			const obs = await observeInitiative(root, `docs/initiatives/${SLUG}.md`);
+			expect(obs.contract).toBe("immune_brain/local_initiative_observation/v1");
+		});
+
+		// Falls back to GitHub observation when local initiative file does not exist.
+		await withRoot(null, async (root) => {
+			const fakeGh: GhTransport = {
+				async run(args) {
+					const joined = args.join(" ");
+					if (joined.includes("repos/{owner}/{repo}")) {
+						return { exit_code: 0, stdout: JSON.stringify({ id: 1, full_name: "o/r" }), stderr: "", timed_out: false, output_exceeded: false };
+					}
+					if (joined.includes("/issues?state=all")) {
+						return {
+							exit_code: 0,
+							stdout: JSON.stringify([
+								{
+									id: 100,
+									number: 1,
+									html_url: "https://example.test/1",
+									title: "Parent",
+									body: "<!-- immune-brain-tracker:v1 --><!-- immune-brain:kind=initiative --><!-- immune-brain:repo-id=1 --><!-- immune-brain:initiative-id=gh-only -->",
+									state: "open",
+									state_reason: null,
+									labels: [],
+								},
+								{
+									id: 101,
+									number: 2,
+									html_url: "https://example.test/2",
+									title: "Child",
+									body: "<!-- immune-brain-tracker:v1 --><!-- immune-brain:kind=task --><!-- immune-brain:repo-id=1 --><!-- immune-brain:initiative-id=gh-only --><!-- immune-brain:slice-id=S1 --><!-- immune-brain:task-id=t-gh-1 -->",
+									state: "open",
+									state_reason: null,
+									labels: [],
+								},
+							]),
+							stderr: "",
+							timed_out: false,
+							output_exceeded: false,
+						};
+					}
+					if (joined.includes("/sub_issues")) {
+						return { exit_code: 0, stdout: JSON.stringify([{ number: 2 }]), stderr: "", timed_out: false, output_exceeded: false };
+					}
+					return { exit_code: 0, stdout: "[]", stderr: "", timed_out: false, output_exceeded: false };
+				},
+			};
+			const obs = await observeInitiative(root, "gh-only", { gh: fakeGh });
+			expect(obs.contract).toBe("immune_brain/github_initiative_observation/v1");
+			expect(obs.tasks).toEqual([{ task_id: "t-gh-1", slice_id: "S1", issue_number: 2, blocked_by: [] }]);
+		});
+	});
+
+	it("rejects dependency cycles, self-dependencies, unknown blockers, and duplicate IDs fail-closed", () => {
+		expect(() =>
+			resolveInitiativeTopologicalOrder({
+				contract: "immune_brain/local_initiative_observation/v1",
+				initiative_id: "cyc",
+				path: "docs/initiatives/cyc.md",
+				tasks: [
+					{ task_id: "a", slice_id: "S1", blocked_by: ["b"] },
+					{ task_id: "b", slice_id: "S2", blocked_by: ["a"] },
+				],
+			}),
+		).toThrow("dependency cycle");
+		expect(() =>
+			resolveInitiativeTopologicalOrder({
+				contract: "immune_brain/local_initiative_observation/v1",
+				initiative_id: "self",
+				path: "docs/initiatives/self.md",
+				tasks: [{ task_id: "a", slice_id: "S1", blocked_by: ["a"] }],
+			}),
+		).toThrow("cannot depend on itself");
+		expect(() =>
+			resolveInitiativeTopologicalOrder({
+				contract: "immune_brain/local_initiative_observation/v1",
+				initiative_id: "unk",
+				path: "docs/initiatives/unk.md",
+				tasks: [{ task_id: "a", slice_id: "S1", blocked_by: ["missing"] }],
+			}),
+		).toThrow("unknown task missing");
+		expect(() =>
+			resolveInitiativeTopologicalOrder({
+				contract: "immune_brain/local_initiative_observation/v1",
+				initiative_id: "dup",
+				path: "docs/initiatives/dup.md",
+				tasks: [
+					{ task_id: "a", slice_id: "S1", blocked_by: [] },
+					{ task_id: "a", slice_id: "S2", blocked_by: [] },
+				],
+			}),
+		).toThrow("duplicate Task");
+	});
+
+	it("skips already-settled slices, queues ready slices, stops at critical slices (including risk-floor escalated), and blocks downstream", () => {
+		withRoot(null, (root) => {
+			execFileSync("git", ["config", "user.name", "Test"], { cwd: root });
+			execFileSync("git", ["config", "user.email", "t@t"], { cwd: root });
+			mkdirSync(join(root, ".imm"), { recursive: true });
+			writeFileSync(
+				join(root, ".imm/risk-floor.json"),
+				JSON.stringify({
+					contract: "assurance_kernel/risk_floor/v1",
+					critical: { paths: ["plugins/immune-brain/runtime/kernel"] },
+				}),
+			);
+			execFileSync("git", ["add", "--", ".imm/risk-floor.json"], { cwd: root });
+			execFileSync("git", ["commit", "-qm", "init"], { cwd: root });
+			const baseHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+			const intentFor = (taskId: string, scope: string, risk: "routine" | "material" | "critical" = "routine") => ({
+				contract: "assurance_kernel/task_intent/v1" as const,
+				task_id: taskId,
+				goal: `Deliver ${taskId}`,
+				acceptance: [{ id: "A1", assertion: `Deliver ${taskId}`, verification: "{}" }],
+				scope_hint: [scope],
+				risk,
+				revision: 1,
+				owner: "user" as const,
+			});
+			// Mark local-alpha as settled done.
+			const alphaIntent = intentFor("local-alpha", "alpha/**", "routine");
+			seedKernelRunForTest(root, {
+				task_id: "local-alpha",
+				terminal: { lifecycle: "done" },
+				record: {
+					contract: "assurance_kernel/task_record/v4",
+					task_id: "local-alpha",
+					intent_snapshot: alphaIntent,
+					intent_ref: { path: "docs/plans/local-alpha.intent.json", content_hash: canonicalIntentHash(alphaIntent) },
+					lifecycle: "done",
+					artifact_state: "frozen",
+					git_base_head: baseHead,
+					baseline: `sha256:${"b".repeat(64)}`,
+					attestations: [],
+					findings: [],
+					history: [],
+				},
+			});
+			// local-gamma touches critical floor path even with declared routine.
+			const floorCritPath = "docs/plans/local-floor-crit.intent.json";
+			writeFileSync(join(root, floorCritPath), `${JSON.stringify(intentFor("local-floor-crit", "plugins/immune-brain/runtime/kernel/x.ts", "routine"), null, 2)}\n`);
+			execFileSync("git", ["add", "--", floorCritPath], { cwd: root });
+
+			const plan = planSerialInitiativeQueue(root, {
+				contract: "immune_brain/local_initiative_observation/v1",
+				initiative_id: SLUG,
+				path: `docs/initiatives/${SLUG}.md`,
+				tasks: [
+					{ task_id: "local-alpha", slice_id: "S1", blocked_by: [] },
+					{ task_id: "local-beta", slice_id: "S2", blocked_by: ["local-alpha"] },
+					{ task_id: "local-floor-crit", slice_id: "S3", blocked_by: ["local-beta"] },
+					{ task_id: "local-gamma", slice_id: "S4", blocked_by: ["local-floor-crit"] },
+				],
+			});
+			expect(plan.queue.map((item) => item.task_id)).toEqual(["local-beta"]);
+			expect(plan.ordered.map((item) => [item.task_id, item.status])).toEqual([
+				["local-alpha", "already_settled"],
+				["local-beta", "ready"],
+				["local-floor-crit", "critical_stop"],
+				["local-gamma", "blocked"],
+			]);
+			expect(plan.halted_at).toEqual({
+				task_id: "local-floor-crit",
+				slice_id: "S3",
+				status: "critical_stop",
+				reason: "critical",
+			});
+			expect(plan.plan_digest).toMatch(/^sha256:[a-f0-9]{64}$/);
+		});
 	});
 });

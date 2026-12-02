@@ -630,6 +630,17 @@ export function createPiNativeConfirmation(
 			reason: input.operation === "enroll" ? "enrollment" as const : "review_authorization" as const,
 			label: uxText(UX_LANG, `${opName} approval required`, `${opName} 待您批准`),
 		};
+		const serialSummary = input.initiativeSerial
+			? [
+				`Initiative: ${input.initiativeSerial.initiativeId} (${input.initiativeSerial.carrier})`,
+				`Plan digest: ${input.initiativeSerial.planDigest}`,
+				`Queue (${input.initiativeSerial.queue.length}): ${input.initiativeSerial.queue.map((q) => `${q.sliceId}:${q.taskId}(${q.risk})`).join(", ")}`,
+				"Mode: serial in-place on current branch with scoped commitSettledDelivery per settled Slice (no pushes)",
+				...(input.initiativeSerial.haltedAt
+					? [`Serial stop boundary: ${input.initiativeSerial.haltedAt.sliceId} (${input.initiativeSerial.haltedAt.taskId}) — ${input.initiativeSerial.haltedAt.reason}`]
+					: []),
+			]
+			: [];
 		const dialogSummary = [
 			`Task: ${taskId}`,
 			`Decision: ${opName}`,
@@ -638,6 +649,7 @@ export function createPiNativeConfirmation(
 		const dialogDetails = [
 			...(input.reviewRetryNotice ? [input.reviewRetryNotice] : []),
 			`Operation: ${opName}`,
+			...serialSummary,
 			...(openDecision ? [
 				`Finding: ${openDecision.id}`,
 				`Resolution: resume after literal-user decision: ${openDecision.summary}`,
@@ -835,7 +847,7 @@ export default function (
 			task_id: Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }),
 			action: Type.Union([
 				Type.Object({ op: Type.Literal("status") }),
-				Type.Object({ op: Type.Literal("enroll") }),
+				Type.Object({ op: Type.Literal("enroll"), initiative_slug: Type.Optional(Type.String()) }),
 				Type.Object({ op: Type.Literal("advance_assurance") }),
 				Type.Object({ op: Type.Literal("submit_review"), verdict: Type.Optional(Type.Unknown()) }),
 				Type.Object({ op: Type.Literal("submit_verification"), result: Type.Optional(Type.String()) }),
@@ -872,7 +884,7 @@ export default function (
 			]),
 		}),
 		prepareArguments: prepareActionArgs,
-		execute: async (toolCallId: string, params: { task_id: string; action: { op: string; verdict?: unknown; result?: string } }, signal: AbortSignal | undefined, onUpdate: ((update: ReturnType<typeof toolResult>) => void) | undefined, ctx: ExtensionContext) => {
+		execute: async (toolCallId: string, params: { task_id: string; action: { op: string; initiative_slug?: string; verdict?: unknown; result?: string } }, signal: AbortSignal | undefined, onUpdate: ((update: ReturnType<typeof toolResult>) => void) | undefined, ctx: ExtensionContext) => {
 			const { task_id: taskId, action } = params;
 			railContext = ctx;
 			runtime.bindWorkspace(ctx.cwd);
@@ -922,6 +934,7 @@ export default function (
 						toolCallId,
 						workspace: ctx.cwd,
 						taskId,
+						...(action.initiative_slug ? { initiativeSlug: action.initiative_slug } : {}),
 						interactive: true,
 						signal: effectiveSignal,
 						...(piEntryToken(ctx) ? { entryToken: piEntryToken(ctx)! } : {}),
