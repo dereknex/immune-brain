@@ -1,0 +1,41 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "v12-foreground-simplification-s3",
+  "owner": "user",
+  "goal": "Meet S3 of docs/specs/v12-foreground-simplification.spec.md: add worktree-free, single-branch serial in-place execution for /drive <Initiative> (local docs/initiatives/*.md and GitHub Parent Issues) authorized by one upfront native confirmation that commits each settled Slice via commitSettledDelivery to advance HEAD while preserving unrelated unstaged files and halting immediately on QA/Review/hook/critical/dirt blockers.",
+  "acceptance": [
+    {
+      "id": "V12-S3-A1",
+      "assertion": "/drive <Initiative> resolves topological order for local docs/initiatives/*.md and GitHub Parent Issues and runs unblocked non-critical Slices serially in place with zero extra git worktrees or branch switches (tests/local-initiative.test.ts, tests/pi-canary-assurance-continuation.test.ts).",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/local-initiative.test.ts\",\n      \"tests/pi-canary-assurance-continuation.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "V12-S3-A2",
+      "assertion": "Under single upfront Initiative authorization, each settled done Slice invokes commitSettledDelivery on exact scoped paths (imm(<slice-id>): settled delivery) advancing HEAD without pushing or touching unrelated unstaged files, while standalone single-task manual remains uncommitted (tests/workflow-autocommit.test.ts).",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/workflow-autocommit.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "V12-S3-A3",
+      "assertion": "Serial execution halts immediately on QA failure, Review rework, commit hook failure, critical Slice, or dirty conflict without enrolling downstream Slices, and derived Host bundle checks exit 0.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun test tests/pi-canary-assurance-continuation.test.ts && bun scripts/sync-dist-docs.ts --check && bun scripts/build-claude-plugin.ts --check && bun scripts/build-antigravity-plugin.ts --check\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    "docs/initiatives/v12-foreground-simplification.md",
+    "docs/plans/v12-foreground-simplification-s3.intent.json",
+    "docs/specs/v12-foreground-simplification.spec.md",
+    "plugins/immune-brain-antigravity",
+    "plugins/immune-brain/.pi-extension",
+    "plugins/immune-brain/dist",
+    "plugins/immune-brain/runtime/antigravity",
+    "plugins/immune-brain/runtime/assurance/workflow_autocommit.ts",
+    "plugins/immune-brain/runtime/claude",
+    "plugins/immune-brain/runtime/github_issue_tracker.ts",
+    "plugins/immune-brain/runtime/host-core",
+    "plugins/immune-brain/runtime/local_initiative.ts",
+    "plugins/immune-brain/skills/drive",
+    "tests"
+  ],
+  "risk": "material",
+  "revision": 1
+}

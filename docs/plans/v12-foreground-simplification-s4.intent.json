@@ -1,0 +1,55 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "v12-foreground-simplification-s4",
+  "owner": "user",
+  "goal": "Meet S4 of docs/specs/v12-foreground-simplification.spec.md: consolidate public skills to 3 (drive, draw-up, fix-pr) with authority-review moved to runtime/prompts, proportionate clarification folded into draw-up.md/BASELINE.md and clarify removed from phase_entry.ts, 6 self-contained skills exported to examples/standalone-skills/, consolidate CLI into single imm-kernel binary (retiring imm-plan and plan_core.ts), slim root docs to README.md/AGENTS.md/CONTEXT.md plus CLAUDE.md symlink, and finish #602/#603 cleanup.",
+  "acceptance": [
+    {
+      "id": "V12-S4-A1",
+      "assertion": "plugins/immune-brain/skills/ and root skills/ contain only drive, draw-up, and fix-pr; authority-review lives in runtime/prompts/; draw-up.md handles inline clarification with zero return-to-clarify links; phase_entry.ts excludes clarify; and 6 self-contained skills live in examples/standalone-skills/*/SKILL.md outside package.json#files (tests/pi-only-release-contract.test.ts, tests/pi-canary-package-boundary.test.ts).",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/pi-only-release-contract.test.ts\",\n      \"tests/pi-canary-package-boundary.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "V12-S4-A2",
+      "assertion": "package.json#bin exposes only imm-kernel routing session, tracker, and stats via v4_runtime.ts (without kernel/ importing session/ or tracker), imm-pr-diag is internalized under skills/fix-pr/scripts/, and bin/{imm-plan,imm-session,imm-tracker,imm-pr-diag} plus runtime/plan_core.ts are deleted (tests/canary-command-retirement-contract.test.ts).",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/canary-command-retirement-contract.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "V12-S4-A3",
+      "assertion": "Repository root retains README.md, AGENTS.md, CONTEXT.md, and CLAUDE.md -> AGENTS.md symlink only; HANDOFF.md and its workspace_scope.ts exclusion are deleted; SECURITY.md and README.zh-CN.md move to .github/ and docs/; and IMMUNE.md and CODING_STANDARDS.md fold into AGENTS.md (tests/code-quality-guard-contract.test.ts).",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/code-quality-guard-contract.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "V12-S4-A4",
+      "assertion": "#602/#603 prompt dedupe, retired batch spec headers, dead eval deletion, and C1-C6 dead-branch removals pass alongside typecheck, plugin_versioning validate, sync-dist-docs, build-claude-plugin, and build-antigravity-plugin --check.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun test tests/prompt-dedupe-contract.test.ts && bun run typecheck && bun scripts/plugin_versioning.ts validate && bun scripts/sync-dist-docs.ts --check && bun scripts/build-claude-plugin.ts --check && bun scripts/build-antigravity-plugin.ts --check\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    ".github/SECURITY.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "CODING_STANDARDS.md",
+    "CONTEXT.md",
+    "HANDOFF.md",
+    "IMMUNE.md",
+    "README.md",
+    "README.zh-CN.md",
+    "SECURITY.md",
+    "benchmark-results/review-eval",
+    "docs/README.zh-CN.md",
+    "docs/plans/v12-foreground-simplification-s4.intent.json",
+    "docs/reports/decision-eval",
+    "docs/specs/v12-foreground-simplification.spec.md",
+    "examples/standalone-skills",
+    "package.json",
+    "plugins/immune-brain",
+    "plugins/immune-brain-antigravity",
+    "scripts",
+    "skills",
+    "tests"
+  ],
+  "scope_size_reason": "Coordinated v12 surface consolidation and #602/#603 cleanup across root docs, skills mirror, CLI packaging, and contract tests; 14 retired batch spec header edits in docs/specs/ are disclosed beyond_estimate per ADR 0028 (single Spec-binding rule).",
+  "risk": "critical",
+  "revision": 1
+}

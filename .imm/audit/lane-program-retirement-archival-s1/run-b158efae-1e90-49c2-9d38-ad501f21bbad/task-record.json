@@ -1,0 +1,285 @@
+{
+  "contract": "assurance_kernel/task_record/v4",
+  "task_id": "lane-program-retirement-archival-s1",
+  "intent_snapshot": {
+    "contract": "assurance_kernel/task_intent/v1",
+    "task_id": "lane-program-retirement-archival-s1",
+    "goal": "Meet S1 of docs/specs/lane-program-retirement-archival.spec.md: move the retired Unified Lane Sessions / drive-always-lanes program documents (two Specs, one proposal, one Initiative) to archive paths byte-preserving, and rewrite only the five relative Markdown links that the moves break, so no current path presents the ADR 0043 retired runtime as live work.",
+    "acceptance": [
+      {
+        "id": "LPA-S1-A1",
+        "assertion": "Both program Specs live under docs/specs/archive/ and no longer exist at docs/specs/; docs/specs/archive/drive-always-lanes.spec.md is byte-identical to its blob at the Enrollment base commit 79f9c027ff8905403fb54ddcb7e1cf4d6db243c2, and the single link rewrite inside unified-lane-sessions.spec.md is verified by A3.",
+        "verification": "{\"contract\": \"assurance_kernel/verification_descriptor/v2\", \"command\": {\"executable\": \"sh\", \"argv\": [\"-c\", \"test ! -e docs/specs/drive-always-lanes.spec.md && test ! -e docs/specs/unified-lane-sessions.spec.md && test -e docs/specs/archive/unified-lane-sessions.spec.md && test $(git hash-object docs/specs/archive/drive-always-lanes.spec.md) = $(git rev-parse 79f9c027ff8905403fb54ddcb7e1cf4d6db243c2:docs/specs/drive-always-lanes.spec.md)\"], \"cwd\": \".\", \"timeout_ms\": 180000, \"max_output_bytes\": 196608}, \"environment\": {\"prepare\": null, \"writable_paths\": []}}"
+      },
+      {
+        "id": "LPA-S1-A2",
+        "assertion": "The proposal and the Initiative live at docs/archives/unified-lane-sessions.proposal.md and docs/archives/unified-lane-sessions.initiative.md, and their old docs/proposals and docs/initiatives paths no longer exist (D2).",
+        "verification": "{\"contract\": \"assurance_kernel/verification_descriptor/v2\", \"command\": {\"executable\": \"sh\", \"argv\": [\"-c\", \"test ! -e docs/proposals/unified-lane-sessions.md && test ! -e docs/initiatives/unified-lane-sessions.md && test -e docs/archives/unified-lane-sessions.proposal.md && test -e docs/archives/unified-lane-sessions.initiative.md\"], \"cwd\": \".\", \"timeout_ms\": 180000, \"max_output_bytes\": 196608}, \"environment\": {\"prepare\": null, \"writable_paths\": []}}"
+      },
+      {
+        "id": "LPA-S1-A3",
+        "assertion": "Every relative Markdown link inside the moved documents resolves to the new location: no moved file still names the old proposal, Initiative, or non-archive Spec target, and the archived Spec, proposal and Initiative targets are present (D3).",
+        "verification": "{\"contract\": \"assurance_kernel/verification_descriptor/v2\", \"command\": {\"executable\": \"sh\", \"argv\": [\"-c\", \"! grep -rqF '../proposals/unified-lane-sessions.md' docs/specs/archive docs/archives && ! grep -rqF '../initiatives/unified-lane-sessions.md' docs/specs/archive docs/archives && ! grep -rqF '../specs/unified-lane-sessions.spec.md' docs/specs/archive docs/archives && grep -qF '../specs/archive/unified-lane-sessions.spec.md' docs/archives/unified-lane-sessions.proposal.md && grep -qF '../../archives/unified-lane-sessions.proposal.md' docs/specs/archive/unified-lane-sessions.spec.md\"], \"cwd\": \".\", \"timeout_ms\": 180000, \"max_output_bytes\": 196608}, \"environment\": {\"prepare\": null, \"writable_paths\": []}}"
+      },
+      {
+        "id": "LPA-S1-A4",
+        "assertion": "The repository planning-artifact guards stay green after the moves: no terminal Spec is left in docs/specs and no stale reference rises above the committed ratchet baseline.",
+        "verification": "{\"contract\": \"assurance_kernel/verification_descriptor/v2\", \"command\": {\"executable\": \"bun\", \"argv\": [\"test\", \"tests/planning-artifact-archival.test.ts\", \"tests/stale-reference-ratchet.test.ts\"], \"cwd\": \".\", \"timeout_ms\": 180000, \"max_output_bytes\": 196608}, \"environment\": {\"prepare\": null, \"writable_paths\": []}}"
+      }
+    ],
+    "scope_hint": [
+      "docs/archives",
+      "docs/initiatives/unified-lane-sessions.md",
+      "docs/plans/lane-program-retirement-archival-s1.intent.json",
+      "docs/proposals/unified-lane-sessions.md",
+      "docs/specs"
+    ],
+    "risk": "material",
+    "revision": 3,
+    "owner": "user"
+  },
+  "intent_ref": {
+    "path": "docs/plans/lane-program-retirement-archival-s1.intent.json",
+    "content_hash": "sha256:1a9592ae89fc02b65139df7aa39048dc4d12252e2830a5c4e4fad00740688fac"
+  },
+  "lifecycle": "stopped",
+  "artifact_state": "frozen",
+  "baseline": "sha256:8b72bf851db6879ddf8495d90bcdd3634c58b96ffc749270447b6a4cb2c91e6c",
+  "git_base_head": "79f9c027ff8905403fb54ddcb7e1cf4d6db243c2",
+  "attestations": [
+    {
+      "id": "approval-qa-ea4b2dda",
+      "kind": "qa",
+      "authority_role": "qa",
+      "task_revision": 2,
+      "intent_content_hash": "sha256:3a28d5699ad46e9f85bbb60b068e2496f976ea809e66a832f339319b6721401f",
+      "diff_hash": "sha256:e30994fbc925dac7483b275817cf7b6e78252b32be44f6c936d564e9e595ccfa",
+      "actor_id": "deterministic-qa",
+      "summary": "all 5 project verification check(s) passed; execution=sha256:b9f2377291ca7e5f5cbc029b0db4811225934f62b852b3e05ede0a5e26982cc2",
+      "acceptance_results": [
+        {
+          "acceptance_id": "LPA-S1-A1",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:b9f2377291ca7e5f5cbc029b0db4811225934f62b852b3e05ede0a5e26982cc2"
+        },
+        {
+          "acceptance_id": "LPA-S1-A2",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:b9f2377291ca7e5f5cbc029b0db4811225934f62b852b3e05ede0a5e26982cc2"
+        },
+        {
+          "acceptance_id": "LPA-S1-A3",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:b9f2377291ca7e5f5cbc029b0db4811225934f62b852b3e05ede0a5e26982cc2"
+        },
+        {
+          "acceptance_id": "LPA-S1-A4",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:b9f2377291ca7e5f5cbc029b0db4811225934f62b852b3e05ede0a5e26982cc2"
+        }
+      ]
+    },
+    {
+      "id": "approval-qa-41b2d19c",
+      "kind": "qa",
+      "authority_role": "qa",
+      "task_revision": 3,
+      "intent_content_hash": "sha256:1a9592ae89fc02b65139df7aa39048dc4d12252e2830a5c4e4fad00740688fac",
+      "diff_hash": "sha256:d3c9b8dc5e2d11f7c6bf0ba4dc675d4185b4653c06ebe3dfe6ff3320ba1574ce",
+      "actor_id": "deterministic-qa",
+      "summary": "all 5 project verification check(s) passed; execution=sha256:574927351217c605a0b5fbb4b7c34db785cce7e0648e6a8dab282aade2494d7e",
+      "acceptance_results": [
+        {
+          "acceptance_id": "LPA-S1-A1",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:574927351217c605a0b5fbb4b7c34db785cce7e0648e6a8dab282aade2494d7e"
+        },
+        {
+          "acceptance_id": "LPA-S1-A2",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:574927351217c605a0b5fbb4b7c34db785cce7e0648e6a8dab282aade2494d7e"
+        },
+        {
+          "acceptance_id": "LPA-S1-A3",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:574927351217c605a0b5fbb4b7c34db785cce7e0648e6a8dab282aade2494d7e"
+        },
+        {
+          "acceptance_id": "LPA-S1-A4",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:574927351217c605a0b5fbb4b7c34db785cce7e0648e6a8dab282aade2494d7e"
+        }
+      ]
+    },
+    {
+      "id": "approval-qa-d5325fa6",
+      "kind": "qa",
+      "authority_role": "qa",
+      "task_revision": 3,
+      "intent_content_hash": "sha256:1a9592ae89fc02b65139df7aa39048dc4d12252e2830a5c4e4fad00740688fac",
+      "diff_hash": "sha256:97a939550cb9894a1bfb597634558e089cce77e5db07063030f4034993879106",
+      "actor_id": "deterministic-qa",
+      "summary": "all 5 project verification check(s) passed; execution=sha256:809beba4d7e03ec8d90b24d32dabfb9add0aa1d0cadcb2c74bcc05c056fc1ff8",
+      "acceptance_results": [
+        {
+          "acceptance_id": "LPA-S1-A1",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:809beba4d7e03ec8d90b24d32dabfb9add0aa1d0cadcb2c74bcc05c056fc1ff8"
+        },
+        {
+          "acceptance_id": "LPA-S1-A2",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:809beba4d7e03ec8d90b24d32dabfb9add0aa1d0cadcb2c74bcc05c056fc1ff8"
+        },
+        {
+          "acceptance_id": "LPA-S1-A3",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:809beba4d7e03ec8d90b24d32dabfb9add0aa1d0cadcb2c74bcc05c056fc1ff8"
+        },
+        {
+          "acceptance_id": "LPA-S1-A4",
+          "status": "passed",
+          "summary": "host-attested QA: all 5 project verification check(s) passed; execution=sha256:809beba4d7e03ec8d90b24d32dabfb9add0aa1d0cadcb2c74bcc05c056fc1ff8"
+        }
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "qa-LPA-S1-A1-13860463-8dd8d4",
+      "kind": "blocking",
+      "status": "resolved",
+      "acceptance_id": "LPA-S1-A1",
+      "source": "execution",
+      "review_round": null,
+      "summary": "verification failed (exit 1) stdout=0B stderr=77B",
+      "anchor": null,
+      "evidence": null,
+      "counterevidence": null
+    }
+  ],
+  "history": [
+    {
+      "id": "approve_breaking_intent_revision:lane-program-retirement-archival-s1:2026-12-01T02:35:06.376Z",
+      "at": "2026-12-01T02:35:06.376Z",
+      "type": "approve_breaking_intent_revision",
+      "from_state": "active:active",
+      "to_state": "active:active",
+      "reason": "intent_revision_2\naction_v2_sha256:478232f98d58f09747a2f0a57a1cf6fc34324c5bffb67d0961ca4ee3b6708424",
+      "authority": {
+        "authority_kind": "user",
+        "actor_id": "literal-user",
+        "confirmation_ref": "pi-confirm-13e0548766f1b7d3",
+        "issued_at": "2026-12-01T02:36:56.741Z"
+      }
+    },
+    {
+      "id": "freeze_artifacts:lane-program-retirement-archival-s1:2026-12-01T02:38:20.783Z",
+      "at": "2026-12-01T02:38:20.783Z",
+      "type": "freeze_artifacts",
+      "from_state": "active:active",
+      "to_state": "active:frozen",
+      "reason": "TaskIntent frozen in place at docs/plans/lane-program-retirement-archival-s1.intent.json"
+    },
+    {
+      "id": "record_approval:lane-program-retirement-archival-s1:2026-12-01T02:38:29.490Z",
+      "at": "2026-12-01T02:38:29.490Z",
+      "type": "record_approval",
+      "from_state": "active:frozen",
+      "to_state": "active:frozen",
+      "reason": "approval-qa-ea4b2dda\naction_v2_sha256:da58aa7e9012ff79b41d262070f66c972c6eea664bdc134b279cbbd1511374ff",
+      "authority": {
+        "authority_kind": "qa",
+        "actor_id": "deterministic-qa",
+        "confirmation_ref": "pi:deterministic-qa",
+        "issued_at": "2026-12-01T02:38:29.490Z"
+      }
+    },
+    {
+      "id": "request_rework:lane-program-retirement-archival-s1:2026-12-01T02:59:57.969Z",
+      "at": "2026-12-01T02:59:57.969Z",
+      "type": "request_rework",
+      "from_state": "active:frozen",
+      "to_state": "active:active",
+      "reason": "review_round_1\naction_v2_sha256:0df00b898fb04001b1bb772341eb6afb955ee69361dc7df55e52473283b2bbd7",
+      "authority": {
+        "authority_kind": "qa",
+        "actor_id": "deterministic-qa",
+        "confirmation_ref": "pi:deterministic-qa",
+        "issued_at": "2026-12-01T02:59:57.969Z"
+      }
+    },
+    {
+      "id": "approve_breaking_intent_revision:lane-program-retirement-archival-s1:2026-12-01T03:02:26.750Z",
+      "at": "2026-12-01T03:02:26.750Z",
+      "type": "approve_breaking_intent_revision",
+      "from_state": "active:active",
+      "to_state": "active:active",
+      "reason": "intent_revision_3\naction_v2_sha256:92149ff1aa26e32e8a99fb462500d494289e481046c6a964be905e68bd9d8715",
+      "authority": {
+        "authority_kind": "user",
+        "actor_id": "literal-user",
+        "confirmation_ref": "pi-confirm-64cbc3a9ed2de665",
+        "issued_at": "2026-12-01T03:04:12.379Z"
+      }
+    },
+    {
+      "id": "resolve_finding:lane-program-retirement-archival-s1:2026-12-01T03:04:38.718Z",
+      "at": "2026-12-01T03:04:38.718Z",
+      "type": "resolve_finding",
+      "from_state": "active:active",
+      "to_state": "active:active",
+      "reason": "qa-LPA-S1-A1-13860463-8dd8d4\naction_v2_sha256:f85e9a6517701bfff88b4277598824315067bee649a137f1487f54d42df4a7bd"
+    },
+    {
+      "id": "freeze_artifacts:lane-program-retirement-archival-s1:2026-12-01T03:04:54.059Z",
+      "at": "2026-12-01T03:04:54.059Z",
+      "type": "freeze_artifacts",
+      "from_state": "active:active",
+      "to_state": "active:frozen",
+      "reason": "TaskIntent frozen in place at docs/plans/lane-program-retirement-archival-s1.intent.json"
+    },
+    {
+      "id": "record_approval:lane-program-retirement-archival-s1:2026-12-01T03:05:05.789Z",
+      "at": "2026-12-01T03:05:05.789Z",
+      "type": "record_approval",
+      "from_state": "active:frozen",
+      "to_state": "active:frozen",
+      "reason": "approval-qa-41b2d19c\naction_v2_sha256:ff20f3d501fafbe8696916de03d647f2694f58323d875483f3b6ca8d5f45393f",
+      "authority": {
+        "authority_kind": "qa",
+        "actor_id": "deterministic-qa",
+        "confirmation_ref": "pi:deterministic-qa",
+        "issued_at": "2026-12-01T03:05:05.789Z"
+      }
+    },
+    {
+      "id": "record_approval:lane-program-retirement-archival-s1:2026-12-01T03:24:55.058Z",
+      "at": "2026-12-01T03:24:55.058Z",
+      "type": "record_approval",
+      "from_state": "active:frozen",
+      "to_state": "active:frozen",
+      "reason": "approval-qa-d5325fa6\naction_v2_sha256:cd0f368d17034db168fe062c1ec871e3729c60a35fc6bd177f54d53548904e33",
+      "authority": {
+        "authority_kind": "qa",
+        "actor_id": "deterministic-qa",
+        "confirmation_ref": "pi:deterministic-qa",
+        "issued_at": "2026-12-01T03:24:55.058Z"
+      }
+    },
+    {
+      "id": "stop:lane-program-retirement-archival-s1:2026-12-02T07:06:31.244Z",
+      "at": "2026-12-02T07:06:31.244Z",
+      "type": "stop",
+      "from_state": "active:frozen",
+      "to_state": "stopped:frozen",
+      "reason": "User selected Option 2 to stop lane-program-retirement-archival-s1 and unblock v12-foreground-simplification planning\naction_v2_sha256:dea6ae5590e2ae78a7cd0b429e50e1349ad82a4b4db72b646a14c3499f0a841d",
+      "authority": {
+        "authority_kind": "user",
+        "actor_id": "literal-user",
+        "confirmation_ref": "antigravity-allow-rule-c3acdef074c3f5ec",
+        "issued_at": "2026-12-02T07:06:33.037Z"
+      }
+    }
+  ]
+}

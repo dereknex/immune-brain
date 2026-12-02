@@ -1,0 +1,46 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "v12-foreground-simplification-s2",
+  "owner": "user",
+  "goal": "Meet S2 of docs/specs/v12-foreground-simplification.spec.md: support untracked local TaskIntents under .imm/state/intents/<task-id>.intent.json, add audit_export local/git config defaulting to local SQLite-only settlement with read-only SQLite fallback in inspect --task and audit stats, add shell-metacharacter-free verification shorthand expansion in imm-kernel intent author, and support Spec-less inline /drive \"<goal>\" authoring.",
+  "acceptance": [
+    {
+      "id": "V12-S2-A1",
+      "assertion": "imm-kernel intent author --local creates untracked .imm/state/intents/<task-id>.intent.json, intent validate reports enrollment_ready: true without Git tracking, and path traversal or untracked docs/plans/ intents still fail closed (tests/kernel-intent-authoring.test.ts, tests/kernel-intent-validation.test.ts).",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/kernel-intent-authoring.test.ts\",\n      \"tests/kernel-intent-validation.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "V12-S2-A2",
+      "assertion": "audit_export defaults to local (settlement stores terminal proof in .imm/state/kernel.sqlite without creating .imm/audit/ files) while inspect --task and audit stats support SQLite read-only fallback and preserve opt-in git export plus legacy .imm/audit/ reads (tests/kernel-canary-terminal-transaction.test.ts).",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/kernel-canary-terminal-transaction.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "V12-S2-A3",
+      "assertion": "imm-kernel intent author expands argv arrays and shell-metacharacter-free command strings into canonical verification_descriptor/v2 JSON while rejecting shell metacharacters with verification_shorthand_unsafe (tests/pi-canary-verification-descriptor.test.ts).",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/pi-canary-verification-descriptor.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "V12-S2-A4",
+      "assertion": "Inline /drive \"<goal>\" contract in skills/drive/SKILL.md and dist/drive.md specifies Spec-less .imm/state/intents/ authoring and sync-dist-docs, build-claude-plugin, and build-antigravity-plugin --check scripts exit 0.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun scripts/sync-dist-docs.ts --check && bun scripts/build-claude-plugin.ts --check && bun scripts/build-antigravity-plugin.ts --check\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    "docs/plans/v12-foreground-simplification-s2.intent.json",
+    "docs/specs/v12-foreground-simplification.spec.md",
+    "plugins/immune-brain-antigravity",
+    "plugins/immune-brain/dist",
+    "plugins/immune-brain/runtime/assurance/workflow_autocommit.ts",
+    "plugins/immune-brain/runtime/commands/kernel.ts",
+    "plugins/immune-brain/runtime/config/layered_config.ts",
+    "plugins/immune-brain/runtime/kernel/intent.ts",
+    "plugins/immune-brain/runtime/kernel/storage.ts",
+    "plugins/immune-brain/runtime/kernel/storage_paths.ts",
+    "plugins/immune-brain/runtime/verification_descriptor.ts",
+    "plugins/immune-brain/skills/drive",
+    "plugins/immune-brain/skills/revisit/scripts/audit_reader.ts",
+    "tests"
+  ],
+  "risk": "critical",
+  "revision": 1
+}

@@ -1,0 +1,9 @@
+{
+  "contract": "assurance_kernel/task_tombstone/v2",
+  "task_id": "lane-program-retirement-archival-s1",
+  "lifecycle_status": "terminal",
+  "terminal_lifecycle": "stopped",
+  "terminal_event_id": "stop:lane-program-retirement-archival-s1:2026-12-02T07:06:31.244Z",
+  "final_record_hash": "sha256:3f6712291a779c67b3c1655370c2251cf49807b79d12ac450a7cad25fac0a4d2",
+  "terminalized_at": "2026-12-02T07:06:31.244Z"
+}
