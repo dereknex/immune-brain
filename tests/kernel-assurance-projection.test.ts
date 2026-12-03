@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deriveAssuranceAuthorization, projectAssurance } from "../plugins/immune-brain/runtime/kernel/assurance_projection";
@@ -56,10 +56,14 @@ function diffOf(root: string) {
 	return taskDiffIdentity(root, INTENT.scope_hint);
 }
 
-function makeEnrolledRoot(): string {
+/** `auditExport: "git"` opts the fixture into writing terminal audit under `.imm/audit/` (ADR 0044: default is "local"). */
+function makeEnrolledRoot(options: { auditExport?: "git" } = {}): string {
 	const root = mkdtempSync(join(tmpdir(), "assurance-projection-"));
 	mkdirSync(join(root, "docs", "plans"), { recursive: true });
 	mkdirSync(join(root, ".imm/state"), { recursive: true });
+	if (options.auditExport) {
+		writeFileSync(join(root, ".imm/config.json"), JSON.stringify({ contract: "immune_brain/project_config/v2", audit_export: options.auditExport }));
+	}
 	mkdirSync(join(root, "plugins", "immune-brain", ".pi-extension"), { recursive: true });
 	execFileSync("git", ["init", "-q"], { cwd: root });
 	writeFileSync(join(root, "plugins", "immune-brain", ".pi-extension", "owned.ts"), "baseline\n");
@@ -273,6 +277,9 @@ describe("kernel assurance projection v3", () => {
 			const root = makeEnrolledRoot();
 			try {
 				terminalize(root, lifecycle);
+				// Default audit_export "local": terminal facts stay in the Kernel store, no .imm/audit export.
+				const runId = withKernelRead(root, (db) => readRunRowByTask(db, TASK))!.run_id;
+				expect(existsSync(join(root, auditRunTerminalProofPath(TASK, runId)))).toBe(false);
 				const result = await projectAssurance(root, TASK, diffOf);
 				expect(result.error).toBeNull();
 				expect(result.claim).toBeNull();
@@ -286,7 +293,7 @@ describe("kernel assurance projection v3", () => {
 	for (const source of ["committed", "imported audit"] as const) {
 		for (const lifecycle of ["done", "stopped"] as const) {
 			test(`${source} ${lifecycle} projects settled evidence without rebinding the current checkout`, async () => {
-				const root = makeEnrolledRoot();
+				const root = makeEnrolledRoot({ auditExport: "git" });
 				const consumer = mkdtempSync(join(tmpdir(), "assurance-terminal-consumer-"));
 				try {
 					freezeRecord(root);
@@ -405,7 +412,7 @@ describe("kernel assurance projection v3", () => {
 
 		// A tampered *export* is refused as evidence while the committed terminal
 		// facts keep projecting: the export is retryable output, not authority.
-		const contradictory = makeEnrolledRoot();
+		const contradictory = makeEnrolledRoot({ auditExport: "git" });
 		try {
 			terminalize(contradictory, "done");
 			const runId = withKernelRead(contradictory, (db) => readRunRowByTask(db, TASK))!.run_id;

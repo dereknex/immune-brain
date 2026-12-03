@@ -19,7 +19,9 @@ afterEach(() => {
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function intentFor(taskId: string) {
+type Risk = "routine" | "material";
+
+function intentFor(taskId: string, risk: Risk) {
 	return {
 		contract: "assurance_kernel/task_intent/v1",
 		task_id: taskId,
@@ -27,13 +29,13 @@ function intentFor(taskId: string) {
 		goal: `goal for ${taskId}`,
 		acceptance: [{ id: "acc-1", assertion: `assertion for ${taskId}`, verification: "bun test" }],
 		scope_hint: [`docs/plans/${taskId}.intent.json`, `docs/specs/${taskId}.spec.md`, `docs/specs/archive/${taskId}.spec.md`],
-		risk: "routine",
+		risk,
 		revision: 1,
 	};
 }
 
 /** A committed workspace holding one candidate per task id. */
-function workspace(taskIds: string[]): string {
+function workspace(taskIds: string[], risk: Risk): string {
 	const root = mkdtempSync(join(tmpdir(), "imm-phase-gate-"));
 	roots.push(root);
 	execFileSync("git", ["init", "-q", "-b", "main"], { cwd: root });
@@ -42,7 +44,7 @@ function workspace(taskIds: string[]): string {
 	mkdirSync(join(root, ".imm", "state"), { recursive: true });
 	mkdirSync(join(root, "docs", "plans"), { recursive: true });
 	writeFileSync(join(root, ".gitignore"), ".imm/state/\n");
-	for (const taskId of taskIds) writeFileSync(join(root, "docs", "plans", `${taskId}.intent.json`), `${JSON.stringify(intentFor(taskId), null, 2)}\n`);
+	for (const taskId of taskIds) writeFileSync(join(root, "docs", "plans", `${taskId}.intent.json`), `${JSON.stringify(intentFor(taskId, risk), null, 2)}\n`);
 	execFileSync("git", ["add", "-A"], { cwd: root });
 	execFileSync("git", ["commit", "-q", "-m", "fixture"], { cwd: root });
 	return root;
@@ -53,8 +55,8 @@ function workspace(taskIds: string[]): string {
  * PreToolUse hook functions write the private store, and the MCP runtime
  * consumes it through `handleJsonRpc`. Only the store location is a fixture.
  */
-async function session(taskIds: string[], extra: Parameters<typeof createMcpRuntime>[0] = {}, decision: "accept" | "decline" = "accept") {
-	const cwd = workspace(taskIds);
+async function session(taskIds: string[], extra: Parameters<typeof createMcpRuntime>[0] = {}, decision: "accept" | "decline" = "accept", risk: Risk = "material") {
+	const cwd = workspace(taskIds, risk);
 	const store = mkdtempSync(join(tmpdir(), "imm-phase-store-"));
 	roots.push(store);
 	const base = { session_id: "gate-session", cwd };
@@ -109,8 +111,10 @@ function expectHookDenial(output: string | null): void {
 
 const TASK = "gate-a";
 const ARGS = { task_id: TASK };
-const gateSession = (decision: "accept" | "decline" = "accept", extra: Parameters<typeof createMcpRuntime>[0] = {}) =>
-	session([TASK], extra, decision);
+// A material task always opens the native enroll gate (ADR 0044 D3), so these
+// cases observe the gate; the outer-ring routine case is covered on its own below.
+const gateSession = (decision: "accept" | "decline" = "accept", extra: Parameters<typeof createMcpRuntime>[0] = {}, risk: Risk = "material") =>
+	session([TASK], extra, decision, risk);
 const worktrees = (cwd: string) => execFileSync("git", ["worktree", "list"], { cwd, encoding: "utf8" }).trim().split("\n");
 
 describe("Claude phase entry gate: in-place enroll admission", () => {
@@ -125,9 +129,28 @@ describe("Claude phase entry gate: in-place enroll admission", () => {
 		expect(worktrees(s.cwd)).toHaveLength(1);
 	});
 
-	test("a live entry token alone never enrolls: the gate still opens, and a decline claims nothing", async () => {
+	test("an outer-ring routine task with a live run entry enrolls with zero native gates (ADR 0044 D3)", async () => {
+		const s = await gateSession("decline", {}, "routine");
+		expect(s.prompt(`/immune-brain:drive ${TASK}`)).toBe(true);
+		expect(s.hook(ENROLL, "toolu_routine")).toBeNull();
+		expect((await s.call("enroll", ARGS, "toolu_routine"))?.error).toBeUndefined();
+		expect(s.gateCalls()).toBe(0);
+		expect(readActiveClaimTaskId(s.cwd)).toBe(TASK);
+		expect(worktrees(s.cwd)).toHaveLength(1);
+	});
+
+	test("a routine task without a run entry still refuses before any gate (ADR 0044 D3)", async () => {
+		const s = await gateSession("accept", {}, "routine");
+		expectHookDenial(s.hook(ENROLL, "toolu_routine_none"));
+		expectRunEntryRequired(await s.call("enroll", ARGS, "toolu_routine_none"));
+		expect(s.gateCalls()).toBe(0);
+		expect(readActiveClaimTaskId(s.cwd)).toBeNull();
+	});
+
+	test("a live entry token alone never enrolls a material task: the gate still opens, and a decline claims nothing", async () => {
 		// The token sits in a same-uid cache file a model could write by hand
-		// (ADR 0025 Context), so it must not replace the gate on starting work.
+		// (ADR 0025 Context), so above the outer ring it must not replace the
+		// gate on starting work (ADR 0044 D3).
 		const s = await gateSession("decline");
 		s.prompt("/drive");
 		expect(s.hook(ENROLL, "toolu_forged")).toBeNull();

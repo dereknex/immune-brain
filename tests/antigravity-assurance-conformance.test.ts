@@ -1278,7 +1278,9 @@ describe("Antigravity Harness Conformance", () => {
 				goal: "one correlated enroll call",
 				acceptance: [{ id: "AC1", assertion: "the enroll call is correlated", verification: verification() }],
 				scope_hint: ["docs/plans"],
-				risk: "routine",
+				// Material: an outer-ring routine enroll under a live drive entry skips the
+				// native gate (ADR 0044 D3), so only a material task reaches user_denied.
+				risk: "material",
 				revision: 1,
 			})}\n`);
 			git(root, "init", "-q", "-b", "main");
@@ -1438,7 +1440,7 @@ describe("Antigravity Harness Conformance", () => {
 			environment: { prepare: null, writable_paths: [] },
 		});
 		const intentPath = (root: string, taskId = TASK) => join(root, "docs/plans", `${taskId}.intent.json`);
-		function writeIntent(root: string, goal: string, revision: number, taskId = TASK): void {
+		function writeIntent(root: string, goal: string, revision: number, taskId = TASK, risk: "routine" | "material" = "routine"): void {
 			mkdirSync(join(root, "docs/plans"), { recursive: true });
 			writeFileSync(intentPath(root, taskId), `${JSON.stringify({
 				contract: "assurance_kernel/task_intent/v1",
@@ -1447,7 +1449,7 @@ describe("Antigravity Harness Conformance", () => {
 				goal,
 				acceptance: [{ id: "AC1", assertion: "the native gate is reached", verification: verification() }],
 				scope_hint: ["docs/plans", "base.txt"],
-				risk: "routine",
+				risk,
 				revision,
 			})}\n`);
 		}
@@ -1672,7 +1674,8 @@ describe("Antigravity Harness Conformance", () => {
 			const home = temp("enroll-home");
 			writeFileSync(join(root, ".gitignore"), ".imm/state/\n");
 			writeFileSync(join(root, "base.txt"), "base\n");
-			writeIntent(root, "enroll in place", 1);
+			// Material: a routine enroll under a live drive entry opens no gate (ADR 0044 D3).
+			writeIntent(root, "enroll in place", 1, TASK, "material");
 			git(root, "init", "-q", "-b", "main");
 			git(root, "add", "-A");
 			git(root, "commit", "-qm", "fixture");
@@ -1692,17 +1695,19 @@ describe("Antigravity Harness Conformance", () => {
 				return server.next();
 			};
 
-			// An unrelated dirty path: no confirmation is prepared and nothing is written.
-			writeFileSync(join(root, "stray.txt"), "unrelated\n");
+			// In-scope dirt (ADR 0044 D2): no confirmation is prepared and nothing is written.
+			writeFileSync(join(root, "base.txt"), "edited\n");
 			expect((await preToolUse(30)).decision).toBe("allow");
 			const dirty = await enroll("enroll-dirty", 30);
-			expect(dirty.error.message).toContain("workspace_not_clean: stray.txt");
+			expect(dirty.error.message).toContain("workspace_not_clean: base.txt");
 			expect(readTaskRecordRaw(root, TASK).record).toBeNull();
-			rmSync(join(root, "stray.txt"));
+			writeFileSync(join(root, "base.txt"), "base\n");
+			// Unrelated untracked dirt outside scope_hint is baselined, not refused.
+			writeFileSync(join(root, "stray.txt"), "unrelated\n");
 
 			// A grant confirmed for other TaskIntent bytes fails closed.
 			expect((await preToolUse(31)).decision).toBe("force_ask");
-			writeIntent(root, "edited after the confirmation", 1);
+			writeIntent(root, "edited after the confirmation", 1, TASK, "material");
 			expect(await enroll("enroll-stale", 31)).toMatchObject({ error: { data: { reason_code: "workspace_changed" } } });
 			expect(readTaskRecordRaw(root, TASK).record).toBeNull();
 
@@ -1720,6 +1725,43 @@ describe("Antigravity Harness Conformance", () => {
 			expect(JSON.parse(accepted.result.content[0].text)).toMatchObject({ state: "enrolled", task_id: TASK });
 			expect(readTaskRecordRaw(root, TASK).record?.lifecycle).toBe("active");
 			expect(git(root, "worktree", "list").split("\n")).toHaveLength(1);
+			expect(readFileSync(join(root, "stray.txt"), "utf8")).toBe("unrelated\n");
+			server.input.end();
+		}, 60_000);
+
+		it("an outer-ring routine enroll under a live drive entry opens no force_ask and enrolls once (ADR 0044 D3)", async () => {
+			const root = temp("routine-enroll");
+			const store = temp("routine-store");
+			const home = temp("routine-home");
+			writeFileSync(join(root, ".gitignore"), ".imm/state/\n");
+			writeFileSync(join(root, "base.txt"), "base\n");
+			writeIntent(root, "enroll a routine task", 1);
+			git(root, "init", "-q", "-b", "main");
+			git(root, "add", "-A");
+			git(root, "commit", "-qm", "fixture");
+			const server = wire(root, store);
+			await initialize(server);
+			const enroll = async (id: string, step: number) => {
+				server.send({ jsonrpc: "2.0", id, method: "tools/call",
+					params: { name: "enroll", arguments: { task_id: TASK }, _meta: meta(root, step) } });
+				return server.next();
+			};
+			const preToolUse = (stepIdx: number) => antigravityPreToolUseHookAsync({
+				conversationId, stepIdx, workspacePaths: [root],
+				toolCall: { name: "call_mcp_tool", args: { ServerName: "immune-brain", ToolName: "enroll", Arguments: { task_id: TASK } } },
+			}, { root: store, home });
+
+			// Without a drive entry the routine task still refuses (RUN_ENTRY_REQUIRED).
+			expect((await preToolUse(40)).decision).toBe("deny");
+			expect(await enroll("routine-no-entry", 40)).toMatchObject({ error: { data: { reason_code: "run_entry_required" } } });
+			expect(readTaskRecordRaw(root, TASK).record).toBeNull();
+
+			antigravityPreInvocationHook({ conversationId, lastUserInput: `/drive ${TASK}`, workspacePaths: [root] }, { root: store, home: store });
+			expect((await preToolUse(41)).decision).toBe("allow");
+			const accepted = await enroll("routine-ok", 41);
+			expect(accepted.error).toBeUndefined();
+			expect(JSON.parse(accepted.result.content[0].text)).toMatchObject({ state: "enrolled", task_id: TASK });
+			expect(readTaskRecordRaw(root, TASK).record?.lifecycle).toBe("active");
 			server.input.end();
 		}, 60_000);
 
@@ -1729,7 +1771,7 @@ describe("Antigravity Harness Conformance", () => {
 			const TASK_AC2 = "ac2-single-task";
 			writeFileSync(join(root, ".gitignore"), ".imm/state/\n");
 			writeFileSync(join(root, "base.txt"), "base\n");
-			writeIntent(root, "deliver one task", 1, TASK_AC2);
+			writeIntent(root, "deliver one task", 1, TASK_AC2, "material");
 			git(root, "init", "-q", "-b", "main");
 			git(root, "add", "-A");
 			git(root, "commit", "-qm", "fixture");

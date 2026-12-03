@@ -30,6 +30,7 @@ const DECLARATION_TEXT = readFileSync(join(process.cwd(), RISK_FLOOR_DECLARATION
 // This repository's declaration, as a committed checkout reads it.
 const FLOOR: RiskFloor = parseRiskFloor(JSON.parse(DECLARATION_TEXT));
 const RISK_FLOOR_SCOPE_PREFIXES = FLOOR.material.paths;
+const CRITICAL_SCOPE_PREFIXES = FLOOR.critical.paths;
 const CHANGED_PATH_RISK_FLOOR_PREFIXES = [...FLOOR.material.paths, ...FLOOR.material.changed_only];
 
 const BASE = {
@@ -76,12 +77,18 @@ describe("deterministic risk-tier floor", () => {
 			expect(scopeRisk({ ...BASE, scope_hint: [prefix] })).toBe("material");
 			expect(classifyTaskRisk([prefix], "routine", FLOOR)).toBe("material");
 		}
-		for (const path of ["plugins/immune-brain/runtime/plugin_version.ts", "plugins/immune-brain/runtime/claude/README.md"]) {
+		for (const prefix of CRITICAL_SCOPE_PREFIXES) {
+			expect(scopeRisk({ ...BASE, scope_hint: [prefix] })).toBe("critical");
+			expect(classifyTaskRisk([prefix], "routine", FLOOR)).toBe("critical");
+		}
+		// Middle ring covers the whole runtime/claude subtree, not only code files.
+		expect(scopeRisk({ ...BASE, scope_hint: ["plugins/immune-brain/runtime/claude/README.md"] })).toBe("material");
+		for (const path of ["plugins/immune-brain/runtime/plugin_version.ts", "plugins/immune-brain/runtime/claude-old/README.md"]) {
 			expect(scopeRisk({ ...BASE, scope_hint: [path] })).toBe("routine");
 			expect(classifyTaskRisk([path], "routine", FLOOR)).toBe("routine");
 		}
 	});
-	it("promotes routine to material when scope_hint touches the kernel runtime", () => {
+	it("promotes routine to critical when scope_hint touches the kernel runtime (inner ring)", () => {
 		for (const scope_hint of [
 			["plugins/immune-brain/runtime/kernel"],
 			["plugins/immune-brain/runtime/kernel/intent.ts"],
@@ -89,7 +96,7 @@ describe("deterministic risk-tier floor", () => {
 			["plugins/immune-brain/runtime/kernel", "docs/**"],
 			["plugins/immune-brain/runtime/kernel/*"],
 		]) {
-			expect(scopeRisk({ ...BASE, scope_hint })).toBe("material");
+			expect(scopeRisk({ ...BASE, scope_hint })).toBe("critical");
 		}
 	});
 
@@ -106,8 +113,8 @@ describe("deterministic risk-tier floor", () => {
 		}
 	});
 
-	it("promotes routine to material when scope_hint covers the whole plugin (kernel subtree included)", () => {
-		expect(scopeRisk({ ...BASE, scope_hint: ["plugins/immune-brain"] })).toBe("material");
+	it("promotes routine to critical when scope_hint covers the whole plugin (kernel subtree included)", () => {
+		expect(scopeRisk({ ...BASE, scope_hint: ["plugins/immune-brain"] })).toBe("critical");
 	});
 
 	it("promotes routine even with wildcard-leading or glob patterns touching kernel paths", () => {
@@ -116,6 +123,9 @@ describe("deterministic risk-tier floor", () => {
 			["plugins/imm*/runtime/kernel"],
 			["plugins/immune-brain/runtime/*/kernel"],
 		]) {
+			expect(scopeRisk({ ...BASE, scope_hint })).toBe("critical");
+		}
+		for (const scope_hint of [["plugins/imm*/runtime/assurance"], ["plugins/immune-brain/runtime/host-core/*"]]) {
 			expect(scopeRisk({ ...BASE, scope_hint })).toBe("material");
 		}
 	});
@@ -140,13 +150,18 @@ describe("deterministic risk-tier floor", () => {
 		}
 	});
 
-	it("keeps material and critical tiers untouched over kernel scope", () => {
-		expect(scopeRisk({ ...BASE, scope_hint: ["plugins/immune-brain/runtime/kernel"], risk: "material" })).toBe("material");
+	it("keeps material and critical tiers over middle-ring scope and raises material to critical over kernel scope", () => {
+		expect(scopeRisk({ ...BASE, scope_hint: ["plugins/immune-brain/runtime/assurance"], risk: "material" })).toBe("material");
+		expect(scopeRisk({ ...BASE, scope_hint: ["plugins/immune-brain/runtime/assurance"], risk: "critical" })).toBe("critical");
+		expect(scopeRisk({ ...BASE, scope_hint: ["plugins/immune-brain/runtime/kernel"], risk: "material" })).toBe("critical");
 		expect(scopeRisk({ ...BASE, scope_hint: ["plugins/immune-brain/runtime/kernel"], risk: "critical" })).toBe("critical");
 	});
 
-	it("carries the prefixes the runtime used to hard-code", () => {
-		expect(RISK_FLOOR_SCOPE_PREFIXES).toContain(
+	it("carries the prefixes the runtime used to hard-code, with the kernel in the inner ring", () => {
+		expect(CRITICAL_SCOPE_PREFIXES).toContain(
+			"plugins/immune-brain/runtime/kernel",
+		);
+		expect(RISK_FLOOR_SCOPE_PREFIXES).not.toContain(
 			"plugins/immune-brain/runtime/kernel",
 		);
 		expect(RISK_FLOOR_SCOPE_PREFIXES).toContain(
@@ -161,7 +176,8 @@ describe("deterministic risk-tier floor", () => {
 describe("changed-path task-tier classification", () => {
 	it("projects the maximum of declared, scope and actual diff risk without changing the intent", () => {
 		const intent = parseTaskIntentV1({ ...BASE, scope_hint: ["src"] });
-		expect(resolveProjectedRisk(intent, ["plugins/immune-brain/runtime/kernel/completion.ts"], FLOOR)).toBe("material");
+		expect(resolveProjectedRisk(intent, ["plugins/immune-brain/runtime/assurance/coordinator.ts"], FLOOR)).toBe("material");
+		expect(resolveProjectedRisk(intent, ["plugins/immune-brain/runtime/kernel/completion.ts"], FLOOR)).toBe("critical");
 		expect(intent.risk).toBe("routine");
 		expect(resolveProjectedRisk({ ...intent, risk: "material" }, ["src/feature.ts"], FLOOR)).toBe("material");
 	});
@@ -206,18 +222,20 @@ describe("project declaration", () => {
 		expect(classifyTaskRisk([KERNEL, "docs/plans/other.intent.json"], "routine", readRiskFloor(root))).toBe("routine");
 	});
 
-	it("this repository's declaration raises a routine Kernel scope to material and leaves docs/plans scope routine", () => {
+	it("this repository's declaration raises a routine Kernel scope to critical, a middle-ring scope to material, and leaves docs/plans scope routine", () => {
 		const root = repo({
 			[RISK_FLOOR_DECLARATION_PATH]: DECLARATION_TEXT,
 			"docs/plans/kernel-named.intent.json": sidecar("kernel-named", [KERNEL]),
 			"docs/plans/kernel-glob.intent.json": sidecar("kernel-glob", ["**/kernel/**"]),
 			"docs/plans/plans-scope.intent.json": sidecar("plans-scope", ["docs/plans/plans-scope.intent.json"]),
+			"docs/plans/host-core.intent.json": sidecar("host-core", ["plugins/immune-brain/runtime/host-core/index.ts"]),
 		});
 		expect(readRiskFloor(root)).toEqual(FLOOR);
-		expect(readTaskIntent(root, "kernel-named").intent.risk).toBe("material");
-		expect(readTaskIntent(root, "kernel-glob").intent.risk).toBe("material");
+		expect(readTaskIntent(root, "kernel-named").intent.risk).toBe("critical");
+		expect(readTaskIntent(root, "kernel-glob").intent.risk).toBe("critical");
+		expect(readTaskIntent(root, "host-core").intent.risk).toBe("material");
 		expect(readTaskIntent(root, "plans-scope").intent.risk).toBe("routine");
-		expect(parseProjectTaskIntent(root, { ...BASE, scope_hint: [KERNEL] }).risk).toBe("material");
+		expect(parseProjectTaskIntent(root, { ...BASE, scope_hint: [KERNEL] }).risk).toBe("critical");
 	});
 
 	it("an empty declaration behaves as no declaration", () => {
@@ -235,7 +253,7 @@ describe("project declaration", () => {
 			for (const scope_hint of [[RISK_FLOOR_DECLARATION_PATH], [".imm/**"], ["**/*.json"], [".imm"], [".imm/risk-*"]])
 				expect(scopeRisk({ ...BASE, scope_hint }, floor)).toBe("critical");
 			for (const scope_hint of [[".imm/audit/**"], ["**/*.ts"], [".imm/risk-floor.json.bak"]])
-				expect(scopeRisk({ ...BASE, scope_hint }, floor)).toBe(floor === FLOOR && scope_hint[0] === "**/*.ts" ? "material" : "routine");
+				expect(scopeRisk({ ...BASE, scope_hint }, floor)).toBe(floor === FLOOR && scope_hint[0] === "**/*.ts" ? "critical" : "routine");
 			expect(classifyTaskRisk([RISK_FLOOR_DECLARATION_PATH], "routine", floor)).toBe("critical");
 			expect(classifyTaskRisk([RISK_FLOOR_DECLARATION_PATH], "material", floor)).toBe("critical");
 			expect(classifyTaskRisk([".imm/risk-floor.json.bak"], "routine", floor)).toBe("routine");

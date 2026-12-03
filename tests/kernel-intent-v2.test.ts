@@ -561,7 +561,8 @@ describe("enrolled intent hash across the risk-floor move", () => {
 	};
 
 	test.each([
-		["an intent the floor raised keeps its hash and its floored risk", "floored-intent", "plugins/immune-brain/runtime/kernel/intent.ts", "material", "sha256:8da4ac58eebf0629cda9d21dc7bfe74ca458920f0e8b703b864700a8ed6bdaf0"],
+		["an intent the floor raised keeps its hash and its floored risk", "floored-intent", "plugins/immune-brain/runtime/kernel/intent.ts", "critical", "sha256:ec4a17f7115b25b8569547fa83c74077ccef85ca5186e4e02c550c9f31383987"],
+		["an intent the middle ring raised keeps its hash and its floored risk", "middle-ring-intent", "plugins/immune-brain/runtime/host-core/index.ts", "material", "sha256:6708d7ee0f72c1997a99de7ae25478508c8c46eb985bd77e7063c93920fa1bda"],
 		["an intent the floor did not raise keeps its hash and its declared risk", "unfloored-intent", "src/feature.ts", "routine", "sha256:5a7b125533b3dbb036e1211800c80c5ba00bd30559361db70b143a3cb762685d"],
 	])("%s", (_title, taskId, scope, risk, hash) => {
 		const read = enrolled(taskId, scope);

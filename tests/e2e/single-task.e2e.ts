@@ -1,5 +1,5 @@
-// J1: a scripted single-task drive reaches a terminal TaskRecord with an audit directory and a
-// delivered commit (Spec e2e-release-gate D2, J1; S4-AC1). A Claude Code Parent is entered with
+// J1: a scripted single-task drive reaches a terminal TaskRecord kept in the local Kernel store
+// (default audit_export: "local", ADR 0044) and a delivered commit (Spec e2e-release-gate D2, J1; S4-AC1). A Claude Code Parent is entered with
 // the /immune-brain:drive slash command, enrolls the task in place through the tarball-installed
 // plugin's `enroll` (Spec retire-unattended-batch D2), implements it in the same session, and its
 // Review session runs as a real Host process in a fake-herdr pane against the scripted mock model.
@@ -7,7 +7,7 @@
 // fails, never skips.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeHerdr, claudeLaunch, makeHostShims, parseClaudeStream, resolveClaude } from "./harness/hosts";
@@ -28,6 +28,14 @@ export class JourneyAssertion extends Error {
 /** The Parent must be entered with the /immune-brain:drive slash command; ordinary input never binds a run. */
 export function assertDriveEntry(prompt: string): void {
 	if (!DRIVE_ENTRY.test(prompt)) throw new JourneyAssertion("entry_not_drive_command", "the entry was " + JSON.stringify(prompt) + ", not /immune-brain:drive <task>");
+}
+
+/** Runs the installed plugin's read-only `imm-kernel` CLI in the project and parses its JSON stdout. */
+async function kernelJson(cwd: string, ...args: string[]): Promise<Record<string, unknown>> {
+	const child = Bun.spawn([join(install.binDir, "imm-kernel"), ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+	const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+	if (code !== 0) throw new Error("imm-kernel " + args.join(" ") + " exited " + code + ": " + (stderr.trim() || stdout.trim()));
+	return JSON.parse(stdout) as Record<string, unknown>;
 }
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
@@ -105,7 +113,7 @@ async function runJourney(entry = "/immune-brain:drive " + TASK) {
 
 type Journey = Awaited<ReturnType<typeof runJourney>>;
 
-/** What a settled single task leaves in the project: the delivered commit, the audit directory, the terminal TaskRecord. */
+/** What a settled single task leaves in the project: the delivered commit and the terminal TaskRecord in the local Kernel store. */
 async function assertDelivered(run: Journey): Promise<void> {
 	// In place: the settled delivery is committed on the checkout's own branch; no Lane or batch branch exists.
 	const branch = "main";
@@ -113,18 +121,22 @@ async function assertDelivered(run: Journey): Promise<void> {
 	expect((await git(run.project, "worktree", "list", "--porcelain")).split("\n").filter((line) => line.startsWith("worktree "))).toHaveLength(1);
 	expect(await git(run.project, "show", branch + ":hello.txt")).toBe("hello\n");
 	expect((await git(run.project, "log", "-1", "--format=%s", branch)).trim()).toStartWith("imm(" + TASK + "):");
-	const auditRoot = join(run.project, ".imm/audit", TASK);
-	const audit = readdirSync(auditRoot, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
-	expect(audit).toHaveLength(2);
-	// Auto integration commits the settled scoped delivery together with the run's exported audit pair
-	// in the same `imm(<task-id>): settled delivery` commit (ADR 0024 amendment).
-	const auditRel = audit.map((path) => path.slice(run.project.length + 1));
-	expect((await git(run.project, "show", "--name-only", "--format=", branch)).trim().split("\n").sort()).toEqual(["hello.txt", ...auditRel].sort());
-	const record = JSON.parse(readFileSync(audit.find((path) => path.endsWith("task-record.json"))!, "utf8"));
-	expect(record).toMatchObject({ contract: "assurance_kernel/task_record/v4", task_id: TASK, lifecycle: "done", artifact_state: "frozen" });
-	expect(record.attestations.map((entry: { kind: string }) => entry.kind)).toEqual(expect.arrayContaining(["qa", "review"]));
-	const proof = JSON.parse(readFileSync(audit.find((path) => path.endsWith("terminal-proof.json"))!, "utf8"));
-	expect(proof).toMatchObject({ task_id: TASK, lifecycle_status: "terminal", terminal_lifecycle: "done" });
+	// Default audit_export: "local" (ADR 0044): no .imm/audit/ export, so the auto settled-delivery
+	// commit carries exactly the scoped delivery.
+	expect(existsSync(join(run.project, ".imm/audit"))).toBe(false);
+	expect((await git(run.project, "show", "--name-only", "--format=", branch)).trim().split("\n")).toEqual(["hello.txt"]);
+	// The terminal record and its proof stay in .imm/state/kernel.sqlite. Read back black box through the
+	// installed CLI: `inspect --task` validates the record/proof pair (run state, record lifecycle and
+	// proof terminal lifecycle must agree) and `stats` reduces the terminal record's attestations.
+	const inspect = await kernelJson(run.project, "inspect", "--task", TASK, "--json");
+	expect(inspect).toMatchObject({ contract: "assurance_kernel/inspect/v1", kernel: { claim: null }, audit: { valid: true, source: "sqlite", task_id: TASK, lifecycle: "done", audit_dir: null } });
+	expect((inspect.audit as { final_record_hash: string }).final_record_hash).toMatch(/^sha256:/);
+	const stats = await kernelJson(run.project, "stats", "--json");
+	expect(stats).toMatchObject({ contract: "assurance_kernel/audit_stats/v1", total_runs: 1, done: 1, stopped: 0 });
+	const [terminal] = stats.runs as Array<{ task_id: string; lifecycle: string; schema: string; qa_pass: number; review_pass: number }>;
+	expect(terminal).toMatchObject({ task_id: TASK, lifecycle: "done", schema: "v4" });
+	expect(terminal.qa_pass).toBeGreaterThanOrEqual(1);
+	expect(terminal.review_pass).toBeGreaterThanOrEqual(1);
 }
 
 describe("single-task J1", () => {

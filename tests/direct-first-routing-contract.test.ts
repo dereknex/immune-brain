@@ -6,7 +6,8 @@ const ROOT = resolve(import.meta.dir, "..");
 const read = (path: string): string => readFileSync(resolve(ROOT, path), "utf8");
 
 const BASELINE = read("plugins/immune-brain/BASELINE.md");
-const ROOT_IMMUNE = read("IMMUNE.md");
+// IMMUNE.md was folded into AGENTS.md (v12 S4, V12-S4-A3).
+const ROOT_AGENTS = read("AGENTS.md");
 const README = read("plugins/immune-brain/README.md");
 const USER_GUIDE = read("plugins/immune-brain/USER_GUIDE.md");
 const PLANNER_SKILL = read("plugins/immune-brain/dist/draw-up.md");
@@ -26,10 +27,13 @@ describe("Skill-explicit workflow routing contract", () => {
       "Ordinary host input stays host-native",
       "new Managed workflow starts only from explicit",
       "Continue an existing Managed owner",
-      "explicit `clarify`",
       "draw-up",
       "drive",
     ]);
+    // v12 S4 (V12-S4-*): clarify folded into draw-up; explicit entry is draw-up/drive only.
+    const baseline = BASELINE.replace(/\s+/g, " ");
+    expect(baseline).toContain("A new Managed workflow starts only from explicit `draw-up` or `drive` Skill entry");
+    expect(BASELINE).not.toContain("explicit `clarify`");
     expect(BASELINE).not.toContain("Repository-mutating requests use Managed Path by default");
   });
 
@@ -58,11 +62,10 @@ describe("Skill-explicit workflow routing contract", () => {
   });
 
   it("aligns project constitutions and packaged consumers", () => {
-    expectAll(ROOT_IMMUNE, [
+    expectAll(ROOT_AGENTS, [
       "Skill-explicit Managed Path",
       "显式 Immune-Brain Skill",
       "literal-user Enrollment",
-      "clarify",
       "draw-up",
       "drive",
     ]);
@@ -73,10 +76,14 @@ describe("Skill-explicit workflow routing contract", () => {
       "imm-run-batch",
       "imm_loop_action",
     ]) {
-      expect(ROOT_IMMUNE).not.toContain(retired);
+      expect(ROOT_AGENTS).not.toContain(retired);
     }
-    expectAll(README, ["Managed Path starts only from explicit `clarify`, `draw-up`, or", "standalone `fix-pr`,\n`prune-docs`, `slim`, `prune-tests`, `revisit`, and `design-review` stay", "ordinary host input"]);
-    expect(README.replace(/\s+/g, " ")).toContain("also start on the user's request for a Spec, Plan, TaskIntent or requirement clarification, by slash command or in natural language; `drive` starts only from a literal-user entry");
+    const readme = README.replace(/\s+/g, " ");
+    expect(readme).toContain("Managed Path starts only from explicit `draw-up` or `drive` entry; ordinary host input and standalone `fix-pr` stay host-native");
+    expect(readme).toContain("`draw-up` also starts on the user's request for a Spec, Plan, TaskIntent, or inline requirement clarification, by slash command or in natural language; `drive` starts only from a literal-user entry");
+    expect(readme).toContain("The package exposes three Skills: `draw-up`, `drive`, and `fix-pr`.");
+    expect(readme).toContain("live separately under `examples/standalone-skills/` outside the runtime package");
+    expect(readme).not.toContain("explicit `clarify`");
     expectAll(USER_GUIDE, ["Skill-explicit Managed Path", "普通 host input 保持 host-native"]);
     expectAll(PLANNER_SKILL, ["never invokes the native Enrollment gate", "only that gate grants execution authority", "first step\nof a literal-user `drive` entry"]);
     const planner = PLANNER_SKILL.replace(/\s+/g, " ");

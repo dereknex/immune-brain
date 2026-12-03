@@ -16,7 +16,6 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createMutationAuthorityRegistry } from "../plugins/immune-brain/runtime/kernel/authority_port";
 import { createCanaryApplication } from "../plugins/immune-brain/runtime/kernel/canary_application";
 import { enrollCanaryTask } from "../plugins/immune-brain/runtime/kernel/enrollment";
-import { auditEvidencePaths } from "../plugins/immune-brain/runtime/kernel/storage_paths";
 import { preparePiCanary } from "../plugins/immune-brain/runtime/kernel/pi_canary_prepare";
 import { createEnrollmentAuthorityRegistry, type EnrollmentCapabilityBinding } from "../plugins/immune-brain/runtime/kernel/enrollment_authority";
 import { canonicalIntentHash, parseTaskIntentV1 as parseDeclaredTaskIntent, readTaskIntent } from "../plugins/immune-brain/runtime/kernel/intent";
@@ -221,6 +220,13 @@ function writeStoredRecord(root: string, bytes: string): void {
 	});
 }
 
+/** The settled run's terminal record and proof bytes as stored in SQLite. */
+function terminalRunBytes(root: string): { record: string; proof: string } {
+	const run = withKernelRead(root, (db) => readRunRowByTask(db, TASK));
+	if (!run || run.state === "active" || !run.terminal_proof_json) throw new Error("no settled terminal run");
+	return { record: run.record_json, proof: run.terminal_proof_json };
+}
+
 function makeStaleClaimRoot(): string {
 	const root = makeEnrolledRoot();
 	const claimPath = join(root, ".imm/state/active-claim.json");
@@ -259,9 +265,8 @@ function makeStaleClaimRoot(): string {
 		diffProvider: () => diffHash,
 		now: at,
 	});
-	// Terminal audit evidence is tracked; commit it so the layout is ready.
-	execFileSync("git", ["add", "--", ".imm/audit/"], { cwd: root });
-	execFileSync("git", ["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-qm", "fixture terminal"], { cwd: root });
+	// Default audit_export: "local" keeps the terminal evidence in SQLite only.
+	if (existsSync(join(root, ".imm/audit"))) throw new Error("local audit_export must not write .imm/audit/");
 	writeFileSync(claimPath, claimBytes);
 	return root;
 }
@@ -447,11 +452,10 @@ describe("registered request_stop settlement and UI", () => {
 				if (stagingFailure) expect(stopped.delivery_error).toContain("index.lock");
 				else expect(stopped.delivery_error).toBeUndefined();
 				expect(readBackendClaim(root)).toBeNull();
-				const evidence = auditEvidencePaths(root, TASK);
-				const recordPath = join(root, evidence.record);
-				const proofPath = join(root, evidence.proof);
-				const record = readFileSync(recordPath, "utf8");
-				const proof = readFileSync(proofPath, "utf8");
+				// Default audit_export: "local": terminal evidence lives in SQLite only.
+				expect(existsSync(join(root, ".imm/audit"))).toBe(false);
+				const record = terminalRunBytes(root).record;
+				const proof = terminalRunBytes(root).proof;
 				expect(JSON.parse(record).lifecycle).toBe("stopped");
 				expect(JSON.parse(proof).terminal_lifecycle).toBe("stopped");
 				expect(existsSync(join(root, `docs/plans/${TASK}.intent.json`))).toBe(true);
@@ -463,8 +467,8 @@ describe("registered request_stop settlement and UI", () => {
 					snapshot_digest: ready.snapshot_digest, decision: "pass",
 					approval: { kind: "review", authority_role: "reviewer", summary: "late" },
 				} } }, undefined, undefined, context));
-				expect(readFileSync(recordPath, "utf8")).toBe(record);
-				expect(readFileSync(proofPath, "utf8")).toBe(proof);
+				expect(terminalRunBytes(root)).toEqual({ record, proof });
+				expect(existsSync(join(root, ".imm/audit"))).toBe(false);
 			} finally { rmSync(root, { recursive: true, force: true }); }
 		});
 	}
@@ -1066,14 +1070,10 @@ async function capturedToolFailure(promise: Promise<unknown>): Promise<Record<st
 	test("repairs a proven stale claim without user confirmation", { timeout: 15000 }, async () => {
 		const root = makeStaleClaimRoot();
 		const claimPath = join(root, ".imm/state/active-claim.json");
-		const evidence = auditEvidencePaths(root, TASK);
-		const recordPath = join(root, evidence.record);
-		const tombstonePath = join(root, evidence.proof);
 		try {
 			const { tools, emitted } = loadSurface();
 			const tool = tools.find((candidate) => candidate.name === "imm_kernel_canary")!;
-			const recordBefore = readFileSync(recordPath, "utf8");
-			const tombstoneBefore = readFileSync(tombstonePath, "utf8");
+			const terminalBefore = terminalRunBytes(root);
 			const ui = makeUI();
 			const repaired = await tool.execute(
 				"repair",
@@ -1088,8 +1088,8 @@ async function capturedToolFailure(promise: Promise<unknown>): Promise<Record<st
 				authority: { state: "terminal_owner", owner_task_id: TASK },
 			});
 			expect(existsSync(claimPath)).toBe(false);
-			expect(readFileSync(recordPath, "utf8")).toBe(recordBefore);
-			expect(readFileSync(tombstonePath, "utf8")).toBe(tombstoneBefore);
+			expect(terminalRunBytes(root)).toEqual(terminalBefore);
+			expect(existsSync(join(root, ".imm/audit"))).toBe(false);
 			expect(ui.customCalls).toHaveLength(0);
 			expect(emitted.filter((event) => event.name === USER_ATTENTION_EVENT)).toHaveLength(0);
 		} finally {
@@ -1100,12 +1100,8 @@ async function capturedToolFailure(promise: Promise<unknown>): Promise<Record<st
 	test("Claude MCP repairs a proven stale claim without interactive authority", { timeout: 15000 }, async () => {
 		const root = makeStaleClaimRoot();
 		const claimPath = join(root, ".imm/state/active-claim.json");
-		const evidence = auditEvidencePaths(root, TASK);
-		const recordPath = join(root, evidence.record);
-		const tombstonePath = join(root, evidence.proof);
 		try {
-			const recordBefore = readFileSync(recordPath, "utf8");
-			const tombstoneBefore = readFileSync(tombstonePath, "utf8");
+			const terminalBefore = terminalRunBytes(root);
 			const mcp = createMcpRuntime({
 				cwd: root,
 				env: { CLAUDE_CODE_PERMISSION_MODE: "manual" },
@@ -1117,8 +1113,8 @@ async function capturedToolFailure(promise: Promise<unknown>): Promise<Record<st
 				owner_task_id: TASK,
 			});
 			expect(existsSync(claimPath)).toBe(false);
-			expect(readFileSync(recordPath, "utf8")).toBe(recordBefore);
-			expect(readFileSync(tombstonePath, "utf8")).toBe(tombstoneBefore);
+			expect(terminalRunBytes(root)).toEqual(terminalBefore);
+			expect(existsSync(join(root, ".imm/audit"))).toBe(false);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

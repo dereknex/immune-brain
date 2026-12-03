@@ -24,7 +24,7 @@ import {
 } from "../plugins/immune-brain/runtime/kernel/sqlite_store";
 import { readBackendClaim } from "../plugins/immune-brain/runtime/kernel/backend_claim";
 import { canonicalIntentHash, parseTaskIntentV1 } from "../plugins/immune-brain/runtime/kernel/intent";
-import { readTaskRecordRaw, readAuditTaskPair } from "../plugins/immune-brain/runtime/kernel/storage";
+import { readTaskRecordRaw, readAuditTaskPair, readSettledTaskEvidence } from "../plugins/immune-brain/runtime/kernel/storage";
 import { taskDeliveryIdentity } from "../plugins/immune-brain/runtime/workspace_scope";
 import { anchorForEvidence } from "../plugins/immune-brain/runtime/kernel/refutation";
 
@@ -342,7 +342,9 @@ describe("pi canary user authority", () => {
 			expect(ui.confirmCalls).toHaveLength(1);
 			expect(ui.confirmCalls[0].body).toContain("stop");
 			expect(readBackendClaim(root)).toBeNull();
-			expect(readAuditTaskPair(root, TASK).record?.lifecycle).toBe("stopped");
+			expect(readSettledTaskEvidence(root, TASK)?.record.lifecycle).toBe("stopped");
+			// Default audit_export: "local" keeps the terminal proof in SQLite only.
+			expect(readAuditTaskPair(root, TASK)).toBeNull();
 			expect(readFileSync(join(root, "plugins/immune-brain/.pi-extension/owned.ts"), "utf8")).toBe("task snapshot\n");
 		} finally { rmSync(root, { recursive: true, force: true }); }
 	});
@@ -358,14 +360,15 @@ describe("pi canary user authority", () => {
 				expect(parseToolState(cancelled).state).toBe("cancelled");
 				expect(authorityBytes(root)).toEqual(before);
 				await tool.execute("confirm-stop", { task_id: TASK, action: { op: "request_stop", reason: "forged", actor_id: "forged", capability: {} } }, undefined, undefined, ctxFor(root, makeUI(), true));
-				const terminal = readAuditTaskPair(root, TASK);
-				expect(terminal.record?.lifecycle).toBe("stopped");
+				const terminal = readSettledTaskEvidence(root, TASK);
+				expect(terminal?.record.lifecycle).toBe("stopped");
+				expect(readAuditTaskPair(root, TASK)).toBeNull();
 				expect(JSON.stringify(terminal)).not.toContain("forged");
 				expect(readBackendClaim(root)).toBeNull();
 				const ui = makeUI();
 				await captureToolFailure(tool.execute("repeat-stop", { task_id: TASK, action: { op: "request_stop" } }, undefined, undefined, ctxFor(root, ui, true)));
 				expect(ui.confirmCalls).toHaveLength(0);
-				expect(readAuditTaskPair(root, TASK)).toEqual(terminal);
+				expect(readSettledTaskEvidence(root, TASK)).toEqual(terminal);
 			} finally { rmSync(root, { recursive: true, force: true }); }
 		});
 	}
