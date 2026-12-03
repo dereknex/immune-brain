@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { canonicalIntentHash, parseTaskIntentV1 } from "../plugins/immune-brain/runtime/kernel/intent";
-import { parseTaskRecordV4 } from "../plugins/immune-brain/runtime/kernel/validation";
+import { KernelValidationError, parseTaskRecordV4 } from "../plugins/immune-brain/runtime/kernel/validation";
 import { parseTaskRecordV3 } from "../plugins/immune-brain/runtime/kernel/legacy_task_record";
 import { canonicalRecordHash } from "../plugins/immune-brain/runtime/kernel/reducer";
 import {
@@ -136,6 +136,9 @@ describe("TaskRecord v4 schema", () => {
 		expect(() => parseTaskRecordV4(record({ attestations: [attestation("user", { review_revision: reviewRevision() })] }))).toThrow(/only valid/);
 		expect(() => parseTaskRecordV4(record({ attestations: [attestation("review", { review_revision: { ...reviewRevision(), base_head: "e".repeat(40) } })] }))).toThrow(/base_head/);
 		expect(() => parseTaskRecordV3({ ...record(), contract: "assurance_kernel/task_record/v3" })).toThrow();
+		// A missing or unsafe task_id is a collected violation, not a raw path-helper throw.
+		for (const taskId of [undefined, "bad/id"])
+			expect(() => parseTaskRecordV4(record({ task_id: taskId }))).toThrow(KernelValidationError);
 	});
 });
 

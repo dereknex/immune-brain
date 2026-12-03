@@ -759,16 +759,19 @@ export class HostRuntime {
 		if (meta.initiativeSlug) {
 			const slug = normalizeInitiativeSlug(meta.initiativeSlug);
 			const workspace = realpathSync(this.cwd);
-			const existing = this.serialInitiative;
+			let existing = this.serialInitiative;
+			if (existing && (existing.halted || existing.cursor >= existing.queue.length)) {
+				// A finished or halted session authorizes nothing more: drop it, so this call
+				// re-plans the Initiative and opens a fresh upfront confirmation gate.
+				this.serialInitiative = null;
+				existing = null;
+			}
 			if (existing && (existing.initiative_id !== slug || existing.workspace !== workspace)) {
 				throw new EnrollmentRehearsalError([
 					`serial_initiative_conflict: active serial session owns ${existing.initiative_id}; halt or finish it before starting ${slug}`,
 				]);
 			}
 			if (existing) {
-				if (existing.halted) {
-					throw new EnrollmentRehearsalError([`serial_initiative_halted: ${existing.halted.reason}: ${existing.halted.detail}`]);
-				}
 				const expected = existing.queue[existing.cursor];
 				if (!expected || expected.task_id !== taskId) {
 					throw new EnrollmentRehearsalError([
@@ -945,6 +948,12 @@ export class HostRuntime {
 		callbacks: SerialInitiativeCallbacks,
 	): Promise<SerialInitiativeRunResult> {
 		const slug = normalizeInitiativeSlug(initiativeId);
+		const live = this.serialInitiative;
+		if (live && !live.halted && live.cursor < live.queue.length) {
+			throw new EnrollmentRehearsalError([
+				`serial_initiative_conflict: active serial session owns ${live.initiative_id}; halt or finish it before starting ${slug}`,
+			]);
+		}
 		const observation = callbacks.readInitiative
 			? await callbacks.readInitiative(this.cwd, slug)
 			: await observeInitiative(this.cwd, slug);
@@ -1027,7 +1036,7 @@ export class HostRuntime {
 			initiativeSerial: this.buildSerialConfirmationPayload(plan),
 		});
 
-		this.serialInitiative = {
+		const session: SerialInitiativeSession = {
 			initiative_id: plan.initiative_id,
 			carrier: plan.carrier,
 			workspace,
@@ -1040,12 +1049,13 @@ export class HostRuntime {
 			completed: [],
 			halted: null,
 		};
+		this.serialInitiative = session;
 
 		try {
 			for (let index = 0; index < plan.queue.length; index += 1) {
 				const slice = plan.queue[index]!;
 				if (meta.signal?.aborted) {
-					this.serialInitiative.halted = { reason: "user_cancelled", task_id: slice.task_id, detail: "cancelled before slice" };
+					session.halted = { reason: "user_cancelled", task_id: slice.task_id, detail: "cancelled before slice" };
 					break;
 				}
 				try {
@@ -1056,8 +1066,8 @@ export class HostRuntime {
 					}
 				} catch (error) {
 					const detail = error instanceof Error ? error.message : String(error);
-					if (!this.serialInitiative.halted) {
-						this.serialInitiative.halted = {
+					if (!session.halted) {
+						session.halted = {
 							reason: error instanceof NativeAuthorityError && error.reasonCode === "user_cancelled"
 								? "user_cancelled"
 								: detail.includes("critical_slice_requires_human")
@@ -1076,10 +1086,10 @@ export class HostRuntime {
 				try {
 					await callbacks.executeSlice(slice, { cwd: this.cwd, head });
 					let stepResult = await this.advance(slice.task_id, meta.signal, { ...meta, taskId: slice.task_id }) as Record<string, unknown>;
-					while (!this.serialInitiative.halted && (stepResult.state === "review_ready" || stepResult.state === "verification_ready")) {
+					while (!session.halted && (stepResult.state === "review_ready" || stepResult.state === "verification_ready")) {
 						if (stepResult.state === "review_ready") {
 							if (!callbacks.reviewSlice) {
-								this.serialInitiative.halted = {
+								session.halted = {
 									reason: "review_blocked",
 									task_id: slice.task_id,
 									detail: `slice ${slice.task_id} requires Review`,
@@ -1093,8 +1103,8 @@ export class HostRuntime {
 							stepResult = await this.submitVerification(slice.task_id, verification, { ...meta, taskId: slice.task_id }) as Record<string, unknown>;
 						}
 					}
-					if (!this.serialInitiative.halted && stepResult.state !== "completed") {
-						this.serialInitiative.halted = classifySerialHaltFromResult(slice.task_id, stepResult) ?? {
+					if (!session.halted && stepResult.state !== "completed") {
+						session.halted = classifySerialHaltFromResult(slice.task_id, stepResult) ?? {
 							reason: "review_blocked",
 							task_id: slice.task_id,
 							detail: `slice ended in non-terminal state ${String(stepResult.state)}`,
@@ -1102,8 +1112,8 @@ export class HostRuntime {
 					}
 				} catch (error) {
 					const detail = error instanceof Error ? error.message : String(error);
-					if (!this.serialInitiative.halted) {
-						this.serialInitiative.halted = {
+					if (!session.halted) {
+						session.halted = {
 							reason: error instanceof NativeAuthorityError && error.reasonCode === "user_cancelled"
 								? "user_cancelled"
 								: classifyDirtyDiagnostic(detail)
@@ -1115,12 +1125,12 @@ export class HostRuntime {
 					}
 				}
 
-				if (this.serialInitiative.halted) break;
+				if (session.halted) break;
 			}
 
-			const completed = this.serialInitiative.completed.map((item) => ({ ...item, paths: [...item.paths] }));
+			const completed = session.completed.map((item) => ({ ...item, paths: [...item.paths] }));
 			const completedIds = new Set(completed.map((item) => item.task_id));
-			const halted = this.serialInitiative.halted
+			const halted = session.halted
 				?? (plan.halted_at
 					? {
 							reason: (plan.halted_at.status === "critical_stop" ? "critical_slice" : "enrollment_refused") as SerialInitiativeHaltReason,
@@ -1157,7 +1167,7 @@ export class HostRuntime {
 				remaining: [],
 			};
 		} finally {
-			this.serialInitiative = null;
+			if (this.serialInitiative === session) this.serialInitiative = null;
 		}
 	}
 

@@ -248,6 +248,9 @@ export function planSerialInitiativeQueue(root: string, observation: InitiativeC
 	const byTaskId = new Map<string, SerialInitiativeSliceStatus>();
 	const ordered: SerialInitiativeSliceStatus[] = [];
 	const queue: SerialInitiativeQueueItem[] = [];
+	// The queue ends at the first Slice that is neither settled nor ready: the serial
+	// run never passes a stop boundary, even for a later Slice that does not depend on it.
+	let stopSeen = false;
 
 	for (const task of orderedTasks) {
 		const tombstone = readTaskTombstone(root, task.task_id);
@@ -349,7 +352,7 @@ export function planSerialInitiativeQueue(root: string, observation: InitiativeC
 						intent_revision: read.intent.revision,
 						intent_content_hash: read.content_hash,
 					};
-					queue.push({
+					if (!stopSeen) queue.push({
 						task_id: task.task_id,
 						slice_id: task.slice_id,
 						blocked_by: task.blocked_by,
@@ -375,6 +378,7 @@ export function planSerialInitiativeQueue(root: string, observation: InitiativeC
 		}
 		byTaskId.set(task.task_id, entry);
 		ordered.push(entry);
+		if (entry.status !== "already_settled" && entry.status !== "ready") stopSeen = true;
 	}
 
 	const firstStop = ordered.find((item) => item.status !== "already_settled" && item.status !== "ready") ?? null;

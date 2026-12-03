@@ -31,7 +31,7 @@ import {
 	type TaskRecordV3,
 	type TaskRecordV4,
 } from "./types";
-import { canonicalIntentHash, localIntentSidecarPath, parseTaskIntentV1 } from "./intent";
+import { canonicalIntentHash, LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX, parseTaskIntentV1 } from "./intent";
 import { refutationIdentity, refutationIsLive, anchorForEvidence, isFreshPassingQaAttestation } from "./refutation";
 
 export const GIT_OBJECT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -687,7 +687,8 @@ export function parseTaskRecordAtVersion(raw: unknown, version: 3 | 4): TaskReco
 	const lifecycle = enumAt(value.lifecycle, TASK_LIFECYCLES, "record.lifecycle", violations);
 	const artifactState = enumAt(value.artifact_state, TASK_ARTIFACT_STATES, "record.artifact_state", violations);
 	const activeIntentPath = `docs/plans/${taskId}.intent.json`;
-	const localIntentPath = localIntentSidecarPath(taskId);
+	// Plain concatenation like its siblings: a malformed task_id is a violation, not a throw.
+	const localIntentPath = `${LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
 	const frozenIntentPath = `docs/plans/archive/${taskId}.intent.json`;
 	const isActiveOrLocal = refPath === activeIntentPath || refPath === localIntentPath;
 	if (snapshot && (snapshot.task_id !== taskId || (!isActiveOrLocal && refPath !== frozenIntentPath)))

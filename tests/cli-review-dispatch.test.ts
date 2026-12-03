@@ -1053,6 +1053,18 @@ describe("explicit session launch arguments", () => {
 		}
 	});
 
+	test("the entry names a slot-local copy of the authority-review contract, readable under dontAsk", () => {
+		enterHerdr();
+		const root = reviewRepo("claude-code");
+		onPath(fakeReviewer("exit 0", "claude"));
+		const reservation = new CliReviewHost(wrappedHost(false).host)
+			.prepareReview({ taskId: TASK, operationId: "op-contract-copy", root, snapshotPrompt: "brief", maxTurns: 4 }) as { review_session: ReviewSessionSpec };
+		const session = reservation.review_session;
+		const contract = join(dirname(session.output_path), "authority-review.md");
+		expect(session.create_command).toContain(contract);
+		expect(readFileSync(contract, "utf8")).toBe(readFileSync(resolveAuthorityReviewPromptPath(), "utf8"));
+	});
+
 	test("a claude-code verification session carries --plugin-dir like the Review reservation", () => {
 		enterHerdr();
 		const root = reviewRepo("claude-code");

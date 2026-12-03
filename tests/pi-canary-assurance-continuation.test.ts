@@ -647,3 +647,113 @@ test("V12-S3-A3: serial execution halts immediately on QA failure, Review rework
 		}
 	}
 }, 60_000);
+
+test("V12-S3-A3: the serial queue stops at the first critical Slice even when a later Slice does not depend on it", async () => {
+	const repo = createSerialInitiativeRepo({
+		slug: "crit-indep",
+		slices: [
+			{ slice_id: "S1", task_id: "ci-a", scope: "app/one.ts" },
+			{ slice_id: "S2", task_id: "ci-b", scope: "app/two.ts", risk: "critical" },
+			{ slice_id: "S3", task_id: "ci-c", scope: "app/three.ts" },
+		],
+	});
+	try {
+		const gates: NativeConfirmationInput[] = [];
+		const rt = new PiRuntime({
+			cwd: repo.root,
+			interactive: true,
+			probeHost: () => ({ ok: true }),
+			requestConfirmation: async (input) => { gates.push(input); return { decision: "accept", requestId: "r-ci" }; },
+		});
+		const executed: string[] = [];
+		const res = await rt.runSerialInitiative(
+			repo.slug,
+			{ sessionId: "s", toolCallId: "c", workspace: repo.root, interactive: true },
+			{
+				executeSlice: (slice) => {
+					executed.push(slice.task_id);
+					writeFileSync(join(repo.root, "app/one.ts"), `// ${slice.task_id}\n`);
+					repo.git("add", "--", "app/one.ts");
+				},
+			},
+		);
+		await rt.shutdown();
+		expect(gates[0]!.initiativeSerial?.queue.map((q) => q.taskId)).toEqual(["ci-a"]);
+		expect(res).toMatchObject({ state: "halted", halt_reason: "critical_slice", halted_task_id: "ci-b" });
+		expect(executed).toEqual(["ci-a"]);
+		expect(readSettledTaskEvidence(repo.root, "ci-c")).toBeNull();
+	} finally {
+		rmSync(repo.root, { recursive: true, force: true });
+	}
+}, 60_000);
+
+test("V12-S3-A3: a serial run refuses to start while another serial Initiative session is live", async () => {
+	const repo = createSerialInitiativeRepo({
+		slug: "live-owner",
+		slices: [{ slice_id: "S1", task_id: "lo-one", scope: "app/one.ts" }],
+	});
+	try {
+		const rt = new PiRuntime({
+			cwd: repo.root,
+			interactive: true,
+			probeHost: () => ({ ok: true }),
+			requestConfirmation: async () => ({ decision: "accept", requestId: "r-lo" }),
+		});
+		let nested: unknown = null;
+		const res = await rt.runSerialInitiative(
+			repo.slug,
+			{ sessionId: "s", toolCallId: "c", workspace: repo.root, interactive: true },
+			{
+				executeSlice: async () => {
+					nested = await rt.runSerialInitiative("other-initiative", { sessionId: "s", toolCallId: "c2", workspace: repo.root, interactive: true }, { executeSlice: () => {} })
+						.then(() => "started", (error: Error) => error.message);
+					writeFileSync(join(repo.root, "app/one.ts"), "// lo-one\n");
+					repo.git("add", "--", "app/one.ts");
+				},
+			},
+		);
+		await rt.shutdown();
+		expect(String(nested)).toContain("serial_initiative_conflict");
+		expect(res.state).toBe("completed");
+		expect(repo.git("log", "-1", "--format=%s")).toBe("imm(lo-one): settled delivery");
+	} finally {
+		rmSync(repo.root, { recursive: true, force: true });
+	}
+}, 60_000);
+
+test("V12-S3-A3: a halted tool-path serial session can be re-confirmed instead of refusing forever", async () => {
+	const repo = createSerialInitiativeRepo({
+		slug: "re-confirm",
+		slices: [
+			{ slice_id: "S1", task_id: "rc-one", scope: "app/one.ts" },
+			{ slice_id: "S2", task_id: "rc-two", scope: "app/two.ts", blocked_by: ["rc-one"] },
+		],
+	});
+	try {
+		const gates: NativeConfirmationInput[] = [];
+		const rt = new PiRuntime({
+			cwd: repo.root,
+			interactive: true,
+			probeHost: () => ({ ok: true }),
+			requestConfirmation: async (input) => { gates.push(input); return { decision: "accept", requestId: `r-rc-${gates.length}` }; },
+		});
+		const meta = (taskId: string, call: string) => ({ sessionId: "s", toolCallId: call, workspace: repo.root, interactive: true, taskId, initiativeSlug: repo.slug });
+		await rt.enroll("rc-one", meta("rc-one", "c1"));
+		writeFileSync(join(repo.root, "app/one.ts"), "// rc-one\n");
+		repo.git("add", "--", "app/one.ts");
+		expect((await rt.advance("rc-one")) as Record<string, unknown>).toMatchObject({ state: "completed" });
+		// Changing Slice 2's TaskIntent after the upfront confirmation halts the session.
+		const intentPath = join(repo.root, "docs/plans/rc-two.intent.json");
+		writeFileSync(intentPath, readFileSync(intentPath, "utf8").replace("Deliver rc-two", "Deliver rc-two revised"));
+		repo.git("commit", "-qam", "revise rc-two");
+		await expect(rt.enroll("rc-two", meta("rc-two", "c2"))).rejects.toThrow("changed after upfront serial Initiative confirmation");
+		// The next enroll re-plans and opens a fresh upfront gate.
+		const enrolled = (await rt.enroll("rc-two", meta("rc-two", "c3"))) as Record<string, unknown>;
+		await rt.shutdown();
+		expect(enrolled).toMatchObject({ state: "enrolled", task_id: "rc-two" });
+		expect(gates).toHaveLength(2);
+		expect(gates[1]!.initiativeSerial?.queue.map((q) => q.taskId)).toEqual(["rc-two"]);
+	} finally {
+		rmSync(repo.root, { recursive: true, force: true });
+	}
+}, 60_000);

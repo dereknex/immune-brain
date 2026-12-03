@@ -13,7 +13,7 @@
 // D1, D2).
 
 import { execFileSync } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,10 +41,18 @@ const REVIEW_BINARY: Record<ReviewProfile["host"], string> = {
 	antigravity: "agy",
 };
 
-/** The prompt instruction that carries the review contract and brief to a supervised Host session. */
-export function reviewContractPrompt(briefPath: string, moduleDir?: string): string {
-	const promptPath = resolveAuthorityReviewPromptPath(moduleDir);
-	return `Read the authority-review contract at ${promptPath} and the per-task review brief at ${briefPath}, follow every rule in the contract, and return your structured JSON verdict.`;
+/** The slot-local copy of the review contract: a `dontAsk` reviewer may read only inside its cwd. */
+export const REVIEW_CONTRACT_NAME = "authority-review.md";
+
+/**
+ * The prompt instruction that carries the review contract and brief to a supervised Host
+ * session. The contract is copied into the slot beside the brief, inside the session cwd,
+ * because a read-only reviewer under `dontAsk` is denied reads of the installed plugin.
+ */
+export function reviewContractPrompt(slot: Pick<ResultSlot, "directory" | "brief">, moduleDir?: string): string {
+	const contractPath = join(slot.directory, REVIEW_CONTRACT_NAME);
+	writeFileSync(contractPath, readFileSync(resolveAuthorityReviewPromptPath(moduleDir), "utf8"), { encoding: "utf8", flag: "wx" });
+	return `Read the authority-review contract at ${contractPath} and the per-task review brief at ${slot.brief}, follow every rule in the contract, and return your structured JSON verdict.`;
 }
 
 /** The verifier's single instruction: the packet carries the whole role contract. */
@@ -284,7 +292,9 @@ export function resolveAuthorityReviewPromptPath(moduleDir: string = dirname(fil
 	for (const candidate of candidates) {
 		if (existsSync(candidate)) return candidate;
 	}
-	throw new Error(`authority-review prompt not found from ${moduleDir}`);
+	throw new ReviewPreparationError("review_host_unavailable",
+		`authority-review prompt not found from ${moduleDir}`,
+		"Reinstall or rebuild the immune-brain plugin so runtime/prompts/authority-review.md ships, then call `advance_assurance`");
 }
 
 /**
@@ -460,7 +470,7 @@ export class CliReviewHost implements AssuranceHostPort {
 		const session = withSlot(slot, () => sessionSpec(sessionRunner, `review ${request.taskId}`.slice(0, 32), {
 			root,
 			host: profile.host,
-			entry: `${reviewContractPrompt(slot.brief)}\n\n${receiptInstruction(profile.host, slotId, slot.result)}`,
+			entry: `${reviewContractPrompt(slot)}\n\n${receiptInstruction(profile.host, slotId, slot.result)}`,
 			hostArgs: sessionHostArguments(profile, { pluginDir: runtimeClaudePluginDir() }),
 			output: slot.result,
 			awaitRecord,

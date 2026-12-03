@@ -2628,7 +2628,7 @@ function parseTaskRecordAtVersion(raw, version) {
   const lifecycle = enumAt(value.lifecycle, TASK_LIFECYCLES, "record.lifecycle", violations);
   const artifactState = enumAt(value.artifact_state, TASK_ARTIFACT_STATES, "record.artifact_state", violations);
   const activeIntentPath = `docs/plans/${taskId}.intent.json`;
-  const localIntentPath = localIntentSidecarPath(taskId);
+  const localIntentPath = `${LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
   const frozenIntentPath = `docs/plans/archive/${taskId}.intent.json`;
   const isActiveOrLocal = refPath === activeIntentPath || refPath === localIntentPath;
   if (snapshot && (snapshot.task_id !== taskId || !isActiveOrLocal && refPath !== frozenIntentPath))
@@ -5358,39 +5358,18 @@ var GIT_REPOSITORY_BINDINGS = new Set([
   "GIT_NAMESPACE",
   "GIT_PREFIX"
 ]);
-var VERIFICATION_ALLOWED_ENV = [
-  "HOME",
-  "TMPDIR",
-  "TMP",
-  "TEMP",
-  "USER",
-  "LOGNAME",
-  "LANG",
-  "LC_ALL",
-  "LC_CTYPE",
-  "TZ",
-  "TERM",
-  "CI",
-  "NO_COLOR",
-  "FORCE_COLOR",
-  "BUN_INSTALL",
-  "GOPATH",
-  "CARGO_HOME",
-  "RUSTUP_HOME",
-  "GIT_AUTHOR_NAME",
-  "GIT_AUTHOR_EMAIL",
-  "GIT_COMMITTER_NAME",
-  "GIT_COMMITTER_EMAIL",
-  "GIT_CONFIG_NOSYSTEM",
-  "SYSTEMROOT"
-];
+var VERIFICATION_STRIPPED_CREDENTIALS = new Set([
+  "GH_TOKEN",
+  "GITHUB_TOKEN",
+  "NPM_TOKEN",
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY"
+]);
 function verificationEnvironment(path, processToken) {
   const env = {};
-  for (const name of VERIFICATION_ALLOWED_ENV) {
-    const value = process.env[name];
-    if (value !== undefined)
+  for (const [name, value] of Object.entries(process.env))
+    if (value !== undefined && !GIT_REPOSITORY_BINDINGS.has(name) && !VERIFICATION_STRIPPED_CREDENTIALS.has(name))
       env[name] = value;
-  }
   return { ...env, PATH: path, IMM_VERIFICATION_PROCESS_TOKEN: processToken };
 }
 function toolPath(name, path) {
@@ -13156,6 +13135,7 @@ function planSerialInitiativeQueue(root, observation) {
   const byTaskId = new Map;
   const ordered = [];
   const queue = [];
+  let stopSeen = false;
   for (const task of orderedTasks) {
     const tombstone = readTaskTombstone(root, task.task_id);
     const activeRecord = readTaskRecordRaw(root, task.task_id).record;
@@ -13256,15 +13236,16 @@ function planSerialInitiativeQueue(root, observation) {
             intent_revision: read.intent.revision,
             intent_content_hash: read.content_hash
           };
-          queue.push({
-            task_id: task.task_id,
-            slice_id: task.slice_id,
-            blocked_by: task.blocked_by,
-            risk: effectiveRisk,
-            intent_path: read.intent_ref.path,
-            intent_revision: read.intent.revision,
-            intent_content_hash: read.content_hash
-          });
+          if (!stopSeen)
+            queue.push({
+              task_id: task.task_id,
+              slice_id: task.slice_id,
+              blocked_by: task.blocked_by,
+              risk: effectiveRisk,
+              intent_path: read.intent_ref.path,
+              intent_revision: read.intent.revision,
+              intent_content_hash: read.content_hash
+            });
         }
       } catch (error) {
         entry = {
@@ -13282,6 +13263,8 @@ function planSerialInitiativeQueue(root, observation) {
     }
     byTaskId.set(task.task_id, entry);
     ordered.push(entry);
+    if (entry.status !== "already_settled" && entry.status !== "ready")
+      stopSeen = true;
   }
   const firstStop = ordered.find((item) => item.status !== "already_settled" && item.status !== "ready") ?? null;
   const halted_at = firstStop ? {
@@ -13803,7 +13786,7 @@ async function applyRunContinuationEvent(host, root, session, event) {
 }
 
 // plugins/immune-brain/runtime/host-core/runtime.ts
-import { readFileSync as readFileSync18, realpathSync as realpathSync14, writeFileSync as writeFileSync8 } from "node:fs";
+import { readFileSync as readFileSync18, realpathSync as realpathSync14, writeFileSync as writeFileSync9 } from "node:fs";
 import { execFileSync as execFileSync14 } from "node:child_process";
 import { join as join22 } from "node:path";
 
@@ -15105,7 +15088,7 @@ function restoreStagedIntent(root, snapshot) {
 
 // plugins/immune-brain/runtime/assurance/cli_review.ts
 import { execFileSync as execFileSync13 } from "node:child_process";
-import { accessSync as accessSync3, constants as constants8, existsSync as existsSync11, readFileSync as readFileSync17 } from "node:fs";
+import { accessSync as accessSync3, constants as constants8, existsSync as existsSync11, readFileSync as readFileSync17, writeFileSync as writeFileSync8 } from "node:fs";
 import { createHash as createHash24 } from "node:crypto";
 import { delimiter as delimiter2, dirname as dirname11, join as join21, resolve as resolve18 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
@@ -15115,9 +15098,11 @@ var REVIEW_BINARY = {
   pi: "pi",
   antigravity: "agy"
 };
-function reviewContractPrompt(briefPath, moduleDir) {
-  const promptPath = resolveAuthorityReviewPromptPath(moduleDir);
-  return `Read the authority-review contract at ${promptPath} and the per-task review brief at ${briefPath}, follow every rule in the contract, and return your structured JSON verdict.`;
+var REVIEW_CONTRACT_NAME = "authority-review.md";
+function reviewContractPrompt(slot, moduleDir) {
+  const contractPath = join21(slot.directory, REVIEW_CONTRACT_NAME);
+  writeFileSync8(contractPath, readFileSync17(resolveAuthorityReviewPromptPath(moduleDir), "utf8"), { encoding: "utf8", flag: "wx" });
+  return `Read the authority-review contract at ${contractPath} and the per-task review brief at ${slot.brief}, follow every rule in the contract, and return your structured JSON verdict.`;
 }
 function verificationInstruction(packetPath) {
   return `Read ${packetPath} and do exactly what it says. Reply with only the JSON it asks for.`;
@@ -15278,7 +15263,7 @@ function resolveAuthorityReviewPromptPath(moduleDir = dirname11(fileURLToPath4(i
     if (existsSync11(candidate))
       return candidate;
   }
-  throw new Error(`authority-review prompt not found from ${moduleDir}`);
+  throw new ReviewPreparationError("review_host_unavailable", `authority-review prompt not found from ${moduleDir}`, "Reinstall or rebuild the immune-brain plugin so runtime/prompts/authority-review.md ships, then call `advance_assurance`");
 }
 function sessionHostArguments(profile, options = {}) {
   const model = options.model ?? profile.model;
@@ -15398,7 +15383,7 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
     const session = withSlot(slot, () => sessionSpec(sessionRunner, `review ${request.taskId}`.slice(0, 32), {
       root,
       host: profile.host,
-      entry: `${reviewContractPrompt(slot.brief)}
+      entry: `${reviewContractPrompt(slot)}
 
 ${receiptInstruction(profile.host, slotId, slot.result)}`,
       hostArgs: sessionHostArguments(profile, { pluginDir: runtimeClaudePluginDir() }),
@@ -15497,7 +15482,7 @@ async function executeOrdinaryKernelOperation(input) {
   const priorStaged = priorBytes !== null && !isLocal ? captureStagedIntent(root, priorIntent.intent_ref.path) : null;
   try {
     if (priorBytes) {
-      writeFileSync8(sidecar, `${JSON.stringify(operation.next_intent, null, 2)}
+      writeFileSync9(sidecar, `${JSON.stringify(operation.next_intent, null, 2)}
 `);
       if (!isLocal) {
         execFileSync14("git", ["add", "--", priorIntent.intent_ref.path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
@@ -15523,7 +15508,7 @@ async function executeOrdinaryKernelOperation(input) {
     } else if (isLocal && priorBytes !== null) {
       const current = await readTaskRecordRaw(root, taskId);
       if (current.record?.intent_snapshot.revision === priorIntent.intent.revision)
-        writeFileSync8(sidecar, priorBytes);
+        writeFileSync9(sidecar, priorBytes);
     }
     throw error;
   }
@@ -15862,16 +15847,17 @@ class HostRuntime {
     if (meta.initiativeSlug) {
       const slug = normalizeInitiativeSlug(meta.initiativeSlug);
       const workspace = realpathSync14(this.cwd);
-      const existing = this.serialInitiative;
+      let existing = this.serialInitiative;
+      if (existing && (existing.halted || existing.cursor >= existing.queue.length)) {
+        this.serialInitiative = null;
+        existing = null;
+      }
       if (existing && (existing.initiative_id !== slug || existing.workspace !== workspace)) {
         throw new EnrollmentRehearsalError([
           `serial_initiative_conflict: active serial session owns ${existing.initiative_id}; halt or finish it before starting ${slug}`
         ]);
       }
       if (existing) {
-        if (existing.halted) {
-          throw new EnrollmentRehearsalError([`serial_initiative_halted: ${existing.halted.reason}: ${existing.halted.detail}`]);
-        }
         const expected = existing.queue[existing.cursor];
         if (!expected || expected.task_id !== taskId) {
           throw new EnrollmentRehearsalError([
@@ -16019,6 +16005,12 @@ Git base: ${preparation.git_base_head} (implemented in this workspace)`
   }
   async runSerialInitiative(initiativeId, meta, callbacks) {
     const slug = normalizeInitiativeSlug(initiativeId);
+    const live = this.serialInitiative;
+    if (live && !live.halted && live.cursor < live.queue.length) {
+      throw new EnrollmentRehearsalError([
+        `serial_initiative_conflict: active serial session owns ${live.initiative_id}; halt or finish it before starting ${slug}`
+      ]);
+    }
     const observation = callbacks.readInitiative ? await callbacks.readInitiative(this.cwd, slug) : await observeInitiative(this.cwd, slug);
     const plan = planSerialInitiativeQueue(this.cwd, observation);
     const remainingFrom = (completedIds) => plan.ordered.filter((item) => item.status !== "already_settled" && !completedIds.has(item.task_id));
@@ -16095,7 +16087,7 @@ Git base: ${preparation.git_base_head} (implemented in this workspace)`
 Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.initiative_id}: ${plan.queue.length} slice(s))`,
       initiativeSerial: this.buildSerialConfirmationPayload(plan)
     });
-    this.serialInitiative = {
+    const session = {
       initiative_id: plan.initiative_id,
       carrier: plan.carrier,
       workspace,
@@ -16108,11 +16100,12 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
       completed: [],
       halted: null
     };
+    this.serialInitiative = session;
     try {
       for (let index = 0;index < plan.queue.length; index += 1) {
         const slice = plan.queue[index];
         if (meta.signal?.aborted) {
-          this.serialInitiative.halted = { reason: "user_cancelled", task_id: slice.task_id, detail: "cancelled before slice" };
+          session.halted = { reason: "user_cancelled", task_id: slice.task_id, detail: "cancelled before slice" };
           break;
         }
         try {
@@ -16123,8 +16116,8 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
           }
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error);
-          if (!this.serialInitiative.halted) {
-            this.serialInitiative.halted = {
+          if (!session.halted) {
+            session.halted = {
               reason: error instanceof NativeAuthorityError && error.reasonCode === "user_cancelled" ? "user_cancelled" : detail.includes("critical_slice_requires_human") ? "critical_slice" : classifyDirtyDiagnostic(detail) ? "dirty_conflict" : "enrollment_refused",
               task_id: slice.task_id,
               detail
@@ -16136,10 +16129,10 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
         try {
           await callbacks.executeSlice(slice, { cwd: this.cwd, head });
           let stepResult = await this.advance(slice.task_id, meta.signal, { ...meta, taskId: slice.task_id });
-          while (!this.serialInitiative.halted && (stepResult.state === "review_ready" || stepResult.state === "verification_ready")) {
+          while (!session.halted && (stepResult.state === "review_ready" || stepResult.state === "verification_ready")) {
             if (stepResult.state === "review_ready") {
               if (!callbacks.reviewSlice) {
-                this.serialInitiative.halted = {
+                session.halted = {
                   reason: "review_blocked",
                   task_id: slice.task_id,
                   detail: `slice ${slice.task_id} requires Review`
@@ -16153,8 +16146,8 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
               stepResult = await this.submitVerification(slice.task_id, verification, { ...meta, taskId: slice.task_id });
             }
           }
-          if (!this.serialInitiative.halted && stepResult.state !== "completed") {
-            this.serialInitiative.halted = classifySerialHaltFromResult(slice.task_id, stepResult) ?? {
+          if (!session.halted && stepResult.state !== "completed") {
+            session.halted = classifySerialHaltFromResult(slice.task_id, stepResult) ?? {
               reason: "review_blocked",
               task_id: slice.task_id,
               detail: `slice ended in non-terminal state ${String(stepResult.state)}`
@@ -16162,20 +16155,20 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
           }
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error);
-          if (!this.serialInitiative.halted) {
-            this.serialInitiative.halted = {
+          if (!session.halted) {
+            session.halted = {
               reason: error instanceof NativeAuthorityError && error.reasonCode === "user_cancelled" ? "user_cancelled" : classifyDirtyDiagnostic(detail) ? "dirty_conflict" : "qa_failed",
               task_id: slice.task_id,
               detail
             };
           }
         }
-        if (this.serialInitiative.halted)
+        if (session.halted)
           break;
       }
-      const completed = this.serialInitiative.completed.map((item) => ({ ...item, paths: [...item.paths] }));
+      const completed = session.completed.map((item) => ({ ...item, paths: [...item.paths] }));
       const completedIds = new Set(completed.map((item) => item.task_id));
-      const halted = this.serialInitiative.halted ?? (plan.halted_at ? {
+      const halted = session.halted ?? (plan.halted_at ? {
         reason: plan.halted_at.status === "critical_stop" ? "critical_slice" : "enrollment_refused",
         task_id: plan.halted_at.task_id,
         detail: plan.halted_at.status === "critical_stop" ? `critical Slice ${plan.halted_at.slice_id} (${plan.halted_at.task_id}) requires explicit human confirmation` : plan.halted_at.reason
@@ -16207,7 +16200,8 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
         remaining: []
       };
     } finally {
-      this.serialInitiative = null;
+      if (this.serialInitiative === session)
+        this.serialInitiative = null;
     }
   }
   async withTerminalTracker(taskId, result) {
@@ -16330,7 +16324,7 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
         return;
       }
       if (sidecar && priorLocalBytes !== null)
-        writeFileSync8(sidecar, priorLocalBytes);
+        writeFileSync9(sidecar, priorLocalBytes);
     };
     let preparedDiffHash = projection.projection.diff_hash;
     let gate;
@@ -16338,7 +16332,7 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
       if (sidecar && nextIntent) {
         if (op === "approve_breaking_intent_revision" && classifyIntentRevision(priorIntent.intent, nextIntent) !== "breaking")
           throw new Error("approve_breaking_intent_revision requires a breaking revision");
-        writeFileSync8(sidecar, `${JSON.stringify(nextIntent, null, 2)}
+        writeFileSync9(sidecar, `${JSON.stringify(nextIntent, null, 2)}
 `);
         if (!isLocal) {
           execFileSync14("git", ["add", "--", priorIntent.intent_ref.path], { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
