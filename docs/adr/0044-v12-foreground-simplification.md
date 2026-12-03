@@ -57,6 +57,14 @@ Adopt the v12 foreground simplification architecture across four sequential slic
 
 The `#572` part of decision 3 is withdrawn. `--no-extensions` also drops model providers that a Pi extension registers at runtime (for example a provider whose `models.json` entry declares only `baseUrl`/`api` and whose model list comes from the extension), so a configured `review_host: pi` reviewer fails to start with `Model "<id>" not found`. The Pi reviewer argv now keeps the user's extensions, skills and MCP and retains only the narrowed `--tools read,grep,find,ls,bash,write`. Pi port P5 stays `guard-only`: the immutable tree guard remains the Review boundary, and ambient Pi extensions/MCP tools are a disclosed residual risk. The Antigravity `guard-only` documentation (`#456`) is unchanged.
 
+## Amendment (2026-12-03): Restored general-purpose standalone skills and added pr-review
+
+Decision 7's skill surface is revised from 3 to 9 packaged skills:
+
+- **Packaged Managed Path entries (2):** `draw-up` and `drive`. Proportionate inline clarification stays in `draw-up`, and `clarify` remains excluded from `phase_entry.ts`.
+- **Packaged standalone host-native tools (7):** `fix-pr`, `pr-review` (merged from the local host-native PR review workflow and adapted for tri-host dispatch without Managed authority), plus the 5 general-purpose tools restored from `examples/standalone-skills/` (`clarify`, `prune-docs`, `slim`, `prune-tests`, `design-review`).
+- **Remaining non-packaged / internal items:** `authority-review` remains an internal role prompt under `plugins/immune-brain/runtime/prompts/authority-review.md`, and `revisit` (which analyzes Immune-Brain session logs and committed audits) remains a standalone guide under `examples/standalone-skills/revisit/`.
+
 ## Amendments Summary
 
 - **Amends [ADR 0019](0019-explicit-run-entry-owns-enrollment.md):** Preserves literal-user `/drive` entry tokens while omitting the redundant secondary native popup on outer-ring `routine` tasks and accepting untracked `.imm/state/intents/<id>.intent.json` sources.

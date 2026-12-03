@@ -1,14 +1,20 @@
 # Immune-Brain 使用手册
 
-Immune-Brain 是一套 Skill-explicit Managed 工作流，支持 Pi、本地交互式 Claude Code 与 Antigravity。插件只发布三个 public Skills：
+Immune-Brain 是一套 Skill-explicit Managed 工作流，支持 Pi、本地交互式 Claude Code 与 Antigravity。插件随包发布九个 public Skills（两个 Managed Path 入口 + 七个独立 host-native 工具）：
 
 - `draw-up`：创建或修订 Spec、Plan 和候选 TaskIntent，并在其中内联完成实质歧义澄清。
 - `drive`：消费已验证的 Plan，协调执行、QA、Review、repair 和 settlement。
+- `clarify`：独立做需求澄清、对抗/圆桌 framing 或显式穷尽访谈，不进入 Managed Path。
 - `fix-pr`：直接诊断并修复一个 GitHub PR，不创建 Managed authority。
+- `pr-review`：对单个 GitHub PR 执行多视角只读评审与三门阻塞核验，不修改分支或 Managed authority。
+- `prune-docs`：只读审计并按精确 manifest 清理过时文档，不创建 Managed authority。
+- `slim`：只读审计并按精确 manifest 精简 tracked `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`。
+- `prune-tests`：只读审计并按精确 manifest 合并或清理冗余测试，不弱化断言。
+- `design-review`：只读评审 UI/UX 与 `DESIGN.md` 设计契约，不改文件、不生成 `DESIGN.md`。
 
-另有六个独立 host-native Skill 指南放在 `examples/standalone-skills/`（`clarify`、`prune-docs`、`slim`、`prune-tests`、`revisit`、`design-review`）。它们不随插件包发布、不被 phase entry 识别，也不启动 Managed Path；需要时由用户自行复制到 Host 的 Skill 目录。
+另有面向 Immune-Brain 会话日志与审计诊断的独立指南 `revisit` 放在 `examples/standalone-skills/revisit/`（不随插件包发布，需要时复制到 Host 的 Skill 目录使用）。
 
-## 独立示例 Skills（`examples/standalone-skills/`，不随包发布）
+## 随包独立工具与独立示例 Skills
 
 ### `clarify`
 
@@ -26,7 +32,11 @@ Immune-Brain 是一套 Skill-explicit Managed 工作流，支持 Pi、本地交�
 
 独立治理测试膨胀。它用仓库自身的测试、覆盖率和静态检查命令盘点测试并记录基线，机械筛选同构用例、重复 setup、可从权威清单派生的硬编码列表和失去保护对象的孤立测试，输出精确 manifest，用户显式批准后逐条修改。删除需要行为退休证明，或由覆盖率证明的包含关系；项目没有可用覆盖率工具时，此类条目保持 `UNVERIFIED`，只做不改变语义的合并与参数化。它不安装依赖、不弱化断言、不修改生产代码；纯文档措辞测试交给 `prune-docs`。
 
-### `revisit`
+### `pr-review`
+
+独立对单个 GitHub PR 执行只读代码评审。它先解析目标 PR 与文件构成、剔除生成产物，再按需分发只读子代理从 Spec 与 Standards 双轴排查，并对每项阻塞结论自己读 diff 并过 Reachability / Attribution / Prove-the-absence 三道门验真后输出报告（包括被反驳的误报结论）；仅在用户明确要求并确认后才提交远端 `gh pr review`。
+
+### `revisit`（`examples/standalone-skills/revisit/`，不随包发布）
 
 独立诊断工作流健康度与摩擦链路，报告 sessions、turns、编辑量、工具分布与 candidate chains（不排名模型）。默认自动扫描本机存在的 Pi、Claude Code 与 Antigravity CLI 标准 session logs（可用 `--host` 指定 Host；仅传 `--root` 时按 Pi 目录读取），`--project` 按 cwd 子串限定。它不审查 diff、不写 session logs、不进入 Managed Path。
 

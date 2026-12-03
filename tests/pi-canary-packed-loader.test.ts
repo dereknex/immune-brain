@@ -114,6 +114,8 @@ describe("packed artifact loader", () => {
 		try {
 			const pkgDir = join(dir, "package");
 			const agentDir = mkdtempSync(join(tmpdir(), "p2b2-packed-agent-"));
+			const prevHome = process.env.HOME;
+			process.env.HOME = agentDir;
 			try {
 				const { DefaultResourceLoader, SettingsManager } = await import(
 					"@earendil-works/pi-coding-agent"
@@ -168,6 +170,8 @@ describe("packed artifact loader", () => {
 					{ cwd: dir },
 				)).toEqual({ action: "continue" });
 			} finally {
+				if (prevHome === undefined) delete process.env.HOME;
+				else process.env.HOME = prevHome;
 				rmSync(agentDir, { recursive: true, force: true });
 			}
 		} finally {

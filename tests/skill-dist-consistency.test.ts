@@ -65,7 +65,8 @@ function routeLine(loader: string, prefix: string): string {
 }
 
 // The Planner starts on the user's request, by slash command or in natural language (ADR 0020);
-// the other public packaged Skills (drive, fix-pr) require an explicit entry.
+// every other public packaged Skill (drive, fix-pr, pr-review, clarify, prune-docs, slim,
+// prune-tests, design-review) requires an explicit entry.
 const REQUEST_TRIGGERED: Record<string, string> = {
 	"draw-up": "Use when the user asks for an Immune-Brain Spec, Plan, or TaskIntent for a repository change.",
 };
@@ -73,9 +74,15 @@ const REQUEST_TRIGGERED: Record<string, string> = {
 // These pair explicit entry with weak lexical matches; they assert metadata,
 // not a simulated classifier or a live model's selection rate.
 const TRIGGER_CASES: Array<[name: string, explicit: string, ordinary: string, scope: string]> = [
+	["clarify", "clarify requirements with Immune-Brain", "explain this code", "requirement clarification"],
 	["draw-up", "plan a Spec with Immune-Brain", "fix this bug", "Spec, Plan, or TaskIntent"],
 	["drive", "resume my Immune-Brain task", "continue explaining", "execution or resumption"],
 	["fix-pr", "repair PR feedback with Immune-Brain", "review this function", "GitHub PR review feedback"],
+	["pr-review", "review PR #123 with Immune-Brain", "summarize this file", "GitHub pull request"],
+	["prune-docs", "prune stale docs with Immune-Brain", "is this doc stale?", "stale current documentation"],
+	["slim", "slim AGENTS.md with Immune-Brain", "is AGENTS.md too long?", "tracked AGENTS.md"],
+	["prune-tests", "prune redundant tests with Immune-Brain", "is this test redundant?", "redundant, bloated, or orphaned tests"],
+	["design-review", "run a UI design-contract review with Immune-Brain", "is this button aligned?", "design-contract review"],
 ];
 
 

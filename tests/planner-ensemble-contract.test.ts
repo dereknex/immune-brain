@@ -34,8 +34,8 @@ describe("planner ensemble contract", () => {
 		expect(content).toContain("strong-model blockers");
 	});
 
-	it("keeps Brainstorm ensemble authority in the standalone clarify skill without local model config", () => {
-		const content = read("examples/standalone-skills/clarify/SKILL.md");
+	it("keeps Brainstorm ensemble authority in the packaged clarify skill without local model config", () => {
+		const content = read("plugins/immune-brain/dist/clarify.md");
 		expect(content).toContain("Brainstorm Ensemble Advisory");
 		expect(content).toContain("Brainstorm ensemble");
 		expect(content).not.toContain("workflow_models.brainstorm_ensemble");

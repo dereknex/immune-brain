@@ -10,7 +10,7 @@ const read = (path: string): string => readFileSync(resolve(ROOT, path), "utf8")
 /** Whitespace-folded text, so a rule wrapped across lines still matches. */
 const flat = (path: string): string => read(path).replace(/\s+/g, " ");
 
-const CONTRACT = "examples/standalone-skills/design-review/SKILL.md";
+const CONTRACT = `${PLUGIN}/dist/design-review.md`;
 const UX = "docs/reference/ux-heuristic-checklist.md";
 const REVIEW_CHECKLIST = "docs/reference/design-contract-review-checklist.md";
 const AUDIT_RUBRIC = "docs/reference/design-contract-audit-rubric.md";
@@ -279,14 +279,18 @@ describe("design-review orchestration contract", () => {
 		expect(read(CONTRACT), CONTRACT).not.toMatch(/imm-kernel|imm_kernel|submit_review|submit_assurance/);
 	});
 
-	test("standalone design-review contract names only existing reference docs under docs/reference/", () => {
+	test("packaged design-review contract names only existing reference docs under docs/reference/ and dist/docs/reference/", () => {
 		const text = read(CONTRACT);
 		for (const doc of [
 			"design-contract-review-checklist.md",
 			"ux-heuristic-checklist.md",
+			"design-contract-audit-rubric.md",
+			"i18n-review-checklist.md",
+			"subagent-dispatch-protocol.md",
 		]) {
 			expect(text).toContain(doc);
 			expect(existsSync(resolve(ROOT, "docs/reference", doc)), doc).toBe(true);
+			expect(existsSync(resolve(ROOT, PLUGIN, "dist/docs/reference", doc)), doc).toBe(true);
 		}
 		for (const doc of [UX, REVIEW_CHECKLIST, AUDIT_RUBRIC]) {
 			expect(existsSync(resolve(ROOT, doc)), doc).toBe(true);

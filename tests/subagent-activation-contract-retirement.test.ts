@@ -54,7 +54,7 @@ const BINDING_CONTRACTS = [
 	"plugins/immune-brain/USER_GUIDE.md",
 	"plugins/immune-brain/skills/draw-up/SKILL.md",
 	"plugins/immune-brain/dist/draw-up.md",
-	"examples/standalone-skills/clarify/SKILL.md",
+	"plugins/immune-brain/dist/clarify.md",
 ] as const;
 
 const RETIRED_CONFIG_TOKENS = [

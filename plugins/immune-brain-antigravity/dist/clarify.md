@@ -1,18 +1,18 @@
 ---
 name: clarify
-description: Use when the user asks to clarify or explore requirements before Immune-Brain planning.
+description: Use when the user explicitly requests Immune-Brain requirement clarification, framing, or exhaustive interrogation.
 ---
 
 # Immune-Brain: Clarify
 
-This is a standalone, self-contained clarification guide (not a packaged Managed Path skill). Ask only material unresolved user decisions, keep read-only work host-native, and preserve user confirmation boundaries for privileged or external actions.
+This skill adheres to the **[BASELINE.md](BASELINE.md)**.
 
 ## Core Responsibilities
 
 - **Clarification**: Restate the problem and surface constraints, risks, and assumptions.
 - **Critical Framing & Challenge**: Before concluding, perform an agent-internal critique. Balance gap analysis for vague requests with constructive pushback against flawed or over-engineered solutions. Always use internal Socratic derivation before challenging and propose a lower-friction alternative.
 - **Framing**: Convert vague asks into task framing for `draw-up`.
-- **Architecture evidence**: When a framing or planning decision needs repository topology, select the internal `arch-explorer` role through the Loop bridge. It is read-only and returns candidates, evidence, risks, and selection guidance; it never writes a Spec, Plan, or workflow state.
+- **Architecture evidence**: When a framing or planning decision needs repository topology, dispatch the Host's native read-only research agent per the [subagent dispatch protocol](docs/reference/subagent-dispatch-protocol.md) (Claude Code `Agent` with the `Explore` agent, Antigravity `invoke_subagent`, or Pi foreground `Explore` one at a time), or investigate inline when none is available. `clarify` is host-native and never enters the Loop bridge or a `drive` internal role. The research child is read-only and returns candidates, evidence, risks, and selection guidance; it never writes a Spec, Plan, or workflow state.
 - **Think before coding**: Do not let unclear assumptions pass into planning.
 
 ## Invocation modes
@@ -137,15 +137,13 @@ empty, or report remaining blocked/open nodes if the user stops early.
 - **Subagents**: Only when optional research is needed, read Research Dispatch and its shared dispatch reference. Default to inline evidence gathering; do not load dispatch instructions merely because Brainstorm was invoked.
 - **Rejected Decision Evidence**: Use on-demand rejected-decision evidence instead of a global preflight. When a live branch resembles a rejected decision, resolve its recorded reason and optional `reconsider_if` conditions through code/docs inspection before asking the user. Treat each `reconsider_if` list item as an independently sufficient trigger (OR semantics): if available evidence satisfies none, keep the rejection as a current constraint or non-goal without re-litigation; if evidence satisfies one, reopen the decision and cite the condition plus changed evidence; if a condition cannot be resolved, ask only for that concrete missing fact. When `reconsider_if` is absent, preserve the backwards-compatible "what has changed?" fallback after inspection. When `rejection_reason` is absent, inspect an explicit rejection-reason section in the body; if no reason exists, report the metadata gap without inventing a reason or reconsideration condition.
 - **CONTEXT.md Awareness**: When the user uses vague or conflicting domain terms, check `CONTEXT.md` at the repo root. If a canonical term exists, surface the conflict: "CONTEXT.md defines X as Y, but you seem to mean Z — which is it?" If CONTEXT.md does not exist, note the gap and recommend the planner create it during planning. Use CONTEXT.md vocabulary in the output artifact when available.
-- **Discovery Protocol**: Before broad searching, read `CONTEXT.md` `## Architecture Map` and the active `.imm/memory/current_iteration.json` step `discovery_cache` when present. Use matching `docs/solutions/` `key_files` frontmatter as the pattern layer. If these pointers are missing or stale, note the discovery gap in the framing instead of compensating with unbounded search.
+- **Discovery Protocol**: Before broad searching, read `CONTEXT.md` `## Architecture Map` and use matching `docs/solutions/` `key_files` frontmatter as the pattern layer. If these pointers are missing or stale, note the discovery gap in the framing instead of compensating with unbounded search.
 
 ## Research Dispatch
 
-Follow inline criteria for the full dispatch lifecycle. This section defines brainstorm-specific optional research dispatch.
+Follow [`docs/reference/subagent-dispatch-protocol.md`](docs/reference/subagent-dispatch-protocol.md) for the full dispatch lifecycle. This section defines brainstorm-specific optional research dispatch.
 
 Before any research path that leaves the repository — an external model or provider call, a fetch of non-project content, or sending project data off-host — check the project's existing research channel and data scope. Documentation, mocks, and local read-only reads are not real-channel evidence, and a public article does not select or authorize a provider. Consume the existing channel; a genuinely new channel or data scope is a material delta that needs its own authorization. Report documentation, mock, real-channel, and model-quality evidence as distinct claims rather than one undifferentiated "verified".
-
-Runtime helpers: `imm_core.buildBrainstormEnsembleRequest`, `imm_core.buildBrainstormEnsembleDispatchEnvelopes`, `imm_core.normalizePiBrainstormAgentResults`, and `imm_core.normalizeBrainstormEnsemblePacket`.
 
 ### Brainstorm Ensemble Advisory
 
@@ -161,16 +159,16 @@ Agreement becomes framing evidence. Disagreement becomes decision criteria or an
 
 **Retrieval budget:** Stop dispatching as soon as existing evidence is sufficient to answer the core framing question. Do not dispatch additional agents to improve phrasing, add examples, or cover non-essential details. Dispatch again only when a required constraint, convention, or risk is still missing from the current evidence set.
 
-**Dispatch behavior:** Use Pi native `Explore` subagents (`subagent_type: "Explore"`). Each prompt must state a bounded read-only scope and returns a structured summary (affected files, conventions found, risks). The parent brainstorm agent merges summaries before producing the output artifact. Research subagents do not write files, specs, plans, or `.imm/` state.
+**Dispatch behavior:** Use the current Host's native read-only research subagent per the [subagent dispatch protocol](docs/reference/subagent-dispatch-protocol.md): Claude Code `Agent` with the Host's `Explore` agent, Antigravity `invoke_subagent`, or Pi `Explore` (`subagent_type: "Explore"`) launched one foreground Agent at a time. Each prompt must state a bounded read-only scope and returns a structured summary (affected files, conventions found, risks). The parent brainstorm agent merges summaries before producing the output artifact. Research subagents do not write files, specs, plans, or `.imm/` state.
 
-**Manifest mapping:** Repo-local runtimes use `imm_core.brainstorm_research` to keep research probes host-bound and manifest-oriented. Every child summary that affects planning must map to a Brainstorm manifest ID: `BR-REQ-*`, `BR-DEC-*`, `BR-OUT-*`, `BR-DEFER-*`, `BR-Q-*`, or `BR-SCN-*`. Any unmapped or unresolved research question becomes a `BR-Q-*`; open `BR-Q-*` items block planner handoff.
+**Manifest mapping:** Every child summary that affects planning must map to a Brainstorm manifest ID: `BR-REQ-*`, `BR-DEC-*`, `BR-OUT-*`, `BR-DEFER-*`, `BR-Q-*`, or `BR-SCN-*`. Any unmapped or unresolved research question becomes a `BR-Q-*`; open `BR-Q-*` items block planner handoff.
 
 **Failure handling:** If research dispatch is unavailable or fails, continue with solo inline investigation. Record the fallback reason per the shared protocol.
 
 ## Boundary
 
 - **Allowed**: Clarify framing, inspect read-only context, ask narrowing questions, perform inline gap analysis.
-- **Blocked**: Implementation edits, test changes, plan writes, and runtime state updates. Do not edit implementation files, tests, specs, plans, or `.imm/memory/`.
+- **Blocked**: Implementation edits, test changes, plan writes, and runtime state updates. Do not edit implementation files, tests, specs, plans, or `.imm/state/`.
 - **Workflow guard**: implementation continuations must go through `draw-up` or `drive`. `clarify` frames the problem; it is not the default post-framing stage once the task is already stable enough to route forward. The `adversarial` mode remains available as an opt-in high-pressure gate for high-risk scenarios but is not a default route target.
 
 ## Output artifact

@@ -58,14 +58,25 @@ describe("Pi-only release contract", () => {
     ]) expect(files.some((path: string) => path.startsWith(prefix))).toBe(false);
   });
 
-  it("V12-S4-A1: ships only draw-up, drive, and fix-pr skills, moves authority-review to runtime/prompts, removes clarify from phase_entry, and exports 6 self-contained standalone skills", () => {
+  it("ships 9 packaged skills (2 Managed + 7 standalone), keeps authority-review in runtime/prompts, excludes clarify from phase_entry, and keeps revisit in examples/standalone-skills", () => {
     const skillDirs = (rel: string) =>
       readdirSync(resolve(ROOT, rel), { withFileTypes: true })
         .filter((d) => d.isDirectory())
         .map((d) => d.name)
         .sort();
-    expect(skillDirs("plugins/immune-brain/skills")).toEqual(["draw-up", "drive", "fix-pr"]);
-    expect(skillDirs("skills")).toEqual(["draw-up", "drive", "fix-pr"]);
+    const expectedSkills = [
+      "clarify",
+      "design-review",
+      "draw-up",
+      "drive",
+      "fix-pr",
+      "pr-review",
+      "prune-docs",
+      "prune-tests",
+      "slim",
+    ];
+    expect(skillDirs("plugins/immune-brain/skills")).toEqual(expectedSkills);
+    expect(skillDirs("skills")).toEqual(expectedSkills);
     expect(existsSync(resolve(ROOT, "plugins/immune-brain/runtime/prompts/authority-review.md"))).toBe(true);
     expect(existsSync(resolve(ROOT, "plugins/immune-brain/dist/role-prompts/authority-review.md"))).toBe(true);
     expect(existsSync(resolve(ROOT, "plugins/immune-brain/skills/authority-review"))).toBe(false);
@@ -78,14 +89,11 @@ describe("Pi-only release contract", () => {
     expect(recognizePhaseEntry("/clarify", NO_LOCAL_NAMES, "pi")).toBeNull();
     expect(readFileSync(resolve(ROOT, "plugins/immune-brain/runtime/config/migrate.ts"), "utf8")).toContain('"clarify"');
 
-    const standalone = ["clarify", "design-review", "prune-docs", "prune-tests", "revisit", "slim"];
-    for (const name of standalone) {
-      const skillPath = resolve(ROOT, "examples/standalone-skills", name, "SKILL.md");
-      expect(existsSync(skillPath), name).toBe(true);
-      const body = readFileSync(skillPath, "utf8");
-      expect(body).not.toContain("BASELINE.md");
-      expect(body).not.toContain("../../dist/");
-    }
+    const revisitPath = resolve(ROOT, "examples/standalone-skills/revisit/SKILL.md");
+    expect(existsSync(revisitPath)).toBe(true);
+    const body = readFileSync(revisitPath, "utf8");
+    expect(body).not.toContain("BASELINE.md");
+    expect(body).not.toContain("../../dist/");
     const manifest = JSON.parse(readFileSync(resolve(ROOT, "package.json"), "utf8"));
     expect(manifest.files).not.toContain("examples");
   });

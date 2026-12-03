@@ -58,7 +58,7 @@ The Parent does this once, before any dispatch:
 
 1. Resolve the target and list its UI files and inputs.
 2. Classify the surface mode as Operate, Read, Persuade, or Experience, using
-   Surface-Mode Calibration.
+   [Surface-Mode Calibration](docs/reference/ux-heuristic-checklist.md#surface-mode-calibration).
 3. Check `DESIGN.md` presence and byte size: warn above 40 KB; above 46,080 B
    report truncation risk and read it in bounded ranges so later rules are not
    lost. Extract only the rules relevant to the target into a short digest and
@@ -83,7 +83,7 @@ lens sections in order, composition first.
 
 Dispatch at most 2 children, one per lens, both read-only advisory subagents:
 `composition-and-ux` and `contract-and-hygiene`. Follow the Host's
-subagent dispatch protocol:
+[subagent dispatch protocol](docs/reference/subagent-dispatch-protocol.md#trigger-matching):
 run them in parallel only where the Host supports it, and on Pi run them
 sequential in the foreground with `inherit_context: false`. Use a
 general-purpose child with read-only tools (read and search only, no shell
@@ -107,14 +107,14 @@ inline and head the report `Method: dual-lens (partial: <lens> inline)`.
 Macro review of the assembled surface. Evidence: renders or structural markup,
 and the `DESIGN.md` composition digest.
 
-- Whole-Page Composition and State Co-location
+- [Whole-Page Composition and State Co-location](docs/reference/design-contract-review-checklist.md#3-whole-page-composition-and-state-co-location)
   from `design-contract-review-checklist.md`.
-- Style-Neutral Anti-Slop Checks.
+- [Style-Neutral Anti-Slop Checks](docs/reference/design-contract-review-checklist.md#5-style-neutral-anti-slop-checks).
 - From `ux-heuristic-checklist.md`:
-  CRAP and Gestalt Principles,
-  Laws of UX,
-  Nielsen Heuristics by Intent,
-  and Content and Copy
+  [CRAP and Gestalt Principles](docs/reference/ux-heuristic-checklist.md#2-crap-and-gestalt-principles),
+  [Laws of UX](docs/reference/ux-heuristic-checklist.md#3-laws-of-ux),
+  [Nielsen Heuristics by Intent](docs/reference/ux-heuristic-checklist.md#1-nielsen-heuristics-by-intent),
+  and [Content and Copy](docs/reference/ux-heuristic-checklist.md#content-and-copy)
   for error, empty-state, truncation, and honest-content rules.
 
 ## Contract and Hygiene Lens
@@ -122,21 +122,21 @@ and the `DESIGN.md` composition digest.
 Micro review of implementation fidelity. Evidence: code or diff, the
 `DESIGN.md` token table, i18n catalogs, accessibility tree, and console output.
 
-- Contract Resolution
-  and Missing Design Contract
+- [Contract Resolution](docs/reference/design-contract-review-checklist.md#1-contract-resolution)
+  and [Missing Design Contract](docs/reference/design-contract-review-checklist.md#2-missing-design-contract)
   from `design-contract-review-checklist.md`.
-- Implementation Hygiene and Token Convergence:
+- [Implementation Hygiene and Token Convergence](docs/reference/design-contract-review-checklist.md#4-implementation-hygiene-and-token-convergence):
   contract budget, duplication, token drift, dead i18n keys, stale package docs.
-- Eight Control States,
-  Motion, and
-  Accessibility.
+- [Eight Control States](docs/reference/ux-heuristic-checklist.md#eight-control-states),
+  [Motion](docs/reference/ux-heuristic-checklist.md#5-motion), and
+  [Accessibility](docs/reference/ux-heuristic-checklist.md#6-accessibility).
 - When localization or RTL is in scope, the
-  i18n review checklist.
+  [i18n review checklist](docs/reference/i18n-review-checklist.md).
 
 ## Contract Audit Mode
 
 For a `DESIGN.md`-only request, run the
-Design Contract Audit Rubric
+[Design Contract Audit Rubric](docs/reference/design-contract-audit-rubric.md#audit-dimensions)
 across dimensions 1-12 inline, using its severity names. It audits whether the
 project's own choices are complete and consumable; it does not review rendered UI
 and does not adopt the rubric's structural reference as a style.

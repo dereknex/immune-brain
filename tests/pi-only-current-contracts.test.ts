@@ -155,7 +155,7 @@ describe("current Pi-only contracts", () => {
 
   it("documents valid Pi native research subagent invocations", () => {
     for (const path of [
-      "examples/standalone-skills/clarify/SKILL.md",
+      "plugins/immune-brain/dist/clarify.md",
       "plugins/immune-brain/dist/draw-up.md",
     ]) {
       const content = readFileSync(resolve(ROOT, path), "utf8");

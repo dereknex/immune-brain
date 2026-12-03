@@ -21,7 +21,7 @@ const ROOT = join(__dirname, "..");
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
 const flat = (text: string) => text.replace(/\s+/g, " ");
 
-const BRAINSTORM = read("examples/standalone-skills/clarify/SKILL.md");
+const BRAINSTORM = read("plugins/immune-brain/dist/clarify.md");
 const PLANNER = read("plugins/immune-brain/dist/draw-up.md");
 const COMPACT_PLANNER = read("plugins/immune-brain/skills/draw-up/SKILL.md");
 const BENCHMARK_PATH = "tests/fixtures/clarify-behavior-benchmark.json";
