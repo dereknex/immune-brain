@@ -88,6 +88,8 @@ describe("slim contract", () => {
   test("downgrades rigid non-safety blanket bans without weakening guardrails", () => {
     expect(contract).toContain("Rigid blanket behavioral or style bans");
     expect(contract).toContain("non-safety workarounds");
+    expect(contract).toContain("are not explicit user requirements");
+    expect(contract).toContain("without that evidence they remain `UNVERIFIED`");
     expect(contract).toContain("judgment cues");
     expect(contract).toContain("without weakening necessary hard guardrails");
   });
@@ -96,7 +98,7 @@ describe("slim contract", () => {
     expect(contract).toContain("globally relevant retained rules inline");
     expect(contract).toContain("branch-specific rule");
     expect(contract).toContain("domain workflow");
-    expect(contract).toContain("existing Skill or reference document");
+    expect(contract).toContain("existing Skill or reference document tracked in this repository");
     expect(contract).toContain("concrete trigger condition");
     expect(contract).toContain("when no owner exists, use `MISSING_OWNER`");
     expect(contract).toContain("host-specific conditional markup");

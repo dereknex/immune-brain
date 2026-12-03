@@ -87,16 +87,19 @@ commit.
    meaning has one instruction owner; duplicate copies are not all `KEEP` by
    default. Rules already enforced deterministically by a formatter, linter,
    schema, permission policy, Git hook, or runtime—or already declared once in
-   tool definitions, MCP schemas, or repository CLI flags, help text, and error
-   interfaces—are `REMOVE` unless the agent still needs a non-discoverable
+   repository-tracked tool definitions, MCP schemas, or CLI flags, help text,
+   and error interfaces that every host reading the target file loads—are
+   `REMOVE` unless the agent still needs a non-discoverable
    recovery action, in which case use the shortest `REWRITE` or `POINTER`.
-   Rigid blanket behavioral or style bans that are non-safety workarounds
-   prone to conflicting with legitimate task requests are `REWRITE` into brief
-   judgment cues or `REMOVE`, without weakening necessary hard guardrails. Keep
+   Rigid blanket behavioral or style bans that are non-safety workarounds,
+   are not explicit user requirements, and have manifest evidence of a concrete
+   conflict with legitimate task requests are `REWRITE` into brief judgment
+   cues or `REMOVE`, without weakening necessary hard guardrails; without that
+   evidence they remain `UNVERIFIED`. Keep
    globally relevant retained rules inline. For a branch-specific rule or
    domain workflow, prefer `POINTER` to an existing current authority
-   (including an existing Skill or reference document) with a concrete trigger
-   condition; when no owner exists, use `MISSING_OWNER` rather than creating
+   (including an existing Skill or reference document tracked in this
+   repository) with a concrete trigger condition; when no owner exists, use `MISSING_OWNER` rather than creating
    one. This Skill does not create a reference document or Skill. Do not
    introduce host-specific conditional markup, including `<important if>`,
    without an explicit current host contract and repository evidence that the
@@ -146,7 +149,7 @@ commit.
 ## Mutation Envelope
 
 This Skill may modify only approved agent instruction files. It must stop when
-completion requires creating a new reference document, changing ordinary docs,
+completion requires creating a new reference document or Skill, changing ordinary docs,
 runtime behavior, business-test semantics, package exports, public API,
 credentials, network writes, Git history rewriting, project-contract
 installation or continuous validation, automatic rule learning, or any Managed
