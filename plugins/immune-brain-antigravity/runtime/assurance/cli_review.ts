@@ -114,10 +114,14 @@ interface ReviewTreeState {
 	head: string;
 	index: string;
 	worktree: string;
-	/** Worktree commit (`stash create`, or `head` when that tree was clean). */
+	/** Worktree commit (`stash create`, or `head` when that tree was clean); empty when `stash create` failed (an unmerged index), which leaves only the manual recovery. */
 	snapshot: string;
+	/** `symbolic-ref HEAD`, empty when detached; a restore never moves another branch. */
+	branch: string;
 	/** Index commit (`snapshot^2`, or `head` when the tree was clean). */
 	indexCommit: string;
+	/** Untracked and ignored paths at reservation (`ls-files --others --directory`), never deleted by a restore. */
+	untracked: string[];
 }
 
 /** The session runner and the provider literal every command of one round names. */
@@ -201,12 +205,19 @@ function reviewTreeState(root: string): ReviewTreeState {
 	// The reviewed tree may already be dirty. `stash create` records that index and
 	// worktree without changing either or capturing untracked files, so a restore
 	// does not reset the implementer's work back to HEAD.
-	const snapshot = git(root, ["stash", "create"]).trim();
+	let snapshot: string | null;
+	try { snapshot = git(root, ["stash", "create"]).trim(); } catch { snapshot = null; }
 	return {
 		...identity,
-		snapshot: snapshot || identity.head,
+		snapshot: snapshot === null ? "" : snapshot || identity.head,
 		indexCommit: snapshot ? git(root, ["rev-parse", `${snapshot}^2`]).trim() : identity.head,
+		branch: symbolicHead(root),
+		untracked: git(root, ["ls-files", "--others", "--directory", "--full-name", "-z"]).split("\0").filter(Boolean),
 	};
+}
+
+function symbolicHead(root: string): string {
+	try { return git(root, ["symbolic-ref", "-q", "HEAD"]).trim(); } catch { return ""; }
 }
 
 function snapshotRef(operationId: string): string {
@@ -214,7 +225,7 @@ function snapshotRef(operationId: string): string {
 }
 
 function pinSnapshot(root: string, operationId: string, tree: ReviewTreeState): void {
-	if (tree.snapshot !== tree.head) git(root, ["update-ref", snapshotRef(operationId), tree.snapshot]);
+	if (tree.snapshot && tree.snapshot !== tree.head) git(root, ["update-ref", snapshotRef(operationId), tree.snapshot]);
 }
 
 function unpinSnapshot(root: string, operationId: string): void {
@@ -223,14 +234,23 @@ function unpinSnapshot(root: string, operationId: string): void {
 
 /** Puts tracked reviewer writes back. Untracked files are left alone (#453). */
 function restoreReviewedTree(root: string, recorded: ReviewTreeState, paths: string[]): void {
-	git(root, ["read-tree", recorded.indexCommit]);
-	git(root, ["restore", "--source", recorded.snapshot, "--worktree", "--", "."]);
-	const live = new Set(git(root, ["ls-tree", "-r", "--name-only", recorded.snapshot]).split("\n").filter(Boolean));
+	if (!recorded.snapshot) throw new Error("no reviewed-tree snapshot");
+	// A reviewer that switched branches leaves the user's branch elsewhere; resetting the
+	// current one would move the wrong branch, so that case stays manual.
+	if (symbolicHead(root) !== recorded.branch) throw new Error("HEAD names another branch");
+	// `diff --name-only` paths are top-level relative; run every step from there.
+	const top = git(root, ["rev-parse", "--show-toplevel"]).trim();
+	git(top, ["read-tree", recorded.indexCommit]);
+	git(top, ["restore", "--source", recorded.snapshot, "--worktree", "--", "."]);
+	const live = new Set(git(top, ["ls-tree", "-r", "--name-only", recorded.snapshot]).split("\n").filter(Boolean));
+	// A reviewer that stages the implementer's untracked files (`git add -A`) lists them as
+	// changed; they were on disk before the review, so only the index entry is undone.
+	const preexisting = (path: string) => recorded.untracked.some((entry) => entry === path || (entry.endsWith("/") && path.startsWith(entry)));
 	for (const path of paths) {
-		if (live.has(path) || path.startsWith("/") || path.split("/").includes("..")) continue;
-		rmSync(join(root, path), { force: true });
+		if (live.has(path) || preexisting(path) || path.startsWith("/") || path.split("/").includes("..")) continue;
+		rmSync(join(top, path), { force: true });
 	}
-	if (git(root, ["rev-parse", "HEAD"]).trim() !== recorded.head) git(root, ["reset", "--soft", recorded.head]);
+	if (git(top, ["rev-parse", "HEAD"]).trim() !== recorded.head) git(top, ["reset", "--soft", recorded.head]);
 }
 
 function treeChanged(root: string, recorded: ReviewTreeState): string[] {
@@ -540,7 +560,15 @@ export class CliReviewHost implements AssuranceHostPort {
 		requireReviewBinary(profile);
 		const tree = reviewTreeState(root);
 		pinSnapshot(root, request.operationId, tree);
+		try {
+			return this.reserveReview(request, root, profile, transport, tree);
+		} catch (error) {
+			unpinSnapshot(root, request.operationId);
+			throw error;
+		}
+	}
 
+	private reserveReview(request: ReviewRequest, root: string, profile: ReviewProfile, transport: ReviewTransport, tree: ReviewTreeState): HostReviewReservation {
 		const slotId = `review-${request.operationId}`;
 		const slot = allocateResultSlot(root, slotId, request.snapshotPrompt);
 		const awaitRecord = join(slot.directory, "session-await.json");

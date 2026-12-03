@@ -542,13 +542,14 @@ describe("review tree guard", () => {
 		gitIn(root, ["commit", "-qm", "notes"]);
 		writeFileSync(join(root, "src.ts"), "export const value = 7;\n");
 		writeFileSync(join(root, "notes.txt"), "keep\n");
+		writeFileSync(join(root, "implementer-new.txt"), "draft\n");
 		const kernel = kernelFor(root);
 		onPath(fakeReviewer("exit 0"));
 		enterHerdr();
 		const ready = await kernel.coordinator.advance(TASK, ctx(root));
 		writeFileSync(join(root, "src.ts"), "export const value = 2;\n");
 		writeFileSync(join(root, "reviewer-added.txt"), "added\n");
-		gitIn(root, ["add", "reviewer-added.txt"]);
+		gitIn(root, ["add", "reviewer-added.txt", "implementer-new.txt"]);
 		writeFileSync(join(root, "scratch.txt"), "untracked\n");
 		writeFileSync(reviewSessionOf(ready).output_path, JSON.stringify(passVerdict(kernel.snapshot)));
 
@@ -558,7 +559,27 @@ describe("review tree guard", () => {
 		expect(readFileSync(join(root, "notes.txt"), "utf8")).toBe("keep\n");
 		expect(readFileSync(join(root, "scratch.txt"), "utf8")).toBe("untracked\n");
 		expect(existsSync(join(root, "reviewer-added.txt"))).toBe(false);
+		expect(readFileSync(join(root, "implementer-new.txt"), "utf8")).toBe("draft\n");
+		expect(gitIn(root, ["ls-files", "implementer-new.txt"])).toBe("");
 		expect(reviewsOf(kernel)).toHaveLength(0);
+	});
+
+	test("a reviewer on another branch is left for a manual restore", async () => {
+		const root = reviewRepo();
+		const kernel = kernelFor(root);
+		onPath(fakeReviewer("exit 0"));
+		enterHerdr();
+		const ready = await kernel.coordinator.advance(TASK, ctx(root));
+		const branch = gitIn(root, ["symbolic-ref", "HEAD"]).trim();
+		gitIn(root, ["checkout", "-qb", "reviewer-tmp"]);
+		writeFileSync(join(root, "src.ts"), "export const value = 2;\n");
+		gitIn(root, ["commit", "-qam", "mutated"]);
+		writeFileSync(reviewSessionOf(ready).output_path, JSON.stringify(passVerdict(kernel.snapshot)));
+
+		const settled = await submitMediatedReview(kernel.coordinator, ctx(root), TASK, undefined, () => kernel.cli.inspectReview(TASK));
+		expect((settled as { reason: string }).reason).toContain("Restore these paths");
+		expect(gitIn(root, ["rev-list", "--count", branch]).trim()).toBe("1");
+		expect(gitIn(root, ["rev-list", "--count", "reviewer-tmp"]).trim()).toBe("2");
 	});
 
 	test("an untracked file alone settles normally", async () => {
