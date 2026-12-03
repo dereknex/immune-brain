@@ -59,6 +59,7 @@ describe("slim contract", () => {
     expect(contract).toContain("plausibly repeatable");
     expect(contract).toContain("stable beyond");
     expect(contract).toContain("costly to violate");
+    expect(contract).toContain("append-only session or memory logs");
   });
 
   test("deduplicates meanings only when ownership evidence is explicit", () => {
@@ -76,14 +77,26 @@ describe("slim contract", () => {
       "permission policy",
       "Git hook",
       "runtime",
+      "tool definitions",
+      "MCP schemas",
+      "CLI flags, help text, and error interfaces",
     ]) expect(contract).toContain(mechanism);
     expect(contract).toContain("non-discoverable recovery action");
     expect(contract).toContain("shortest `REWRITE` or `POINTER`");
   });
 
+  test("downgrades rigid non-safety blanket bans without weakening guardrails", () => {
+    expect(contract).toContain("Rigid blanket behavioral or style bans");
+    expect(contract).toContain("non-safety workarounds");
+    expect(contract).toContain("judgment cues");
+    expect(contract).toContain("without weakening necessary hard guardrails");
+  });
+
   test("routes conditional content without assuming host-specific markup", () => {
     expect(contract).toContain("globally relevant retained rules inline");
     expect(contract).toContain("branch-specific rule");
+    expect(contract).toContain("domain workflow");
+    expect(contract).toContain("existing Skill or reference document");
     expect(contract).toContain("concrete trigger condition");
     expect(contract).toContain("when no owner exists, use `MISSING_OWNER`");
     expect(contract).toContain("host-specific conditional markup");
@@ -93,6 +106,7 @@ describe("slim contract", () => {
 
   test("treats discoverable examples and commands as repository caches", () => {
     expect(contract).toContain("code snippets, examples, and command tables");
+    expect(contract).toContain("few-shot tool-invocation examples");
     expect(contract).toContain("repository caches");
     expect(contract).toContain("stable pointer");
     expect(contract).toContain("non-discoverable exception or recovery action");
