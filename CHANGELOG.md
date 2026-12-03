@@ -1,5 +1,17 @@
 # Changelog
 
+## 12.0.0
+
+### Major Changes
+
+- [`0650766`](https://github.com/dereknex/immune-brain/commit/0650766fc83f6deef75719293df5c649ec58b530) - Deliver the v12 foreground simplification architecture under ADR 0044 (`docs/adr/0044-v12-foreground-simplification.md`):
+
+  - **Breaking — Consolidate CLI binaries (`5 -> 1`) and packaged skills (`10 -> 3`)**: Collapse `package.json#bin` to `imm-kernel` (routing `session`, `tracker`, and `stats` at `v4_runtime.ts`), move `imm-pr-diag` under `skills/fix-pr/scripts/`, delete `bin/{imm-plan,imm-session,imm-tracker,imm-pr-diag}` and `runtime/plan_core.ts`, keep only `drive`, `draw-up`, and `fix-pr` in packaged/mirror skill trees (`authority-review` moved to `runtime/prompts/authority-review.md`, proportionate clarification folded into `draw-up`/`BASELINE.md` with `"clarify"` removed from `phase_entry.ts`, and 6 standalone skills exported to `examples/standalone-skills/`), and slim root docs to `README.md`, `AGENTS.md`, `CONTEXT.md`, and `CLAUDE.md -> AGENTS.md`.
+  - **Breaking — Retire `.imm/routine-classes.json` and switch `audit_export` default to `"local"`**: Replace `.imm/routine-classes.json` (`routine_classes.ts`) with three-ring `.imm/risk-floor.json` (zero-popup outer-ring `routine` enrollment under a live literal-user `/drive` token, `material` Herdr Review escalation, and `critical` native human gate + Review), and default `audit_export` to `"local"` (persisting terminal proof in `.imm/state/kernel.sqlite` with read-only SQLite fallback in `imm-kernel inspect --task` and `imm-kernel stats`, while keeping `audit_export: "git"` and historical `.imm/audit/` reads).
+  - **Baseline dirt coexistence & config compatibility**: Allow pre-existing unstaged/untracked dirt outside `scope_hint` via `.imm/state/enrollment-baseline.json` (failing closed with `baseline_dirt_modified` if touched, while still refusing pre-existing staged index changes and in-scope dirt), and downgrade retired v10 config keys (`loop`, `decision_models`, `batch`, `session_providers`) to non-fatal `retired_key` warnings.
+  - **Untracked local `TaskIntent`s, verification shorthand & inline `/drive`**: Support `.imm/state/intents/<task-id>.intent.json` (`imm-kernel intent author --local`), shell-metacharacter-free command/`argv` shorthand expansion into canonical `verification_descriptor/v2`, and Spec-less inline `/drive "<goal>"` single-task authoring.
+  - **Worktree-free serial `/drive <Initiative>` & hardening**: Execute ready non-`critical` Initiative Slices serially in place on the current branch under one upfront native confirmation with per-slice scoped `commitSettledDelivery` commits, strip credential env vars (`GH_TOKEN`, `GITHUB_TOKEN`, `NPM_TOKEN`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) from verification subprocesses (`#573`), add `-pgid` process-group reaping (`#593`), and complete `#602`/`#603` dead-code and prompt cleanup.
+
 ## 11.0.0
 
 ### Major Changes
