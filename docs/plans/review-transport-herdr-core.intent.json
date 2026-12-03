@@ -1,0 +1,45 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "review-transport-herdr-core",
+  "goal": "Run Authority Review and findings Verification on Herdr.app and herdr-core as well as Herdr TUI (Spec docs/specs/review-transport-herdr-core.spec.md, D1-D5). Today plugins/immune-brain/runtime/assurance/cli_review.ts:125 refuses unless HERDR_ENV=1 and :217 hardcodes --provider herdr, so a Parent inside Herdr.app (a herdr-core terminal with HC_TERMINAL_ID and no HERDR_ENV) always gets review_transport_unavailable. Confirmed decisions (inline clarification 2026-12-03, all recommended options): Q1 support Herdr.app and any terminal reaching a local core; Q2 inside Herdr.app place the Review terminal as a tab in the Parent's space via the herdr.space label (verified by local probe), falling back to the hc attach hint; Q3 admit the authority role on herdr-core accepting the #495 dialog gap, with one recorded live Review round on Herdr.app with claude-code; Q4 selection order HERDR_ENV=1 + HERDR_WORKSPACE_ID -> herdr, else a successful imm-kernel session probe --provider herdr-core -> herdr-core, else review_transport_unavailable naming both; no new config key. Assurance keeps importing nothing from runtime/session and compares no provider literal. Out of scope: herdr-core exit_proof, executor/advisory admission, remote cores, Herdr TUI behavior.",
+  "acceptance": [
+    {
+      "id": "AC1",
+      "assertion": "bun test tests/cli-review-dispatch.test.ts -t \"review transport selection\" passes with new cases using the stand-in herdr and hc on PATH, for both Review and findings Verification preparation: (a) HERDR_ENV=1 and HERDR_WORKSPACE_ID set, with a reachable stand-in core, yields review_session create/resume/await/stop commands naming --provider herdr byte-identical to today, and no herdr-core probe is run; (b) HERDR_ENV unset, HC_TERMINAL_ID set and the stand-in core reachable yields the same commands naming --provider herdr-core; (c) HERDR_ENV unset, HC_TERMINAL_ID unset, core reachable yields --provider herdr-core; negative: (d) HERDR_ENV=1 with an empty HERDR_WORKSPACE_ID and the core down (server_down), (e) no Herdr variables and the core down, and (f) no Herdr variables and no hc on PATH each yield review_preparation_failed with code review_transport_unavailable, a reason naming both Herdr and herdr-core, and QA settlement retained. Existing review_transport_unavailable cases are updated to the new text and still pass. Done looks like: a maintainer reads the provider each environment selects in the prepared review_session.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/cli-review-dispatch.test.ts\",\n      \"-t\",\n      \"review transport selection\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "AC2",
+      "assertion": "bun test tests/supervised-session-herdr-core.test.ts passes, including new cases against the stand-in hc: (a) with env HC_TERMINAL_ID naming a live stand-in Parent terminal whose labels carry herdr.space=spc-parent and herdr.tab=tb-parent, createSession records an hc run argv containing --label herdr.space=spc-parent exactly once, still containing the imm-session owner label, and containing no herdr.tab or where label; negative, each creating the session successfully with no herdr.space label in the run argv: (b) HC_TERMINAL_ID unset, (c) HC_TERMINAL_ID empty, (d) HC_TERMINAL_ID naming an address hc get answers not_found, (e) a Parent terminal with no herdr.space label. PATH (D6): (f) with a Parent PATH the run argv after -- is env PATH=<that PATH> followed by any input env and the Host argv; (g) an explicit input env PATH replaces the Parent's. All existing conformance and herdr-core cases still pass. Done looks like: the Review terminal is labelled into the Parent's Herdr.app space only when that space is known, and its Host resolves tools on the Parent's PATH.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/supervised-session-herdr-core.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "AC3",
+      "assertion": "The packaged contracts state the new transport: tests/managed-authority-failure-contract.test.ts asserts that plugins/immune-brain/dist/drive.md names herdr-core as a Review transport and no longer tells the user only to run inside Herdr, and tests/supervised-session-boundary.test.ts (assurance imports nothing from runtime/session; no provider literal comparison outside runtime/session) passes; docs/reference/supervised-session-port.md admission matrix admits the authority role on herdr-core with the accepted #495 dialog gap and the herdr.space placement; docs/reports/herdr-core-review-live-run.md records the live Herdr.app Review round with claude-code (SCN-5); packaged mirrors and derived bundles are current and the project type-checks. Done looks like: a maintainer reading the Loop contract learns Review runs on Herdr, Herdr.app or a local core.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun test tests/managed-authority-failure-contract.test.ts tests/supervised-session-boundary.test.ts && bun scripts/sync-dist-docs.ts --check && bun scripts/build-claude-plugin.ts --check && bun scripts/build-antigravity-plugin.ts --check && test -s docs/reports/herdr-core-review-live-run.md && bun run typecheck\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 600000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    ".changeset/review-transport-herdr-core.md",
+    "docs/plans/review-transport-herdr-core.intent.json",
+    "docs/reference/immune-brain-config.md",
+    "docs/reference/subagent-dispatch-protocol.md",
+    "docs/reference/supervised-session-port.md",
+    "docs/reports/herdr-core-review-live-run.md",
+    "docs/specs/review-transport-herdr-core.spec.md",
+    "plugins/immune-brain/dist/claude/mcp-server.mjs",
+    "plugins/immune-brain/dist/docs/reference/immune-brain-config.md",
+    "plugins/immune-brain/dist/docs/reference/subagent-dispatch-protocol.md",
+    "plugins/immune-brain/dist/docs/reference/supervised-session-port.md",
+    "plugins/immune-brain/dist/drive.md",
+    "plugins/immune-brain/runtime/assurance/cli_review.ts",
+    "plugins/immune-brain/runtime/session/herdr_core_provider.ts",
+    "tests/cli-review-dispatch.test.ts",
+    "tests/fixtures/fake-herdr-core/hc",
+    "tests/managed-authority-failure-contract.test.ts",
+    "tests/supervised-session-herdr-core.test.ts"
+  ],
+  "risk": "material",
+  "revision": 2,
+  "owner": "user"
+}

@@ -56,12 +56,14 @@ export const HERDR_CORE_READY_TIMEOUT_MS = 30_000;
 export const SCROLLBACK_LINES = 200;
 
 export const SESSION_KEY_LABEL = "imm-session-key" as const;
+/** Herdr.app adopts a core terminal carrying this label as a new tab in that space. */
+export const HERDR_SPACE_LABEL = "herdr.space" as const;
 
 export const HC_CLI = {
 	schema: () => ["schema", "--json"],
 	status: () => ["server", "status", "--json"],
 	list: () => ["list", "--json"],
-	run: (name: string, cwd: string, token: string, argv: string[], sessionKey?: string) => ["run", "--bg", "--json", "--no-parent", "--name", name, "--cwd", cwd, "--label", `${OWNER_LABEL}=${token}`, ...(sessionKey !== undefined ? ["--label", `${SESSION_KEY_LABEL}=${sessionKey}`] : []), "--", ...argv],
+	run: (name: string, cwd: string, token: string, argv: string[], sessionKey?: string, space?: string) => ["run", "--bg", "--json", "--no-parent", "--name", name, "--cwd", cwd, "--label", `${OWNER_LABEL}=${token}`, ...(sessionKey !== undefined ? ["--label", `${SESSION_KEY_LABEL}=${sessionKey}`] : []), ...(space !== undefined ? ["--label", `${HERDR_SPACE_LABEL}=${space}`] : []), "--", ...argv],
 	get: (address: string) => ["get", address, "--json"],
 	send: (address: string, text: string, ifState?: "idle") => ["send", address, text, ...(ifState ? ["--if", ifState] : []), "--json"],
 	wait: (address: string, timeoutSeconds?: number) => ["wait", address, ...(timeoutSeconds ? ["--timeout", String(timeoutSeconds)] : []), "--json"],
@@ -190,6 +192,20 @@ export function createHerdrCoreSessionProvider(options: HerdrCoreProviderOptions
 		return opened.ok ? { opened: true } : { opened: false, reason: opened.reason };
 	};
 
+	/**
+	 * The Herdr.app space of the Parent's own core terminal (`HC_TERMINAL_ID`), so a new
+	 * session opens as a tab beside it (Spec review-transport-herdr-core D2). No other
+	 * Parent label is copied; anything unreadable places nothing and never fails creation.
+	 */
+	const parentSpace = async (): Promise<string | undefined> => {
+		const parent = options.env.HC_TERMINAL_ID;
+		if (!parent) return undefined;
+		const result = await hc(HC_CLI.get(parent));
+		if (isRefusal(result) || result.code !== 0) return undefined;
+		const space = pick(parseJson(result.stdout), ["labels", HERDR_SPACE_LABEL]);
+		return typeof space === "string" && space ? space : undefined;
+	};
+
 	const hostVersionRefusal = async (host: ExecutorHostKind): Promise<Refusal | null> => {
 		const { binary, version } = HOST_STATUS_MINIMUM[host];
 		const result = await exec(binary, ["--version"]);
@@ -247,10 +263,14 @@ export function createHerdrCoreSessionProvider(options: HerdrCoreProviderOptions
 			if (tooOld) return tooOld;
 			const token = newToken();
 			const name = herdrCoreName(input.label, token);
-			// `hc run` takes no environment; `env` sets it for the Host alone.
-			const envPrefix = Object.entries(input.env ?? {}).map(([key, value]) => `${key}=${value}`);
+			// `hc run` takes no environment; `env` sets it for the Host alone. The core's own
+			// PATH (Herdr.app's, say) can lack tools the Parent resolves, such as the `node` an
+			// MCP server needs, so the Host gets the Parent's PATH, the one its version was
+			// checked on; an explicit input PATH wins (Spec review-transport-herdr-core D6).
+			const hostEnv = { ...(options.env.PATH ? { PATH: options.env.PATH } : {}), ...(input.env ?? {}) };
+			const envPrefix = Object.entries(hostEnv).map(([key, value]) => `${key}=${value}`);
 			const argv = [...(envPrefix.length > 0 ? ["env", ...envPrefix] : []), HOST_STATUS_MINIMUM[input.host].binary, ...input.hostArgs];
-			const started = await hc(HC_CLI.run(name, input.cwd, token, argv, input.session_key));
+			const started = await hc(HC_CLI.run(name, input.cwd, token, argv, input.session_key, await parentSpace()));
 			if (isRefusal(started)) return started;
 			if (started.code !== 0) return refuse("start_failed", `hc run failed: ${failure(started)}`);
 			const address = pick(parseJson(started.stdout), ["address"]);

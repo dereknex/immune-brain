@@ -20,7 +20,7 @@ function subject(...args: Parameters<typeof herdrCoreSubject>) {
 
 describe("herdr-core adapter command spelling", () => {
 	it("runs the Host in the background with no parent and an ownership label, then sends the entry only if idle", async () => {
-		const { port, stateFile } = subject();
+		const { port, stateFile, env } = subject();
 		const created = await port.createSession(INPUT);
 		if (!created.ok) throw new Error(created.reason);
 		const calls = hcCalls(stateFile);
@@ -28,7 +28,7 @@ describe("herdr-core adapter command spelling", () => {
 		const token = run[run.indexOf("--label") + 1].replace("imm-session=", "");
 		expect(token).toMatch(/^[0-9a-f]{24}$/);
 		expect(run[run.indexOf("--name") + 1]).toMatch(/^s1-slice-a-[0-9a-f]{12}$/);
-		expect(run).toEqual(["run", "--bg", "--json", "--no-parent", "--name", `s1-slice-a-${token.slice(0, 12)}`, "--cwd", "/lanes/slice-a", "--label", `imm-session=${token}`, "--", "claude", "--plugin-dir", "/p"]);
+		expect(run).toEqual(["run", "--bg", "--json", "--no-parent", "--name", `s1-slice-a-${token.slice(0, 12)}`, "--cwd", "/lanes/slice-a", "--label", `imm-session=${token}`, "--", "env", `PATH=${env.PATH}`, "claude", "--plugin-dir", "/p"]);
 		expect(created.handle).toBe(`herdr-core:t1/${token}`);
 		expect(calls.slice(1)).toEqual([["get", "t1", "--json"], ["send", "t1", INPUT.entry, "--if", "idle", "--json"]]);
 	});
@@ -132,11 +132,25 @@ describe("herdr-core instructions, resume and env", () => {
 		expect(hcCalls(stateFile).filter(call => call[0] === "send")).toHaveLength(1);
 	});
 
-	it("sets --env for the Host alone through env", async () => {
-		const { port, stateFile } = subject();
+	const hostArgv = (stateFile: string) => { const run = hcCalls(stateFile).find(call => call[0] === "run")!; return run.slice(run.indexOf("--")); };
+
+	it("sets --env for the Host alone through env, after the Parent's PATH", async () => {
+		const { port, stateFile, env } = subject();
 		expect(await port.createSession({ ...INPUT, env: { CLAUDE_CONFIG_DIR: "/tmp/empty" } })).toMatchObject({ ok: true });
-		const run = hcCalls(stateFile)[0];
-		expect(run.slice(run.indexOf("--"))).toEqual(["--", "env", "CLAUDE_CONFIG_DIR=/tmp/empty", "claude", "--plugin-dir", "/p"]);
+		expect(hostArgv(stateFile)).toEqual(["--", "env", `PATH=${env.PATH}`, "CLAUDE_CONFIG_DIR=/tmp/empty", "claude", "--plugin-dir", "/p"]);
+	});
+
+	it("gives the Host the Parent's PATH, since the core's own PATH can lack the Parent's tools (D6)", async () => {
+		const { stateFile, env } = subject();
+		const port = createHerdrCoreSessionProvider({ env: { ...env, PATH: `${env.PATH}:/parent/bin` }, pollMs: 10 });
+		expect(await port.createSession(INPUT)).toMatchObject({ ok: true });
+		expect(hostArgv(stateFile)).toEqual(["--", "env", `PATH=${env.PATH}:/parent/bin`, "claude", "--plugin-dir", "/p"]);
+	});
+
+	it("lets an explicit input PATH win over the Parent's", async () => {
+		const { port, stateFile } = subject();
+		expect(await port.createSession({ ...INPUT, env: { PATH: "/only/this" } })).toMatchObject({ ok: true });
+		expect(hostArgv(stateFile)).toEqual(["--", "env", "PATH=/only/this", "claude", "--plugin-dir", "/p"]);
 	});
 });
 
@@ -249,6 +263,36 @@ describe("herdr-core viewer tab inside Herdr", () => {
 		expect(created).not.toHaveProperty("viewer");
 		if (!created.ok) throw new Error(created.reason);
 		expect(await port.attachSession!(created.handle)).toMatchObject({ ok: false, code: "provider_unavailable", reason: expect.stringContaining("hc attach t1") });
+	});
+});
+
+describe("herdr-core placement in the Parent's Herdr.app space", () => {
+	const PARENT = { name: "parent", labels: { "herdr.space": "spc-parent", "herdr.tab": "tb-parent", where: "refine / 1" }, state: "live", status: "idle", sends: [], keys: [], output: "" };
+	const runArgv = (stateFile: string) => hcCalls(stateFile).find(call => call[0] === "run")!;
+	const labels = (run: string[]) => run.flatMap((arg, index) => (run[index - 1] === "--label" ? [arg] : []));
+
+	it("labels the session into the space of the Parent terminal named by HC_TERMINAL_ID, copying nothing else", async () => {
+		const { stateFile, env } = subject({ terminals: { t50: PARENT }, counter: 50 });
+		const port = createHerdrCoreSessionProvider({ env: { ...env, HC_TERMINAL_ID: "t50" }, pollMs: 10 });
+		expect(await port.createSession(INPUT)).toMatchObject({ ok: true, entry_submitted: true });
+		const run = runArgv(stateFile);
+		expect(labels(run).filter(label => label === "herdr.space=spc-parent")).toHaveLength(1);
+		expect(labels(run).some(label => /^imm-session=[0-9a-f]{24}$/.test(label))).toBe(true);
+		expect(labels(run).some(label => label.startsWith("herdr.tab") || label.startsWith("where"))).toBe(false);
+	});
+
+	it.each([
+		["HC_TERMINAL_ID is unset", undefined, PARENT],
+		["HC_TERMINAL_ID is empty", "", PARENT],
+		["the Parent terminal is not on this core", "t77", PARENT],
+		["the Parent terminal carries no herdr.space label", "t50", { ...PARENT, labels: { "herdr.tab": "tb-parent" } }],
+	] as const)("places nothing and still creates the session when %s", async (_name, parent, terminal) => {
+		const { stateFile, env } = subject({ terminals: { t50: terminal }, counter: 50 });
+		const port = createHerdrCoreSessionProvider({ env: { ...env, ...(parent === undefined ? {} : { HC_TERMINAL_ID: parent }) }, pollMs: 10 });
+		const created = await port.createSession(INPUT);
+		expect(created).toMatchObject({ ok: true, entry_submitted: true });
+		if (created.ok) expect(created.handle).toMatch(/^herdr-core:t51\//);
+		expect(labels(runArgv(stateFile)).some(label => label.startsWith("herdr.space"))).toBe(false);
 	});
 });
 

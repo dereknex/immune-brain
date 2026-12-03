@@ -8,9 +8,9 @@
 // only authority Review path (D11). The reviewer is trusted to return a verdict,
 // not to stay read-only, so a tree guard over HEAD, the index and tracked content
 // releases any round that changed the reviewed state (D6). The hidden background
-// `--print` process transport is retired, so a Host outside Herdr fails closed
-// instead of running an unobserved subprocess (Spec retire-process-review-transport
-// D1, D2).
+// `--print` process transport is retired, so a Host with neither Herdr nor a local
+// herdr-core fails closed instead of running an unobserved subprocess (Spec
+// retire-process-review-transport D1, D2; Spec review-transport-herdr-core D1).
 
 import { execFileSync } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -116,17 +116,19 @@ interface ReviewTreeState {
 	worktree: string;
 }
 
-/**
- * The `imm-kernel session` wrapper every Authority Review and findings Verification runs
- * in. It names its provider; outside Herdr preparation fails closed, because the
- * hidden `--print` process transport is retired.
- */
-function reviewSessionRunner(env: NodeJS.ProcessEnv = process.env): string {
-	if (env.HERDR_ENV !== "1" || !env.HERDR_WORKSPACE_ID) {
-		throw new ReviewPreparationError("review_transport_unavailable",
-			"an Authority Review or findings Verification needs an explicit Herdr session and this Host is not inside Herdr",
-			"Run this Lane inside Herdr, then call `advance_assurance`");
-	}
+/** The session runner and the provider literal every command of one round names. */
+interface ReviewTransport {
+	runner: string;
+	provider: string;
+}
+
+/** Bound for the one herdr-core admission probe a preparation runs (D4). */
+const HERDR_CORE_PROBE_TIMEOUT_MS = 15_000;
+
+const REVIEW_TRANSPORT_RECOVERY =
+	"Run this task inside Herdr or Herdr.app, or start a local herdr-core with `hc server start`, then call `advance_assurance`";
+
+function sessionRunnerPath(): string {
 	let dir = dirname(fileURLToPath(import.meta.url));
 	for (let level = 0; level < 5; level++) {
 		const candidate = join(dir, "bin", "imm-kernel");
@@ -135,6 +137,42 @@ function reviewSessionRunner(env: NodeJS.ProcessEnv = process.env): string {
 	}
 	throw new ReviewPreparationError("review_transport_unavailable",
 		"imm-kernel is not shipped beside this runtime", "Reinstall the plugin, then call `advance_assurance`");
+}
+
+/** The refusal reason a failed `imm-kernel session probe` printed, or how it failed. */
+function probeRefusal(error: unknown): string {
+	const failed = error as { stdout?: string | Buffer; code?: string; signal?: string; message?: string };
+	try {
+		const reason = (JSON.parse(String(failed.stdout ?? "")) as { reason?: unknown }).reason;
+		if (typeof reason === "string" && reason) return reason;
+	} catch { /* not a refusal object */ }
+	if (failed.code === "ETIMEDOUT" || failed.signal) return `the probe did not answer within ${HERDR_CORE_PROBE_TIMEOUT_MS} ms`;
+	return (failed.message ?? "the probe failed").split("\n")[0]!.slice(0, 300);
+}
+
+/**
+ * The supervised-session transport every Authority Review and findings Verification
+ * runs on (Spec review-transport-herdr-core D1): Herdr TUI (`HERDR_ENV=1` with a
+ * workspace) runs on `herdr` without any probe; otherwise one bounded
+ * `imm-kernel session probe --provider herdr-core` admits a local core (Herdr.app or
+ * a bare core). Neither fails closed, because the hidden `--print` process transport
+ * is retired. This module only interpolates the selected literal (D4).
+ */
+function reviewTransport(env: NodeJS.ProcessEnv = process.env): ReviewTransport {
+	const runner = sessionRunnerPath();
+	if (env.HERDR_ENV === "1" && env.HERDR_WORKSPACE_ID) return { runner, provider: "herdr" };
+	let refusal: string;
+	try {
+		execFileSync(runner, ["session", "probe", "--provider", "herdr-core"], {
+			env, encoding: "utf8", timeout: HERDR_CORE_PROBE_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"],
+		});
+		return { runner, provider: "herdr-core" };
+	} catch (error) {
+		refusal = probeRefusal(error);
+	}
+	throw new ReviewPreparationError("review_transport_unavailable",
+		`an Authority Review or findings Verification needs an explicit supervised session: this Host is not inside Herdr (HERDR_ENV=1 with HERDR_WORKSPACE_ID) and no local herdr-core answered (${refusal})`,
+		REVIEW_TRANSPORT_RECOVERY);
 }
 
 function git(root: string, argv: string[]): string {
@@ -170,7 +208,7 @@ function shellQuote(value: string): string {
 
 /**
  * The Review profile this task's round runs on: the resolved `code-review` role (Spec
- * loop-agent-scheduling D1). The only transport a round runs on is Herdr (D3).
+ * loop-agent-scheduling D1). The transport is chosen separately (`reviewTransport`).
  */
 export function resolveReviewProfile(root: string): ReviewProfile | null {
 	return agentReviewProfile(resolveConfig(root).agents);
@@ -205,7 +243,7 @@ function withSlot<T>(slot: ResultSlot, build: () => T): T {
 	}
 }
 
-function sessionSpec(runner: string, label: string, input: {
+function sessionSpec(transport: ReviewTransport, label: string, input: {
 	root: string;
 	host: ReviewProfile["host"];
 	entry: string;
@@ -214,7 +252,7 @@ function sessionSpec(runner: string, label: string, input: {
 	awaitRecord: string;
 }): ReviewSessionSpec {
 	const command = (verb: string, ...argv: string[]) =>
-		[runner, "session", verb, "--provider", "herdr", ...argv].map(shellQuote).join(" ");
+		[transport.runner, "session", verb, "--provider", transport.provider, ...argv].map(shellQuote).join(" ");
 	const create = (...resume: string[]) => command("create", "--cwd", input.root, "--label", label, "--host", input.host,
 		"--entry", input.entry, ...resume, ...(input.hostArgs.length ? ["--", ...input.hostArgs] : []));
 	return {
@@ -392,15 +430,15 @@ export class CliReviewHost implements AssuranceHostPort {
 		}
 		// The Lane profile the coordinator forwards from the Review reservation, else the one that round ran on.
 		const profile = request.profile ?? review.profile;
-		// The transport comes first: outside Herdr nothing can run, whatever is installed.
-		const sessionRunner = reviewSessionRunner(this.env);
+		// The transport comes first: without Herdr or herdr-core nothing can run, whatever is installed.
+		const transport = reviewTransport(this.env);
 		requireReviewBinary(profile);
 		const slotId = `verify-${request.operationId}`;
 		const slot = allocateResultSlot(review.root, slotId, request.prompt, "verify-packet.md");
 		const awaitRecord = join(slot.directory, "session-await.json");
 		const label = `verify ${request.taskId}`.slice(0, 32);
 		const actorId = `cli-verifier:${profile.host}:${request.operationId}`;
-		const session = withSlot(slot, () => sessionSpec(sessionRunner, label, {
+		const session = withSlot(slot, () => sessionSpec(transport, label, {
 			root: review.root,
 			host: profile.host,
 			entry: `${verificationInstruction(slot.brief)}\n\n${receiptInstruction(profile.host, slotId, slot.result)}`,
@@ -456,8 +494,8 @@ export class CliReviewHost implements AssuranceHostPort {
 			throw new ReviewPreparationError("review_profile_required",
 				"Review dispatch requires a review profile and none resolves", REVIEW_PROFILE_RECOVERY);
 		}
-		// The transport comes first: outside Herdr nothing can run, whatever is installed.
-		const sessionRunner = reviewSessionRunner(this.env);
+		// The transport comes first: without Herdr or herdr-core nothing can run, whatever is installed.
+		const transport = reviewTransport(this.env);
 		requireReviewBinary(profile);
 		const tree = reviewTreeState(root);
 
@@ -467,7 +505,7 @@ export class CliReviewHost implements AssuranceHostPort {
 		const actorId = `cli:${profile.host}:${request.operationId}`;
 		// D1: an explicit interactive session the user can watch; its verdict comes
 		// only from the slot's JSON file, never from the terminal.
-		const session = withSlot(slot, () => sessionSpec(sessionRunner, `review ${request.taskId}`.slice(0, 32), {
+		const session = withSlot(slot, () => sessionSpec(transport, `review ${request.taskId}`.slice(0, 32), {
 			root,
 			host: profile.host,
 			entry: `${reviewContractPrompt(slot)}\n\n${receiptInstruction(profile.host, slotId, slot.result)}`,

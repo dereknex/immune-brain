@@ -21,8 +21,10 @@ export function herdrCoreSubject(extraState: Record<string, unknown> = {}, optio
 	const dir = mkdtempSync(join(tmpdir(), "imm-fake-hc-"));
 	const stateFile = join(dir, "state.json");
 	saveState(stateFile, { terminals: {}, ...extraState });
+	// A Parent inside Herdr.app carries HC_TERMINAL_ID; a case names its own Parent terminal.
+	const { HC_TERMINAL_ID: _parent, ...inherited } = process.env;
 	const env = {
-		...process.env,
+		...inherited,
 		PATH: `${FAKE_HERDR_CORE_DIR}${delimiter}${process.env.PATH ?? ""}`,
 		FAKE_HC_STATE: stateFile,
 		FAKE_HOST_VERSION: hostVersion,

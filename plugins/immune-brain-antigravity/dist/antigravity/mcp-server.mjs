@@ -15145,10 +15145,9 @@ function requireReviewBinary(profile) {
     return;
   throw new ReviewPreparationError("review_host_unavailable", `review_host ${profile.host} executable ${REVIEW_BINARY[profile.host]} is not on PATH`, `Install ${REVIEW_BINARY[profile.host]} on PATH or bind another host in \`agents.profiles\` in the user config, then call \`advance_assurance\``);
 }
-function reviewSessionRunner(env = process.env) {
-  if (env.HERDR_ENV !== "1" || !env.HERDR_WORKSPACE_ID) {
-    throw new ReviewPreparationError("review_transport_unavailable", "an Authority Review or findings Verification needs an explicit Herdr session and this Host is not inside Herdr", "Run this Lane inside Herdr, then call `advance_assurance`");
-  }
+var HERDR_CORE_PROBE_TIMEOUT_MS = 15000;
+var REVIEW_TRANSPORT_RECOVERY = "Run this task inside Herdr or Herdr.app, or start a local herdr-core with `hc server start`, then call `advance_assurance`";
+function sessionRunnerPath() {
   let dir = dirname11(fileURLToPath4(import.meta.url));
   for (let level = 0;level < 5; level++) {
     const candidate = join21(dir, "bin", "imm-kernel");
@@ -15157,6 +15156,36 @@ function reviewSessionRunner(env = process.env) {
     dir = dirname11(dir);
   }
   throw new ReviewPreparationError("review_transport_unavailable", "imm-kernel is not shipped beside this runtime", "Reinstall the plugin, then call `advance_assurance`");
+}
+function probeRefusal(error) {
+  const failed = error;
+  try {
+    const reason = JSON.parse(String(failed.stdout ?? "")).reason;
+    if (typeof reason === "string" && reason)
+      return reason;
+  } catch {}
+  if (failed.code === "ETIMEDOUT" || failed.signal)
+    return `the probe did not answer within ${HERDR_CORE_PROBE_TIMEOUT_MS} ms`;
+  return (failed.message ?? "the probe failed").split(`
+`)[0].slice(0, 300);
+}
+function reviewTransport(env = process.env) {
+  const runner = sessionRunnerPath();
+  if (env.HERDR_ENV === "1" && env.HERDR_WORKSPACE_ID)
+    return { runner, provider: "herdr" };
+  let refusal;
+  try {
+    execFileSync13(runner, ["session", "probe", "--provider", "herdr-core"], {
+      env,
+      encoding: "utf8",
+      timeout: HERDR_CORE_PROBE_TIMEOUT_MS,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    return { runner, provider: "herdr-core" };
+  } catch (error) {
+    refusal = probeRefusal(error);
+  }
+  throw new ReviewPreparationError("review_transport_unavailable", `an Authority Review or findings Verification needs an explicit supervised session: this Host is not inside Herdr (HERDR_ENV=1 with HERDR_WORKSPACE_ID) and no local herdr-core answered (${refusal})`, REVIEW_TRANSPORT_RECOVERY);
 }
 function git4(root, argv) {
   return execFileSync13("git", argv, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
@@ -15202,8 +15231,8 @@ function withSlot(slot, build) {
     throw error;
   }
 }
-function sessionSpec(runner, label, input) {
-  const command = (verb, ...argv) => [runner, "session", verb, "--provider", "herdr", ...argv].map(shellQuote).join(" ");
+function sessionSpec(transport, label, input) {
+  const command = (verb, ...argv) => [transport.runner, "session", verb, "--provider", transport.provider, ...argv].map(shellQuote).join(" ");
   const create = (...resume) => command("create", "--cwd", input.root, "--label", label, "--host", input.host, "--entry", input.entry, ...resume, ...input.hostArgs.length ? ["--", ...input.hostArgs] : []);
   return {
     output_path: input.output,
@@ -15313,14 +15342,14 @@ class CliReviewHost {
       return this.wrapped.prepareVerification(request);
     }
     const profile = request.profile ?? review.profile;
-    const sessionRunner = reviewSessionRunner(this.env);
+    const transport = reviewTransport(this.env);
     requireReviewBinary(profile);
     const slotId = `verify-${request.operationId}`;
     const slot = allocateResultSlot(review.root, slotId, request.prompt, "verify-packet.md");
     const awaitRecord = join21(slot.directory, "session-await.json");
     const label = `verify ${request.taskId}`.slice(0, 32);
     const actorId = `cli-verifier:${profile.host}:${request.operationId}`;
-    const session = withSlot(slot, () => sessionSpec(sessionRunner, label, {
+    const session = withSlot(slot, () => sessionSpec(transport, label, {
       root: review.root,
       host: profile.host,
       entry: `${verificationInstruction(slot.brief)}
@@ -15373,14 +15402,14 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
         throw new ReviewPreparationError("review_config_invalid", `the \`agents\` configuration is invalid: ${agentErrors.map((item) => `${item.file}: ${item.key_path} (${item.message})`).join("; ")}`, `Fix ${agentErrors.map((item) => `\`${item.key_path}\` in ${item.file}`).join(", ")}, then call \`advance_assurance\``);
       throw new ReviewPreparationError("review_profile_required", "Review dispatch requires a review profile and none resolves", REVIEW_PROFILE_RECOVERY);
     }
-    const sessionRunner = reviewSessionRunner(this.env);
+    const transport = reviewTransport(this.env);
     requireReviewBinary(profile);
     const tree = reviewTreeState(root);
     const slotId = `review-${request.operationId}`;
     const slot = allocateResultSlot(root, slotId, request.snapshotPrompt);
     const awaitRecord = join21(slot.directory, "session-await.json");
     const actorId = `cli:${profile.host}:${request.operationId}`;
-    const session = withSlot(slot, () => sessionSpec(sessionRunner, `review ${request.taskId}`.slice(0, 32), {
+    const session = withSlot(slot, () => sessionSpec(transport, `review ${request.taskId}`.slice(0, 32), {
       root,
       host: profile.host,
       entry: `${reviewContractPrompt(slot)}

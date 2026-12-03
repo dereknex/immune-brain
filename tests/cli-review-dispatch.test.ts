@@ -23,6 +23,7 @@ import { writeSlotResult } from "../plugins/immune-brain/runtime/session_result_
 import type { ReviewFacts } from "../plugins/immune-brain/runtime/assurance/review_evidence";
 import type { VerdictAuthority } from "../plugins/immune-brain/runtime/assurance/verdict_authority";
 import { writeTestReviewPacket } from "./helpers/review-packet-fixture";
+import { FAKE_HERDR_CORE_DIR } from "./helpers/fake-herdr-core";
 
 setDefaultTimeout(120_000);
 
@@ -105,7 +106,26 @@ function enterHerdr(): string {
 	return state;
 }
 
-const HERDR_KEYS = ["HERDR_ENV", "HERDR_WORKSPACE_ID", "FAKE_HERDR_STATE", "VERIFIER_LOG"] as const;
+/**
+ * A stand-in local herdr-core the transport probe reaches through `hc` on PATH: `up`
+ * answers, `down` has no server, `absent` leaves no `hc` on PATH at all. Returns
+ * the stand-in's state file, whose `calls` record every probe.
+ */
+function localCore(core: "up" | "down" | "absent", reviewerDir: string): string {
+	const state = join(scratchDir("hc"), "state.json");
+	writeFileSync(state, JSON.stringify({ terminals: {}, ...(core === "down" ? { server_down: true } : {}) }));
+	process.env.FAKE_HC_STATE = state;
+	const withoutHc = ROOT_PATH.split(delimiter).filter((dir) => !existsSync(join(dir || ".", "hc")));
+	process.env.PATH = [reviewerDir, join(__dirname, "fixtures/fake-herdr"), ...(core === "absent" ? [] : [FAKE_HERDR_CORE_DIR]), ...withoutHc].join(delimiter);
+	return state;
+}
+
+/** A Host outside Herdr TUI: no Herdr variables and no Herdr.app Parent terminal. */
+function leaveHerdr(): void {
+	for (const key of ["HERDR_ENV", "HERDR_WORKSPACE_ID", "HC_TERMINAL_ID"]) delete process.env[key];
+}
+
+const HERDR_KEYS = ["HERDR_ENV", "HERDR_WORKSPACE_ID", "FAKE_HERDR_STATE", "VERIFIER_LOG", "FAKE_HC_STATE", "HC_TERMINAL_ID"] as const;
 const SAVED_HERDR = Object.fromEntries(HERDR_KEYS.map((key) => [key, process.env[key]]));
 afterEach(() => {
 	for (const key of HERDR_KEYS) {
@@ -714,14 +734,15 @@ describe("verification CLI stage", () => {
 		} finally { cleanup(); }
 	});
 
-	test("outside Herdr a Verification preparation fails closed instead of falling back to a process", async () => {
+	test("with neither Herdr nor a local herdr-core a Verification preparation fails closed instead of falling back to a process", async () => {
 		const root = reviewRepo();
 		const kernel = kernelFor(root, { revision: true, verifier: true });
 		onPath(fakeReviewer("exit 0"));
 		enterHerdr();
 		const ready = await kernel.coordinator.advance(TASK, ctx(root));
 		writeFileSync(reviewSessionOf(ready).output_path, JSON.stringify(reworkVerdict(kernel.snapshot)));
-		delete process.env.HERDR_ENV;
+		localCore("down", fakeReviewer("exit 0"));
+		leaveHerdr();
 
 		// The stage itself refuses: no temp directory, no hidden `--print` process.
 		expect(() => kernel.cli.prepareVerification({ taskId: TASK, operationId: "op-outside-herdr", prompt: "p", model: "m", writePacket: writeTestReviewPacket }))
@@ -834,15 +855,16 @@ describe("default profile required", () => {
 // --- Spec explicit-port-review-session D1/D2/D3: the explicit session ------
 
 describe("explicit review session", () => {
-	test("outside Herdr any Review fails closed with one same-Host recovery action, after QA", async () => {
+	test("with neither Herdr nor a local herdr-core any Review fails closed with one same-Host recovery action, after QA", async () => {
 		const root = reviewRepo();
 		const kernel = kernelFor(root);
-		onPath(fakeReviewer("exit 0"));
-		delete process.env.HERDR_ENV;
+		localCore("down", fakeReviewer("exit 0"));
+		leaveHerdr();
 		const ready = await kernel.coordinator.advance(TASK, ctx(root));
 		expect(ready).toMatchObject({ state: "review_preparation_failed", code: "review_transport_unavailable" });
 		const recovery = (ready as { recovery_action: string }).recovery_action;
 		expect(recovery).toContain("Herdr");
+		expect(recovery).toContain("herdr-core");
 		// The retired process fallback is never offered again.
 		expect(recovery).not.toContain("lanes.review_transport");
 		expect(recovery).not.toContain("process");
@@ -977,16 +999,113 @@ describe("explicit review session", () => {
 		expect(kernel.coordinator.active(TASK)).not.toBeNull();
 	});
 
-	test("outside Herdr the transport is refused before the reviewer executable is looked up", async () => {
+	test("with neither Herdr nor a local herdr-core the transport is refused before the reviewer executable is looked up", async () => {
 		const root = reviewRepo();
 		const kernel = kernelFor(root);
-		onPath(scratchDir("empty-path"));
-		delete process.env.HERDR_ENV;
+		localCore("down", scratchDir("empty-path"));
+		leaveHerdr();
 		const ready = await kernel.coordinator.advance(TASK, ctx(root));
 		expect(ready).toMatchObject({ state: "review_preparation_failed", code: "review_transport_unavailable" });
 		expect((ready as { recovery_action: string }).recovery_action).toContain("Herdr");
 	});
 
+});
+
+// --- Spec review-transport-herdr-core D1: transport selection --------------
+
+describe("review transport selection", () => {
+	type Environment = "herdr" | "herdr-empty-workspace" | "herdr-app" | "bare";
+	function enter(environment: Environment): void {
+		leaveHerdr();
+		if (environment === "herdr" || environment === "herdr-empty-workspace") enterHerdr();
+		if (environment === "herdr-empty-workspace") process.env.HERDR_WORKSPACE_ID = "";
+		if (environment === "herdr-app") process.env.HC_TERMINAL_ID = "t33";
+	}
+	const verbs = (session: ReviewSessionSpec) => [session.create_command, session.resume_command, session.await_command, session.stop_command];
+	const probes = (state: string) => ((JSON.parse(readFileSync(state, "utf8")) as { calls?: string[][] }).calls ?? []);
+
+	/** Both preparations of one round: the Review session and its findings Verification session. */
+	function prepareBoth(root: string): ReviewSessionSpec[] {
+		const cli = new CliReviewHost(wrappedHost(false).host);
+		const review = cli.prepareReview({ taskId: TASK, operationId: "op-transport", root, snapshotPrompt: "brief", maxTurns: 4 }) as { review_session: ReviewSessionSpec };
+		const verification = cli.prepareVerification({ taskId: TASK, operationId: "op-transport", prompt: "packet", model: "m", writePacket: writeTestReviewPacket }) as { verification_session: ReviewSessionSpec };
+		return [review.review_session, verification.verification_session];
+	}
+
+	test.each([
+		["inside Herdr TUI, even with a reachable core", "herdr", "herdr"],
+		["inside Herdr.app", "herdr-app", "herdr-core"],
+		["in a plain terminal with a reachable core", "bare", "herdr-core"],
+	] as const)("%s Review and Verification sessions name --provider %s", (_name, environment, provider) => {
+		const root = reviewRepo();
+		const state = localCore("up", fakeReviewer("exit 0"));
+		enter(environment);
+		const sessions = prepareBoth(root);
+		for (const session of sessions) {
+			for (const command of verbs(session)) {
+				expect(command).toContain(`'session' '${command === session.create_command || command === session.resume_command ? "create" : command === session.stop_command ? "stop" : "await"}' '--provider' '${provider}' `);
+				expect(command).not.toContain(`'--provider' '${provider === "herdr" ? "herdr-core" : "herdr"}'`);
+			}
+		}
+		expect(sessions[0]!.create_command).toMatch(new RegExp(`bin/imm-kernel' 'session' 'create' '--provider' '${provider}' '--cwd' '\\S+' '--label' 'review cli-review-task' '--host' 'pi' '--entry' `));
+		expect(sessions[1]!.create_command).toMatch(new RegExp(`'create' '--provider' '${provider}' '--cwd' '\\S+' '--label' 'verify cli-review-task' '--host' 'pi' '--entry'`));
+		// Herdr TUI runs no herdr-core probe; elsewhere each preparation probes once.
+		expect(probes(state).length > 0).toBe(provider === "herdr-core");
+	});
+
+	test("inside Herdr TUI the commands are byte-identical to the herdr-core ones but for the provider", () => {
+		const root = reviewRepo();
+		localCore("up", fakeReviewer("exit 0"));
+		enter("herdr");
+		const [herdr] = prepareBoth(root);
+		const rootCore = reviewRepo();
+		enter("bare");
+		const [core] = prepareBoth(rootCore);
+		const normalized = (session: ReviewSessionSpec, at: string) => verbs(session).map((command) => command.replaceAll(realpathSync(at), "<root>").replaceAll(at, "<root>"));
+		expect(normalized(core!, rootCore).map((command) => command.replaceAll("'--provider' 'herdr-core'", "'--provider' 'herdr'")))
+			.toEqual(normalized(herdr!, root));
+	});
+
+	test.each([
+		["inside Herdr with an empty workspace and the core down", "herdr-empty-workspace", "down"],
+		["with no Herdr variables and the core down", "bare", "down"],
+		["with no Herdr variables and no hc on PATH", "bare", "absent"],
+	] as const)("%s Review fails closed naming Herdr and herdr-core, QA retained", async (_name, environment, core) => {
+		const root = reviewRepo();
+		const kernel = kernelFor(root);
+		localCore(core, fakeReviewer("exit 0"));
+		enter(environment);
+		const ready = await kernel.coordinator.advance(TASK, ctx(root)) as { state: string; code?: string; reason?: string; recovery_action?: string };
+		expect(ready).toMatchObject({ state: "review_preparation_failed", code: "review_transport_unavailable" });
+		for (const text of [ready.reason!, ready.recovery_action!]) {
+			expect(text).toContain("Herdr");
+			expect(text).toContain("herdr-core");
+		}
+		expect(kernel.applied.filter((entry) => entry.role === "qa")).toHaveLength(1);
+		expect(reviewsOf(kernel)).toHaveLength(0);
+	});
+
+	test.each([
+		["inside Herdr with an empty workspace and the core down", "herdr-empty-workspace", "down"],
+		["with no Herdr variables and the core down", "bare", "down"],
+		["with no Herdr variables and no hc on PATH", "bare", "absent"],
+	] as const)("%s Verification preparation fails closed naming Herdr and herdr-core", (_name, environment, core) => {
+		const root = reviewRepo();
+		const cli = new CliReviewHost(wrappedHost(false).host);
+		localCore("up", fakeReviewer("exit 0"));
+		enter("herdr");
+		cli.prepareReview({ taskId: TASK, operationId: "op-transport", root, snapshotPrompt: "brief", maxTurns: 4 });
+		localCore(core, fakeReviewer("exit 0"));
+		enter(environment);
+		let refused: { code?: string; message?: string; recovery_action?: string } | undefined;
+		try {
+			cli.prepareVerification({ taskId: TASK, operationId: "op-transport", prompt: "p", model: "m", writePacket: writeTestReviewPacket });
+		} catch (error) { refused = error as typeof refused; }
+		expect(refused).toMatchObject({ code: "review_transport_unavailable" });
+		expect(String(refused!.message)).toContain("Herdr");
+		expect(String(refused!.message)).toContain("herdr-core");
+		expect(String(refused!.recovery_action)).toContain("herdr-core");
+	});
 });
 
 // --- Spec D1/D3: the session's Host arguments and profile -------------------

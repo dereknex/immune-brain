@@ -119,8 +119,11 @@ describe("Managed native authority failure contract", () => {
 		const loop = read("plugins/immune-brain/dist/drive.md").replace(/\s+/g, " ");
 		expect(loop).toContain("Authority Review is a separate explicit Code Agent session");
 		expect(loop).toContain("run the returned `review_session` once");
-		// A Host outside Herdr fails closed instead of running a hidden process.
+		// Review runs on Herdr, Herdr.app or a local core; with neither it fails closed instead of running a hidden process.
 		expect(loop).toContain("`review_transport_unavailable`");
+		expect(loop).toContain("otherwise, inside Herdr.app or any terminal that reaches a local herdr-core, it runs on `herdr-core`");
+		expect(loop).toContain("means neither Herdr nor a local herdr-core answered");
+		expect(loop).not.toContain("means this Host is not inside Herdr: run the task's session inside Herdr, then call");
 		expect(loop).toContain("releases its reservation without a Review round");
 		expect(loop).toContain("`submit_review` retains the reservation");
 		expect(loop).toContain("A blocked `submit_review` is recovered only through its returned `recovery_action`");

@@ -161,9 +161,12 @@ Authority Review runs no Agent dispatch. The Parent runs the returned
 working directory, `await_command` waits once for the printed handle, and
 `submit_review` follows the receipt. `stop_command` runs only after the Kernel
 consumed a valid receipt, and the consuming result returns it; a session that
-ended without writing its receipt returns `review_session_aborted`. Outside Herdr preparation fails closed with
-`review_transport_unavailable` and one same-Host recovery action; there is no
-hidden process fallback. The runtime writes
+ended without writing its receipt returns `review_session_aborted`. The session
+runs on `herdr` inside Herdr (`HERDR_ENV=1` with `HERDR_WORKSPACE_ID`), else on
+`herdr-core` when `imm-kernel session probe --provider herdr-core` admits a local
+core (Herdr.app or a bare core); with neither, preparation fails closed with
+`review_transport_unavailable`, naming both, and one same-Host recovery action;
+there is no hidden process fallback. The runtime writes
 the brief to the session's ignored result slot
 `<cwd>/.imm/state/sessions/review-<operation>/brief.md`, and the reviewer writes
 its whole JSON receipt to `result.json` in the same slot (`output_path`); no
