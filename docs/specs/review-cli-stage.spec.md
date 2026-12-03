@@ -80,7 +80,7 @@ No argv carries a `/drive` or `/immune-brain:drive` entry. The `claude-code` arg
 
 ### D6 — Tree guard (source: BR-REQ-4)
 
-At reservation `CliReviewHost` records `git rev-parse HEAD`, the sha256 of `git ls-files -s`, and the sha256 of `git diff --binary HEAD` for the task's working directory. `inspectReview` recomputes them before reading the output. Any mismatch releases the reservation with `review_tree_changed` and the paths from `git diff --name-only <recorded HEAD>` plus index changes. Recovery action: restore the listed paths to the reviewed state, then call `advance_assurance`. Untracked files are out of the guard (threat model).
+At reservation `CliReviewHost` records `git rev-parse HEAD`, the sha256 of `git ls-files -s`, and the sha256 of `git diff --binary HEAD` for the task's working directory, plus a `git stash create` snapshot of that index and worktree. `inspectReview` recomputes the three identities before reading the output. Any mismatch restores the listed tracked paths from that snapshot (index, worktree, and HEAD when the reviewer committed) and releases the reservation with `review_tree_changed`. Untracked files are left untouched. If the restore cannot be completed, the reason still names the paths for a manual restore, then call `advance_assurance`.
 
 ### D7 — Missing profile fails closed (source: BR-REQ-5 / BR-DEC-3)
 
