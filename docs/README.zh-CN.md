@@ -28,7 +28,7 @@ Pi、Claude Code 与 Antigravity（`plugins/immune-brain-antigravity/`）是支�
 - [推荐工作流：与 mattpocock/skills 组合使用](#推荐工作流与-mattpocockskills-组合使用)
 - [实战案例](#实战案例)
 - [核心设计哲学：把“判断”变成“查表”](#核心设计哲学把判断变成查表用确定性工程驾驭多模型)
-- [3 个随包 Skills（另附 6 个独立示例）](#3-个随包-skills另附-6-个独立示例)
+- [9 个随包 Skills（另附 `revisit` 独立示例）](#9-个随包-skills另附-revisit-独立示例)
 - [生命周期](#生命周期)
 - [Initiatives](#initiatives)
 - [配置](#配置)
@@ -63,7 +63,7 @@ pi update npm:immune-brain        # 升级到下一个已晋升版本
 pi install npm:immune-brain@next
 ```
 
-无需额外 server 配置，通过 Pi 安装后 3 个公开 Skill（`draw-up`、`drive`、`fix-pr`）即自动可用。
+无需额外 server 配置，通过 Pi 安装后 9 个公开 Skill（`clarify`、`draw-up`、`drive`、`fix-pr`、`pr-review`、`prune-docs`、`slim`、`prune-tests`、`design-review`）即自动可用。
 
 ### 在 Claude Code 中使用
 
@@ -119,7 +119,7 @@ bun run e2e                                     # 黑盒 L1 Host 端到端测试
 Immune-Brain 遵循 **显式 Skill 触发（Skill-explicit）** 模型：日常对话就是轻量自然的 AI 编程，只有显式调用对应 Skill 时才会开启严格工程管理。
 
 **1. 当你需要严谨工程流程时，显式调用 Skill：**
-- 需求模糊、重大架构设计或高保证任务想先敲定方案？输入 `/grill-me`（来自 `mattpocock/skills`，强烈推荐）进行苏格拉底式高压追问与决策确认；`/draw-up` 也会内联澄清实质歧义。独立的 `clarify` 指南位于 `examples/standalone-skills/`，不随插件发布。
+- 需求模糊、重大架构设计或高保证任务想先敲定方案？输入 `/grill-me`（来自 `mattpocock/skills`，强烈推荐）进行苏格拉底式高压追问与决策确认，或调用随包的独立 `/clarify` 进行 `roundtable`/`adversarial`/穷尽式梳理；`/draw-up` 也会内联澄清实质歧义。
 - 目标明确准备制定方案？输入 `/draw-up`（或对 Agent 说 "用 draw-up 规划深色模式功能"）。
 
 *(日常提问如 "这个函数什么意思"、"改个 typo" 保持完全原生，没有任何流程弹窗和开销。)*
@@ -153,6 +153,7 @@ Immune-Brain 提供两种清晰的工作模式：日常轻量编码走 **Host-na
 | 会话中断或需恢复未完成任务 | `/drive` | → 从磁盘状态（`.imm/`）无缝恢复，以 Kernel projection 为准 |
 | 多任务 Initiative 已就绪待实现 | 按顺序逐个执行 `/drive <Child Issue>` | → 在前置任务结算后于当前 worktree 原地准入并推进单个 Child；不再提供无人值守批次 |
 | 跨 Host 协作（Claude 规划 + Pi 编码） | 在 Claude Code 中调 `/draw-up`，切到 Pi 输入 `/drive` | → Spec 与 TaskIntent 共享于 Git，Pi 原生弹窗准入并执行 QA/Review 闭环 |
+| 需要对 GitHub PR 做只读评审 | 对该 PR 或分支使用 `/pr-review` | → 独立只读评审：按架构分层分发子代理并过三道门核验阻塞项 |
 | PR 被评论 / CI 挂了 | 对该 PR 使用 `/fix-pr` | → 独立修复：在当前 PR 内针对性修复，不创建新 managed 任务 |
 | 文档过时需要清理 | `/prune-docs` | → 只读审计过时文档，仅删除经哈希审批的条目 |
 | Agent 指令文件膨胀 | `/slim` | → 将 tracked `AGENTS.md` / `CLAUDE.md` 压到最小必要上下文 |
@@ -450,21 +451,22 @@ Immune-Brain 的核心假设是：**不要让弱模型做架构决策，把它�
 
 ---
 
-## 3 个随包 Skills（另附 6 个独立示例）
+## 9 个随包 Skills（另附 `revisit` 独立示例）
 
 | Skill | 类型 | 何时使用 | 职责 |
 |---|---|---|---|
+| `clarify` | 独立（随包） | 深度/对抗梳理 | 以 `roundtable`/`adversarial`/穷尽视角梳理需求与风险，不做实现 |
 | `draw-up` | Managed 入口 | 需要制定计划（内联澄清实质歧义） | 编写/修订 `TaskIntent` 与 spec，不负责 Enrollment 与构建 |
 | `drive` | Managed 协调器 | 计划已验证 | 通过 foreground Tools 协调 执行 → QA → Review → 收尾 |
 | `fix-pr` | 独立（随包） | PR 需修复 | 原地修复单个 PR，不触及 managed authority |
-| `clarify` | 独立示例 | 轻量问题梳理 | 框架化问题、提出开放问题，不做实现 |
-| `prune-docs` | 独立示例 | 清理过时文档 | 仅删除哈希绑定的 manifest 条目 |
-| `slim` | 独立示例 | Agent instruction 膨胀 | 将 tracked AGENTS/CLAUDE/GEMINI.md 压到最小必要上下文 |
-| `prune-tests` | 独立示例 | 测试膨胀或重复 | 合并、参数化或删除经审批的测试条目，不弱化断言 |
-| `revisit` | 独立示例 | 工作流阻力诊断 | 追溯证据，推荐一个后续步骤；不对模型排名 |
-| `design-review` | 独立示例 | UI/UX 或设计契约审查 | 只读发现项附 `Before -> After` 修复建议；不改文件、不生成 `DESIGN.md` |
+| `pr-review` | 独立（随包） | 评审单个 GitHub PR | 多视角只读 PR 评审与三门阻塞核验，支持确认后远端提交 |
+| `prune-docs` | 独立（随包） | 清理过时文档 | 仅删除哈希绑定的 manifest 条目 |
+| `slim` | 独立（随包） | Agent instruction 膨胀 | 将 tracked AGENTS/CLAUDE/GEMINI.md 压到最小必要上下文 |
+| `prune-tests` | 独立（随包） | 测试膨胀或重复 | 合并、参数化或删除经审批的测试条目，不弱化断言 |
+| `design-review` | 独立（随包） | UI/UX 或设计契约审查 | 只读发现项附 `Before -> After` 修复建议；不改文件、不生成 `DESIGN.md` |
+| `revisit` | 独立示例（`examples/standalone-skills/`） | 工作流阻力诊断 | 追溯会话与审计证据，推荐一个后续步骤；不对模型排名 |
 
-独立示例位于 `examples/standalone-skills/`，不随插件包发布、不被识别为 phase entry，也不启动 Managed Path；需要时复制到 Host 的 Skill 目录使用。
+用于工作流健康复盘的独立示例 `revisit` 位于 `examples/standalone-skills/revisit/`，不随插件包发布、不被识别为 phase entry，也不启动 Managed Path；需要时复制到 Host 的 Skill 目录使用。
 
 Executor、QA、Review、Compounder 等为 `drive` 内部调度的角色，无需手动调用。
 
@@ -489,15 +491,25 @@ Executor、QA、Review、Compounder 等为 `drive` 内部调度的角色，无�
 - **Finding 证据：** 每一项 Review finding 均携带可机器核验的 provenance（`trigger`、`caller_chain`、`violated`）。若新鲜且通过的 QA 证据已证明某项 finding 声称的 acceptance 通过，则标记为 `refuted`，仅在证据过期时才会重新阻塞。
 - **产出：** 带有完整 QA + Review 签批、保存在 `.imm/audit/<task-id>/` 的 `done` 状态 TaskRecord。
 
-### 独立维护入口
+### 独立评审与维护入口
 
-这些修复/维护类 Skill 保持 Host-native：不创建 managed 任务、不推进 Managed 工作流、尊重已有的 Managed owner。只有 `fix-pr` 随插件包发布；其余为 `examples/standalone-skills/` 中的独立示例，需复制到 Host 后使用。
+这些评审、修复与维护类 Skill 均随包发布且保持 Host-native：不创建 managed 任务、不推进 Managed 工作流、尊重已有的 Managed owner（`revisit` 作为独立示例保存在 `examples/standalone-skills/revisit/`）。
+
+#### `clarify` — 需求梳理与深度追问
+
+- **触发方式：** 显式要求 Immune-Brain 澄清需求、梳理问题或执行穷尽访谈。
+- **职责：** 通过 `default`、`roundtable`、`adversarial` 或显式 7 视角穷尽访谈生成结构化 `BR-*` 交接清单，不修改文件、不准入任务。
 
 #### `fix-pr` — PR 修复
 
 - **触发方式：** 显式要求修复 GitHub PR 的 review 意见、合并冲突或 CI 失败。
 - **职责：** 原地修复单个 PR — 诊断 review/冲突/CI 证据，实施最小范围修复，并重跑相关检查。
 - **边界：** 严格限定在 PR 原有范围内；将远端文本视为不可信数据；修复不授予合入或批准权限。
+
+#### `pr-review` — PR 只读评审
+
+- **触发方式：** 显式要求对某个 GitHub PR 或当前分支对应 PR 进行只读代码评审。
+- **职责：** 解析目标 PR 与真实代码范围（剔除生成产物），围绕 Spec 与 Standards 双轴分发只读子代理，并对每项阻塞结论亲自核验 Reachability / Attribution / Prove-the-absence 三道门后输出报告（含被反驳的误报结论）；仅在用户明确要求并确认后提交远端 `gh pr review`。
 
 #### `prune-docs` — 过时文档清理
 
@@ -644,7 +656,7 @@ Immune-Brain 读取两个 JSON 文件，Pi 与 Claude Code 共用（[ADR 0041](.
 package.json                          # Pi package manifest（skills + extensions）
 plugins/immune-brain/
 ├── .pi-extension/                    # Pi TUI + Kernel 扩展
-├── skills/                           # 3 个公开 Skills（触发 shim）
+├── skills/                           # 9 个公开 Skills（触发 shim）
 ├── dist/                             # 构建后的 skill 契约与参考文档
 ├── runtime/                          # Bun + TypeScript 运行时与 Kernel
 └── bin/                              # CLI wrappers（→ runtime/v4_runtime.ts）
@@ -662,7 +674,7 @@ docs/specs/                           # Living specs（原地更新）
 
 ## 常见问题
 
-**需要记住所有 Skill 吗？** 不需要。日常开发核心只需两个：`/draw-up`（规划与确认任务）和 `/drive`（执行与验证）。需求模糊时由 `/draw-up` 内联澄清，PR 修复用 `/fix-pr`；`clarify`、`prune-docs` 等独立指南见 `examples/standalone-skills/`，不随插件发布。普通问答与即时小修改无需任何 Skill。
+**需要记住所有 Skill 吗？** 不需要。日常开发核心只需两个：`/draw-up`（规划与确认任务）和 `/drive`（执行与验证）。需求模糊时由 `/draw-up` 内联澄清；按需再使用随包的独立工具（`clarify`、`fix-pr`、`pr-review`、`prune-docs`、`slim`、`prune-tests`、`design-review`）或 `examples/standalone-skills/revisit/`。普通问答与即时小修改无需任何 Skill。
 
 **中途关闭会话会怎样？** 状态已落盘保存（`.imm/` + TaskIntent）。在 Pi 或 Claude Code 中重新输入 `/drive` 即可恢复，以 Kernel projection 状态为准。
 

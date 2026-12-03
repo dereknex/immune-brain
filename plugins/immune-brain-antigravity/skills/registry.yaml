@@ -1,6 +1,16 @@
 version: 1
 source_glob: skills/*/SKILL.md
 skills:
+  - name: clarify
+    path: skills/clarify/SKILL.md
+    role: brainstorm
+    title: Clarify
+    role_class: framing
+    canonical: true
+    modes: [default, roundtable, adversarial]
+    output_artifacts: [brainstorm_framing]
+    next_actions: [draw-up]
+    boundary: Problem framing only; no implementation or QA closure.
   - name: draw-up
     path: skills/draw-up/SKILL.md
     role: plan
@@ -28,3 +38,48 @@ skills:
     output_artifacts: [repair_report]
     next_actions: []
     boundary: Repair one GitHub PR directly; no Managed authority mutation or scope expansion.
+  - name: pr-review
+    path: skills/pr-review/SKILL.md
+    role: reviewer
+    title: PR Review
+    role_class: discovery
+    canonical: true
+    output_artifacts: [pr_review_report]
+    next_actions: []
+    boundary: Read-only review of one GitHub PR with verified blocking findings; no branch edits, Managed authority mutation, or unconfirmed remote posting.
+  - name: prune-docs
+    path: skills/prune-docs/SKILL.md
+    role: execute
+    title: Prune Docs
+    role_class: repair
+    canonical: true
+    output_artifacts: [prune_report]
+    next_actions: []
+    boundary: Prune stale current documentation after explicit manifest approval; no Managed authority mutation or authority-artifact deletion.
+  - name: slim
+    path: skills/slim/SKILL.md
+    role: execute
+    title: Slim
+    role_class: repair
+    canonical: true
+    output_artifacts: [maintain_report]
+    next_actions: []
+    boundary: Minimize tracked agent-instruction context after explicit manifest approval; no Managed authority mutation, contract installation, or reference-document creation.
+  - name: prune-tests
+    path: skills/prune-tests/SKILL.md
+    role: execute
+    title: Prune Tests
+    role_class: repair
+    canonical: true
+    output_artifacts: [test_prune_report]
+    next_actions: []
+    boundary: Audit and prune redundant tests after explicit manifest approval; no Managed authority mutation, production-source change, or assertion weakening.
+  - name: design-review
+    path: skills/design-review/SKILL.md
+    role: reviewer
+    title: Design Review
+    role_class: discovery
+    canonical: true
+    output_artifacts: [design_review_report]
+    next_actions: []
+    boundary: Read-only UI/UX and design-contract critique across code, diffs, screenshots, live pages, and DESIGN.md. No source edits or Managed Path mutation.

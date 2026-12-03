@@ -73,13 +73,15 @@ describe("explicit phase entry: Planner and Brainstorm never route to Enrollment
 		expect(loader).toContain("Plan-only requests stop there too");
 	});
 
-	test("standalone clarify hands off to a user-launched Planner and never enrolls", () => {
-		const standalone = readFileSync(join(import.meta.dir, "..", "examples", "standalone-skills", "clarify", "SKILL.md"), "utf8").replace(/\s+/g, " ");
-		for (const phrase of RETIRED_ROUTE) {
-			expect({ phrase, present: standalone.includes(phrase) }).toEqual({ phrase, present: false });
+	test("packaged clarify hands off to a user-launched Planner and never enrolls", () => {
+		for (const rel of ["dist/clarify.md", "skills/clarify/SKILL.md"]) {
+			const clarify = flat(rel);
+			for (const phrase of RETIRED_ROUTE) {
+				expect({ rel, phrase, present: clarify.includes(phrase) }).toEqual({ rel, phrase, present: false });
+			}
+			expect(clarify).toContain("`draw-up`");
 		}
-		expect(standalone).toContain("never invokes Enrollment");
-		expect(standalone).toContain("`draw-up`");
+		expect(flat("dist/clarify.md")).toContain("never invokes Enrollment");
 	});
 
 	test("Planner requires a threat model, enumerated negative cases and focused descriptors (RC-S4-A1)", () => {

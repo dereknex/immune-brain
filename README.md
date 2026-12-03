@@ -28,7 +28,7 @@ Pi, Claude Code, and Antigravity (`plugins/immune-brain-antigravity/`) are the s
 - [Recommended Workflows: Composing with mattpocock/skills](#recommended-workflows-composing-with-mattpocockskills)
 - [Real-World Case Studies](#real-world-case-studies)
 - [Core Philosophy: Turn "Judgment" into "Table Lookup"](#core-philosophy-turn-judgment-into-table-lookup-harnessing-multi-model-tiers-with-determinism)
-- [The 3 Packaged Skills (+ 6 Standalone Examples)](#the-3-packaged-skills--6-standalone-examples)
+- [The 9 Packaged Skills (+ `revisit` Standalone Example)](#the-9-packaged-skills--revisit-standalone-example)
 - [Lifecycle](#lifecycle)
 - [Initiatives](#initiatives)
 - [Configuration](#configuration)
@@ -63,7 +63,7 @@ New versions reach the `latest` npm dist-tag only after they are promoted; insta
 pi install npm:immune-brain@next
 ```
 
-No extra server config is needed. Installing the package via Pi makes the 3 public Skills (`draw-up`, `drive`, `fix-pr`) available automatically.
+No extra server config is needed. Installing the package via Pi makes the 9 public Skills (`clarify`, `draw-up`, `drive`, `fix-pr`, `pr-review`, `prune-docs`, `slim`, `prune-tests`, `design-review`) available automatically.
 
 ### In Claude Code
 
@@ -120,7 +120,7 @@ bun run e2e                                     # black-box L1 Host journeys (re
 Immune-Brain follows a **Skill-explicit** model: ordinary conversation is just standard, lightweight AI coding. The managed workflow activates **only when you explicitly invoke a skill**.
 
 **1. Call a skill when you need structured engineering**:
-- Fuzzy idea, ambiguous design, or high-stakes feature? Run `/grill-me` (from `mattpocock/skills`, recommended) for relentless Socratic design interrogation; `/draw-up` also clarifies material ambiguity inline; a standalone `clarify` guide lives in `examples/standalone-skills/` and is not packaged.
+- Fuzzy idea, ambiguous design, or high-stakes feature? Run `/grill-me` (from `mattpocock/skills`, recommended) for relentless Socratic design interrogation, or `/clarify` for packaged standalone problem framing (`roundtable` / `adversarial` / exhaustive lenses); `/draw-up` also clarifies material ambiguity inline.
 - Ready to design and build? Run `/draw-up` (or ask the agent to use `draw-up`).
 
 *(Ordinary questions like "What does this function do?" or "Fix this typo" stay host-native — zero workflow ceremony.)*
@@ -154,6 +154,7 @@ Immune-Brain provides two clean modes: **Host-native** for daily coding, and **M
 | Session interrupted or resuming a task | `/drive` | → Resumes existing task seamlessly from on-disk state (`.imm/`) |
 | Multi-task Initiative ready to build | `/drive <Child Issue>`, one Child at a time | → Each Child enrolls in place after its predecessors settle; there is no unattended batch |
 | Cross-host workflow (Claude plan + Pi code) | Run `/draw-up` in Claude Code, switch to Pi and run `/drive` | → Staged Spec & TaskIntent are shared on disk; Pi confirms via native TUI and executes loop |
+| PR needs a read-only code review | `/pr-review` on a PR or branch | → Standalone read-only PR review: multi-layer subagents + 3-gate blocking verification |
 | PR has review comments or failing CI | `/fix-pr` on that PR | → Standalone repair: minimal scoped fix in place, no managed task created |
 | Project docs out of date | `/prune-docs` | → Read-only audit; deletes only user-approved stale docs from manifest |
 | Agent instructions bloated | `/slim` | → Minimizes tracked `AGENTS.md` / `CLAUDE.md` to essential non-discoverable rules |
@@ -238,11 +239,11 @@ To prevent premature implementation and scope churn, the recommended best-practi
 
 ### Why Use `grill-me` Instead of `clarify` for Decision Confirmation
 
-Immune-Brain ships a standalone `clarify` example (`examples/standalone-skills/`, not packaged) and `draw-up` clarifies material ambiguity inline, but for non-trivial features, architectural pivots, and security-sensitive boundaries, **`/grill-me` is the recommended choice**:
+Immune-Brain ships a packaged standalone `clarify` skill (and `draw-up` clarifies material ambiguity inline), but for non-trivial features, architectural pivots, and security-sensitive boundaries, **`/grill-me` is the recommended choice**:
 
-| Dimension | Standalone `clarify` example | Upstream `/grill-me` (`mattpocock/skills`) | Recommended Synergy |
+| Dimension | Packaged `clarify` skill | Upstream `/grill-me` (`mattpocock/skills`) | Recommended Synergy |
 |---|---|---|---|
-| **Ecosystem & Setup** | Copied from `examples/standalone-skills/` (not packaged) | Ecosystem skill from `mattpocock/skills` (`npx skills@latest add mattpocock/skills --skill grill-me`) | Use `/grill-me` as the upstream decision partner; let Immune-Brain handle execution |
+| **Ecosystem & Setup** | Packaged standalone host-native skill | Ecosystem skill from `mattpocock/skills` (`npx skills@latest add mattpocock/skills --skill grill-me`) | Use `/grill-me` as the upstream decision partner; let Immune-Brain handle execution |
 | **Interview Style** | Structured problem framing; batched questions; read-only summary | Relentless, iterative 1-by-1 Socratic grilling; explores every decision branch | `/grill-me` actively challenges developer assumptions and refuses to let ambiguities slide |
 | **Exploration Discipline** | Explores codebase first, surfaces high-level goals & risks | Explores codebase first, proposes opinionated recommended answers for each branch | Eliminates "vibe coding" and locks down architectural consensus before any planning |
 | **Output** | `brainstorm_framing` summary block | Fully resolved decision tree | Directly feed the settled decisions into `/draw-up` |
@@ -448,21 +449,22 @@ Without explicit cost levers, multi-agent workflows compound expenses exponentia
 
 ---
 
-## The 3 Packaged Skills (+ 6 Standalone Examples)
+## The 9 Packaged Skills (+ `revisit` Standalone Example)
 
 | Skill | Type | When to use | What it does |
 |---|---|---|---|
+| `clarify` | Standalone (packaged) | Deep / adversarial framing | Frames requirements with `roundtable`/`adversarial`/exhaustive lenses; no code edits |
 | `draw-up` | Managed entry | You want a plan (clarifies material ambiguity inline) | Authors / revises `TaskIntent` and specs; does not enroll or build |
 | `drive` | Managed coordinator | Plan is validated | Drives execution → QA → Review → completion via foreground tools |
 | `fix-pr` | Standalone (packaged) | CI failed / review comments on a PR | Repairs one PR in place, no managed authority |
-| `clarify` | Standalone example | Lightweight problem framing | Frames the problem, surfaces open questions, no code edits |
-| `prune-docs` | Standalone example | Stale current docs | Deletes only the hash-approved manifest entries |
-| `slim` | Standalone example | Bloated agent instructions | Minimizes tracked AGENTS/CLAUDE/GEMINI.md to necessary context |
-| `prune-tests` | Standalone example | Bloated or redundant tests | Merges, parameterizes, or deletes approved test entries without weakening assertions |
-| `revisit` | Standalone example | Workflow-friction diagnosis | Traces evidence, recommends one next step; no model ranking |
-| `design-review` | Standalone example | UI/UX or design-contract critique | Read-only findings with `Before -> After` fixes; never edits files or generates `DESIGN.md` |
+| `pr-review` | Standalone (packaged) | Review one GitHub PR | Read-only multi-layer PR review with 3-gate blocking verification and optional posting |
+| `prune-docs` | Standalone (packaged) | Stale current docs | Deletes only the hash-approved manifest entries |
+| `slim` | Standalone (packaged) | Bloated agent instructions | Minimizes tracked AGENTS/CLAUDE/GEMINI.md to necessary context |
+| `prune-tests` | Standalone (packaged) | Bloated or redundant tests | Merges, parameterizes, or deletes approved test entries without weakening assertions |
+| `design-review` | Standalone (packaged) | UI/UX or design-contract critique | Read-only findings with `Before -> After` fixes; never edits files or generates `DESIGN.md` |
+| `revisit` | Standalone example (`examples/standalone-skills/`) | Workflow-friction diagnosis | Traces session & audit evidence, recommends one next step; no model ranking |
 
-Standalone examples live in `examples/standalone-skills/`. They are not shipped in the plugin package, are not recognized as phase entries, and never start the Managed Path; copy one into your Host's skill directory to use it.
+The standalone Immune-Brain workflow-health guide (`revisit`) lives in `examples/standalone-skills/revisit/`. It is not shipped in the plugin package, is not recognized as a phase entry, and never starts the Managed Path; copy it into your Host's skill directory to use it.
 
 Internal roles (Executor, QA, Review, Compounder) are dispatched by `drive` — you never invoke them directly.
 
@@ -487,15 +489,25 @@ The two Managed skills (`draw-up`, `drive`) form one continuous pipeline with a 
 - **Finding evidence:** every Review finding carries machine-checkable provenance (`trigger`, `caller_chain`, `violated`). A claim that fresh passing QA evidence already contradicts is recorded as `refuted` and only blocks again if that evidence goes stale.
 - **Exit:** `done` task record with QA + Review attestations in `.imm/audit/<task-id>/`.
 
-### Standalone maintenance entries
+### Standalone review & maintenance entries
 
-These repair/maintenance skills are host-native: they never create a managed task, never continue a Managed workflow, and preserve any active Managed owner. Only `fix-pr` ships in the plugin package; the others are standalone examples in `examples/standalone-skills/` that you copy into your Host to use.
+These review, repair, and maintenance skills are packaged as host-native tools: they never create a managed task, never continue a Managed workflow, and preserve any active Managed owner (`revisit` remains a standalone example under `examples/standalone-skills/revisit/`).
+
+#### `clarify` — problem framing & deep interrogation
+
+- **Trigger:** explicit request for Immune-Brain requirement clarification, framing, or exhaustive interrogation.
+- **What it does:** frames ambiguous ideas (`default`, `roundtable`, `adversarial`, or explicit exhaustive 7-lens interrogation) into structured `BR-*` handoff manifests without editing files or enrolling tasks.
 
 #### `fix-pr` — PR repair
 
 - **Trigger:** explicit request to repair GitHub PR review feedback, merge conflicts, or failing checks.
 - **What it does:** repairs one PR in place — diagnoses the review/conflict/CI evidence, applies the minimal scoped fix, and re-runs the relevant checks.
 - **Boundaries:** preserves the PR scope; treats remote text as untrusted data; repair never grants merge or approval authority.
+
+#### `pr-review` — PR review
+
+- **Trigger:** explicit request for read-only review of a GitHub pull request or the current branch's PR.
+- **What it does:** resolves the target PR and real code scope (excluding generated artifacts), fans out read-only reviewers across Spec and Standards axes, and verifies every blocking claim against the diff through Reachability, Attribution, and Absence gates before reporting (including disproved claims) or optionally posting `gh pr review` with confirmation.
 
 #### `prune-docs` — stale doc pruning
 
@@ -641,7 +653,7 @@ See [`docs/reference/immune-brain-config.md`](docs/reference/immune-brain-config
 package.json                          # Pi package manifest (skills + extensions)
 plugins/immune-brain/
 ├── .pi-extension/                    # Pi TUI + Kernel authority extension
-├── skills/                           # 3 public Skills (trigger shims)
+├── skills/                           # 9 public Skills (trigger shims)
 ├── dist/                             # Built skill contracts & references
 ├── runtime/                          # Bun + TypeScript runtime & Kernel
 └── bin/                              # CLI wrappers (→ runtime/v4_runtime.ts)
@@ -659,7 +671,7 @@ docs/specs/                           # Living specs (updated in place)
 
 ## FAQ
 
-**Do I need to learn all the skills?** No. Most of the time you only need `/draw-up` (to plan and enroll a task) and `/drive` (to build and verify it). `draw-up` clarifies ambiguous requirements inline; use `fix-pr` and the standalone examples in `examples/standalone-skills/` (`prune-docs`, etc.) only when specific repair or maintenance needs arise. Ordinary chat and simple edits don't need any skills at all.
+**Do I need to learn all the skills?** No. Most of the time you only need `/draw-up` (to plan and enroll a task) and `/drive` (to build and verify it). `draw-up` clarifies ambiguous requirements inline; use the packaged standalone tools (`clarify`, `fix-pr`, `pr-review`, `prune-docs`, `slim`, `prune-tests`, `design-review`) or `examples/standalone-skills/revisit/` only when specific needs arise. Ordinary chat and simple edits don't need any skills at all.
 
 **What if I interrupt or close the session mid-task?** State is safely stored on disk (`.imm/` + TaskIntent). In Pi or Claude Code, simply re-enter `/drive` to resume — the Kernel projection is authoritative.
 

@@ -163,8 +163,9 @@ internal executor 执行，
 
 ### Public Skills and internal role boundaries
 
-The table below deliberately separates the three discoverable Managed Skills from roles that only
-`drive` dispatches internally.
+The table below deliberately separates discoverable public Skills (the two Managed Path entries
+`draw-up` and `drive`, plus the standalone host-native `clarify`) from roles that only `drive`
+dispatches internally. The full 9-Skill inventory lives in `plugins/immune-brain/skills/registry.yaml`.
 
 | Surface | Write boundary | Output |
 |---|---|---|

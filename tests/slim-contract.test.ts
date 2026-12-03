@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 const ROOT = resolve(import.meta.dir, "..");
 const SKILL = resolve(
   ROOT,
-  "examples/standalone-skills/slim/SKILL.md",
+  "plugins/immune-brain/dist/slim.md",
 );
 const REGISTRY = readFileSync(
   resolve(ROOT, "plugins/immune-brain/skills/registry.yaml"),
@@ -23,10 +23,12 @@ function registryEntry(name: string): string {
 }
 
 describe("slim contract", () => {
-  test("is exported as a self-contained standalone skill outside the plugin registry", () => {
+  test("is registered as a standalone host-native repair skill", () => {
+    const entry = registryEntry("slim");
+    expect(entry).toContain("role: execute");
+    expect(entry).toContain("role_class: repair");
     expect(contract).toContain("name: slim");
     expect(contract).toContain("standalone host-native");
-    expect(REGISTRY).not.toContain("  - name: slim\n");
   });
 
   test("requires explicit invocation and audit mode", () => {

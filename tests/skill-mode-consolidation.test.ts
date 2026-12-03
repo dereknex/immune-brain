@@ -25,11 +25,12 @@ function registryBlock(name: string): string {
 }
 
 describe("canonical Skill mode consolidation", () => {
-	it("keeps standalone clarify on the consolidated framing modes and removes clarify from packaged registry", () => {
-		expect(registry).not.toContain("  - name: clarify");
-		const standaloneClarify = read("examples/standalone-skills/clarify/SKILL.md");
-		expect(standaloneClarify).toContain("`roundtable`");
-		expect(standaloneClarify).toContain("`adversarial`");
+	it("registers clarify with consolidated framing modes in the packaged registry", () => {
+		const clarifyBlock = registryBlock("clarify");
+		expect(clarifyBlock).toContain("modes: [default, roundtable, adversarial]");
+		const packagedClarify = read("plugins/immune-brain/dist/clarify.md");
+		expect(packagedClarify).toContain("`roundtable`");
+		expect(packagedClarify).toContain("`adversarial`");
 	});
 
 	it("retires the compatibility aliases from registry and dist", () => {
@@ -49,7 +50,7 @@ describe("canonical Skill mode consolidation", () => {
 
 	it("keeps canonical docs authoritative without alias entry references", () => {
 		for (const doc of [
-			"examples/standalone-skills/clarify/SKILL.md",
+			"plugins/immune-brain/dist/clarify.md",
 			"plugins/immune-brain/dist/role-prompts/advisory-reviewer.md",
 			"plugins/immune-brain/dist/draw-up.md",
 		]) {

@@ -7,7 +7,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (path: string) => readFileSync(resolve(REPO_ROOT, path), "utf-8");
 const flat = (text: string) => text.replace(/\s+/g, " ");
 
-const BRAINSTORM = read("examples/standalone-skills/clarify/SKILL.md");
+const BRAINSTORM = read("plugins/immune-brain/dist/clarify.md");
 const COMPOUNDER = read("plugins/immune-brain/dist/role-prompts/compounder.md");
 const PLANNER = read("plugins/immune-brain/dist/draw-up.md");
 const HISTORY = read("docs/solutions/grill-me-interaction-mechanics-borrow.md");

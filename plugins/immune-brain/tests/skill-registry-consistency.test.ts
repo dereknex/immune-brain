@@ -57,11 +57,17 @@ function distReference(skillPath: string): string | null {
 const registry = parseRegistry(readFileSync(REGISTRY_PATH, "utf-8"))
 
 describe("skill registry consistency", () => {
-  it("publishes the two Managed Skills and one standalone repair Skill (10 -> 3)", () => {
+  it("publishes the two Managed Skills and seven standalone host-native Skills", () => {
     expect(registry.map((entry) => entry.name)).toEqual([
+      "clarify",
       "draw-up",
       "drive",
       "fix-pr",
+      "pr-review",
+      "prune-docs",
+      "slim",
+      "prune-tests",
+      "design-review",
     ])
   })
 

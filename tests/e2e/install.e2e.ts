@@ -17,7 +17,7 @@ const PLUGIN = "plugins/immune-brain";
 const ANTIGRAVITY = "plugins/immune-brain-antigravity";
 
 /** The public Skills every Host must expose; each is also a slash command on Claude Code. */
-const SKILLS = ["draw-up", "drive", "fix-pr"];
+const SKILLS = ["clarify", "design-review", "draw-up", "drive", "fix-pr", "pr-review", "prune-docs", "prune-tests", "slim"];
 /** The Kernel MCP tools Claude Code and Antigravity must list (their names are Host-neutral). */
 const MCP_TOOLS = [
 	"advance_assurance", "approve_breaking_intent_revision", "refute_finding", "repair_authority_state",

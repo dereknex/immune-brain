@@ -3,13 +3,14 @@
 Lifecycle skills for agentic engineering: planning, execution, review, QA, and
 learning capture, backed by a deterministic TypeScript workflow runtime.
 
-Each of the three packaged Skills is a compact `skills/<name>/SKILL.md`
+Each of the nine packaged Skills is a compact `skills/<name>/SKILL.md`
 trigger shim that loads its full instructions from `dist/<name>.md` only on
 invocation. Execution, review, QA, and learning capabilities remain internal
-runtime roles or tools, while `fix-pr` is the standalone host-native repair
-entry; Loop's repair role remains internal. Six optional standalone guides
-(`clarify`, `design-review`, `prune-docs`, `slim`, `prune-tests`, `revisit`)
-live separately under `examples/standalone-skills/` outside the runtime package.
+runtime roles or tools, while `clarify`, `fix-pr`, `pr-review`, `prune-docs`,
+`slim`, `prune-tests`, and `design-review` are standalone host-native entries;
+Loop's internal repair and review roles stay private. The Immune-Brain
+workflow-health guide (`revisit`) lives separately under
+`examples/standalone-skills/` outside the runtime package.
 Shared rules live in [`BASELINE.md`](BASELINE.md); current workflow behavior
 lives in the focused modules under [`runtime/`](runtime/), including the Kernel
 authority in `runtime/kernel/` and the assurance coordinator in
@@ -19,19 +20,21 @@ and repair roles; it is not a QA or style-only gate.
 
 ## Public Skill surface
 
-The package exposes three Skills: `draw-up`, `drive`, and `fix-pr`. `draw-up`
-and `drive` enter or continue the Managed Path, while `fix-pr` repairs one PR
-directly without Managed authority. Internal roles are dispatched by the runtime
-through packaged prompts under `dist/role-prompts/` (including
-`authority-review.md`); Skill loading never discovers them. Skills use the
-project's existing files and create only the artifacts the user explicitly
-requested.
+The package exposes nine Skills: two Managed Path entries (`draw-up` and
+`drive`) and seven standalone host-native tools (`clarify`, `fix-pr`,
+`pr-review`, `prune-docs`, `slim`, `prune-tests`, and `design-review`).
+Standalone tools never create or mutate Managed authority and preserve any
+active `drive` owner. Internal roles are dispatched by the runtime through
+packaged prompts under `dist/role-prompts/` (including `authority-review.md`);
+Skill loading never discovers them. Skills use the project's existing files and
+create only the artifacts the user explicitly requested.
 
 Managed Path starts only from explicit `draw-up` or `drive` entry; ordinary
-host input and standalone `fix-pr` stay host-native and are not classified by
-natural-language routing. `draw-up` also starts on the user's request for a
-Spec, Plan, TaskIntent, or inline requirement clarification, by slash command or
-in natural language; `drive` starts only from a literal-user entry.
+host input and the seven standalone Skills stay host-native and are not
+classified by natural-language routing. `draw-up` also starts on the user's
+request for a Spec, Plan, TaskIntent, or inline requirement clarification, by
+slash command or in natural language; `drive` starts only from a literal-user
+entry.
 
 - An active Assurance projection remains authoritative and resumes only when the user explicitly enters `drive`.
 - `draw-up` resolves material ambiguity inline and plans repository changes on the user's request.
@@ -119,13 +122,19 @@ in the next major release.
 
 | Entry | Role | Boundary |
 | ------- | ---- | -------- |
+| `clarify` | brainstorm; framing; canonical | Problem framing only; no implementation or QA closure. |
 | `draw-up` | plan; authority; canonical | Owns plan creation and revision; no executor edits. |
 | `drive` | coordinate; coordinator; canonical | Coordinate the validated plan through execution, review, and settlement; no planning bypass. |
 | `fix-pr` | execute; repair; canonical | Repair one GitHub PR directly; no Managed authority mutation or scope expansion. |
+| `pr-review` | reviewer; discovery; canonical | Read-only review of one GitHub PR with verified blocking findings; no branch edits, Managed authority mutation, or unconfirmed remote posting. |
+| `prune-docs` | execute; repair; canonical | Prune stale current documentation after explicit manifest approval; no Managed authority mutation or authority-artifact deletion. |
+| `slim` | execute; repair; canonical | Minimize tracked agent-instruction context after explicit manifest approval; no Managed authority mutation, contract installation, or reference-document creation. |
+| `prune-tests` | execute; repair; canonical | Audit and prune redundant tests after explicit manifest approval; no Managed authority mutation, production-source change, or assertion weakening. |
+| `design-review` | reviewer; discovery; canonical | Read-only UI/UX and design-contract critique across code, diffs, screenshots, live pages, and DESIGN.md. No source edits or Managed Path mutation. |
 <!-- END GENERATED: skill-registry-role-map -->
 
 The authoritative public role manifest is [`skills/registry.yaml`](skills/registry.yaml).
-It contains the three user-facing Skill entries; internal role authority
+It contains the nine user-facing Skill entries; internal role authority
 and transitions live in the runtime bridge.
 
 ## Review gates

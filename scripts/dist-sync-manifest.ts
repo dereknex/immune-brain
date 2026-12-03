@@ -112,6 +112,22 @@ export interface PackagedContractEntry {
 
 export const SKILL_OWNED_ENTRIES: PackagedContractEntry[] = [
 	{
+		packaged: "clarify.md",
+		source: null,
+		kind: "owned",
+		reason:
+			"Packaged contract is its own authoring source; plugins/immune-brain/skills/clarify/SKILL.md is a minimal loader that references it. Legitimate size difference, no byte identity.",
+		skill: "clarify",
+	},
+	{
+		packaged: "design-review.md",
+		source: null,
+		kind: "owned",
+		reason:
+			"Packaged contract is its own authoring source; plugins/immune-brain/skills/design-review/SKILL.md is a minimal loader that references it. Legitimate size difference, no byte identity.",
+		skill: "design-review",
+	},
+	{
 		packaged: "drive.md",
 		source: null,
 		kind: "owned",
@@ -134,6 +150,38 @@ export const SKILL_OWNED_ENTRIES: PackagedContractEntry[] = [
 		reason:
 			"Packaged contract is its own authoring source; plugins/immune-brain/skills/fix-pr/SKILL.md is a minimal loader that references it. Legitimate size difference, no byte identity.",
 		skill: "fix-pr",
+	},
+	{
+		packaged: "pr-review.md",
+		source: null,
+		kind: "owned",
+		reason:
+			"Packaged contract is its own authoring source; plugins/immune-brain/skills/pr-review/SKILL.md is a minimal loader that references it. Legitimate size difference, no byte identity.",
+		skill: "pr-review",
+	},
+	{
+		packaged: "prune-docs.md",
+		source: null,
+		kind: "owned",
+		reason:
+			"Packaged contract is its own authoring source; plugins/immune-brain/skills/prune-docs/SKILL.md is a minimal loader that references it. Legitimate size difference, no byte identity.",
+		skill: "prune-docs",
+	},
+	{
+		packaged: "prune-tests.md",
+		source: null,
+		kind: "owned",
+		reason:
+			"Packaged contract is its own authoring source; plugins/immune-brain/skills/prune-tests/SKILL.md is a minimal loader that references it. Legitimate size difference, no byte identity.",
+		skill: "prune-tests",
+	},
+	{
+		packaged: "slim.md",
+		source: null,
+		kind: "owned",
+		reason:
+			"Packaged contract is its own authoring source; plugins/immune-brain/skills/slim/SKILL.md is a minimal loader that references it. Legitimate size difference, no byte identity.",
+		skill: "slim",
 	},
 ];
 

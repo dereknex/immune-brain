@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 const ROOT = resolve(import.meta.dir, "..");
 const read = (path: string) => readFileSync(resolve(ROOT, path), "utf8");
 
-const contract = read("examples/standalone-skills/prune-tests/SKILL.md");
+const contract = read("plugins/immune-brain/dist/prune-tests.md");
 const registry = Bun.YAML.parse(read("plugins/immune-brain/skills/registry.yaml")) as {
   skills: Array<Record<string, unknown>>;
 };
@@ -20,8 +20,11 @@ function section(heading: string): string {
 }
 
 describe("prune-tests contract", () => {
-  test("is exported as a standalone repair Skill outside the packaged registry", () => {
-    expect(registry.skills.find((skill) => skill.name === "prune-tests")).toBeUndefined();
+  test("is registered as a standalone repair Skill in the packaged registry", () => {
+    const entry = registry.skills.find((skill) => skill.name === "prune-tests");
+    expect(entry).toBeDefined();
+    expect(entry?.role).toBe("execute");
+    expect(entry?.role_class).toBe("repair");
     expect(contract).toContain("name: prune-tests");
     expect(contract).toContain("standalone host-native");
   });
@@ -40,7 +43,7 @@ describe("prune-tests contract", () => {
     expect(boundary).toContain("`BLOCKED_ACTIVE_SCOPE`");
     expect(boundary).toContain("active acceptance descriptor's verification `argv`");
     expect(boundary).toContain("`DEFER_DOC_PRUNE`");
-    expect(read("examples/standalone-skills/prune-docs/SKILL.md").replace(/\s+/g, " ")).toContain(
+    expect(read("plugins/immune-brain/dist/prune-docs.md").replace(/\s+/g, " ")).toContain(
       "test structure and behavioral coverage belong to `prune-tests`",
     );
   });

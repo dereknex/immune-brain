@@ -7,7 +7,7 @@ const read = (path: string) =>
 	readFileSync(join(ROOT, path), "utf8").replace(/\s+/g, " ");
 
 const brainstormContracts = [
-	"examples/standalone-skills/clarify/SKILL.md",
+	"plugins/immune-brain/dist/clarify.md",
 ];
 const plannerContracts = [
 	"plugins/immune-brain/dist/draw-up.md",
@@ -25,12 +25,13 @@ const expectAll = (paths: string[], phrases: string[]) => {
 };
 
 describe("Brainstorm-owned clarification contract", () => {
-	test("standalone clarify keeps default clarification and explicit lenses self-contained", () => {
-		const standalone = read(brainstormContracts[0]);
-		expect(standalone).toContain("Default clarification");
-		expect(standalone).toContain("roundtable");
-		expect(standalone).toContain("adversarial");
-		expect(standalone).not.toContain("../../dist/clarify.md");
+	test("packaged clarify loader routes to dist/clarify.md with default clarification and explicit lenses", () => {
+		const dist = read(brainstormContracts[0]);
+		expect(dist).toContain("Default clarification");
+		expect(dist).toContain("roundtable");
+		expect(dist).toContain("adversarial");
+		const loader = read("plugins/immune-brain/skills/clarify/SKILL.md");
+		expect(loader).toContain("../../dist/clarify.md");
 	});
 
 	test("Brainstorm defaults to proportionate evidence-backed clarification", () => {

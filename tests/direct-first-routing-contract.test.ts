@@ -79,10 +79,10 @@ describe("Skill-explicit workflow routing contract", () => {
       expect(ROOT_AGENTS).not.toContain(retired);
     }
     const readme = README.replace(/\s+/g, " ");
-    expect(readme).toContain("Managed Path starts only from explicit `draw-up` or `drive` entry; ordinary host input and standalone `fix-pr` stay host-native");
+    expect(readme).toContain("Managed Path starts only from explicit `draw-up` or `drive` entry; ordinary host input and the seven standalone Skills stay host-native and are not classified by natural-language routing.");
     expect(readme).toContain("`draw-up` also starts on the user's request for a Spec, Plan, TaskIntent, or inline requirement clarification, by slash command or in natural language; `drive` starts only from a literal-user entry");
-    expect(readme).toContain("The package exposes three Skills: `draw-up`, `drive`, and `fix-pr`.");
-    expect(readme).toContain("live separately under `examples/standalone-skills/` outside the runtime package");
+    expect(readme).toContain("The package exposes nine Skills: two Managed Path entries (`draw-up` and `drive`) and seven standalone host-native tools (`clarify`, `fix-pr`, `pr-review`, `prune-docs`, `slim`, `prune-tests`, and `design-review`).");
+    expect(readme).toContain("lives separately under `examples/standalone-skills/` outside the runtime package");
     expect(readme).not.toContain("explicit `clarify`");
     expectAll(USER_GUIDE, ["Skill-explicit Managed Path", "普通 host input 保持 host-native"]);
     expectAll(PLANNER_SKILL, ["never invokes the native Enrollment gate", "only that gate grants execution authority", "first step\nof a literal-user `drive` entry"]);

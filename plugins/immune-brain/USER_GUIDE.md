@@ -13,9 +13,9 @@ Immune-Brain 是一套 **Skill-explicit Managed Path** 的 Pi 与 Claude Code �
 
 ## Public Skill surface
 
-用户可发现的包内 Skill 有三个：`draw-up`、`drive` 和 `fix-pr`（其余六个可选维护/诊断条目已移至 `examples/standalone-skills/`，不随运行包发布）。
+用户可发现的包内 Skill 有九个：两个 Managed Path 入口（`draw-up`、`drive`）与七个独立 host-native 工具（`clarify`、`fix-pr`、`pr-review`、`prune-docs`、`slim`、`prune-tests`、`design-review`）；仅用于会话证据复盘的 `revisit` 保留在 `examples/standalone-skills/`，不随运行包发布。
 执行、QA、Review、repair 和 learning 都由 `drive` 与 runtime
-内部 roles/tools 完成；它们没有独立的 public Skill 或兼容 alias。`fix-pr` 是 host-native 独立修复入口，不进入 Managed Path。
+内部 roles/tools 完成；它们没有独立的 public Skill 或兼容 alias。七个独立工具均保持 host-native，不进入 Managed Path。
 `executor`、`code-review`、`fix-pr` 和 `test-fixer` 使用 Code Quality Guard 的正确性约束；
 QA 仍只消费验收 evidence，不执行 Clean Code 风格门禁。
 
