@@ -187,9 +187,14 @@ A Slice ends at its own terminal proof.
    `review_config_invalid` means the user `agents` table itself is invalid: its
    `reason` names the file and key path to fix, `recovery_action` names the same
    value, and QA settlement is retained.
-   `review_transport_unavailable`
-   means this Host is not inside Herdr: run the task's session inside Herdr, then call
-   `advance_assurance`, which reuses the retained QA. On `verification_ready`
+   The Review transport is selected from the Parent's environment: inside Herdr
+   (`HERDR_ENV=1` with `HERDR_WORKSPACE_ID`) the session runs on `herdr`;
+   otherwise, inside Herdr.app or any terminal that reaches a local herdr-core,
+   it runs on `herdr-core`, and inside Herdr.app it opens as a new tab in the
+   Parent's own space. `review_transport_unavailable` means neither Herdr nor a
+   local herdr-core answered: run the task's session inside Herdr or Herdr.app,
+   or start a local herdr-core, then call `advance_assurance`, which reuses the
+   retained QA. On `verification_ready`
    run its `verification_session` through the same create, await, submit and
    stop sequence; a `verification result pending` answer means it has not
    written its receipt yet. Without a session, invoke its exact `agent_params`
@@ -385,9 +390,10 @@ directory-trust question. `await_command`
 waits once for the agent to write the strict JSON verdict or verification to
 `output_path`, the only path its write allowlist carries. Terminal text is never
 a receipt, and the same tree guard covers the interactive session. The hidden
-background `--print` process transport is retired: outside Herdr both Review and
-Verification preparation fail with `review_transport_unavailable` and one
-same-Host recovery action that never falls back to a hidden process.
+background `--print` process transport is retired: with neither Herdr nor a
+local herdr-core, both Review and Verification preparation fail with
+`review_transport_unavailable`, naming both transports, and one same-Host
+recovery action that never falls back to a hidden process.
 `await_command` also copies its result to `session-await.json` beside the
 receipt, so a session that ended or went idle without writing `output_path`
 releases the round as `review_session_aborted` / `verification_session_aborted`

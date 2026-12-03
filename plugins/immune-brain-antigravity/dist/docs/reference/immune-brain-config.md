@@ -59,7 +59,9 @@ file:
   resolver, and is omitted from the effective configuration until `imm-kernel config migrate --write` removes it.
 - `agents.profiles` exists only in the user file. The project file refers to a
   user profile by name.
-- Authority Review and its findings verification always run in a Herdr session.
+- Authority Review and its findings verification always run in a supervised
+  session: on `herdr` inside Herdr, else on a local herdr-core (Herdr.app or a
+  bare core). No configuration key selects the transport.
 - `.imm/risk-floor.json` stays a separate, tracked file (see [Risk Floor](#risk-floor)).
 
 A file whose `contract` is a `v1` contract is invalid as a whole. Convert it
@@ -234,9 +236,10 @@ Routine classification now derives directly from the project's three-ring
 - Paths outside `material` and `critical` remain `routine` and enroll with zero
   native confirmation popup when backed by a live literal-user `drive` entry
   token.
-- Paths touching `material` require isolated Herdr Review.
-- Paths touching `critical` require literal-user confirmation and isolated Herdr
-  Review.
+- Paths touching `material` require isolated Review in a supervised session
+  (Herdr or herdr-core).
+- Paths touching `critical` require literal-user confirmation and isolated
+  Review in a supervised session (Herdr or herdr-core).
 - `imm-kernel inspect --json` preserves `risk.routine_classes: null` and
   `risk.outside_routine_allowlist: []` for schema compatibility.
 
