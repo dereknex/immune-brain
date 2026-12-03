@@ -1,5 +1,25 @@
 # Changelog
 
+## 12.2.0
+
+### Minor Changes
+
+- [#608](https://github.com/dereknex/immune-brain/pull/608) [`b26a189`](https://github.com/dereknex/immune-brain/commit/b26a1895501758e2fe1a3c4b75a0b9ea8b61659a) Thanks [@dereknex](https://github.com/dereknex)! - Run Authority Review and findings Verification on Herdr.app and a local herdr-core, not only inside Herdr TUI (Spec `review-transport-herdr-core`):
+
+  - **Transport selection**: inside Herdr (`HERDR_ENV=1` with `HERDR_WORKSPACE_ID`) the review session still runs on `herdr` with unchanged commands and no probe. Otherwise one bounded `imm-kernel session probe --provider herdr-core` admits a local core and the session runs on `herdr-core`. With neither, preparation fails closed with `review_transport_unavailable`, naming both transports. No configuration key is added.
+  - **Herdr.app placement**: when the Parent's terminal (`HC_TERMINAL_ID`) carries a `herdr.space` label, the herdr-core adapter copies that one label onto the session's `hc run`, so Herdr.app shows the Review as a new tab in the Parent's space. Without it, nothing is placed and `hc attach <address>` stays the viewer hint.
+  - **Host PATH**: the herdr-core adapter starts the Host with the Parent's `PATH`, so a Review in Herdr.app finds the same tools (for example the `node` behind the Immune-Brain MCP server) as one in Herdr TUI.
+  - **Admission**: the `authority` role is admitted on `herdr-core`, accepting the #495 dialog gap (a trust or sign-in dialog keeps `entry_submitted: false` and the round stays open for the user).
+
+### Patch Changes
+
+- [#610](https://github.com/dereknex/immune-brain/pull/610) [`9f86339`](https://github.com/dereknex/immune-brain/commit/9f863395c87f6da449ef3be5eb61db705db4a41e) Thanks [@dereknex](https://github.com/dereknex)! - Refine `slim` instruction-minimization criteria (Steps 5–6) for modern context engineering:
+
+  - **Append-only logs**: classify append-only session or memory logs as failing the four-part persistent-rule value gate unless they encode a hidden behavioral constraint.
+  - **Interface single-source & few-shot examples**: treat rules already declared in repository-tracked tool definitions, MCP schemas, or CLI flags, help text, and error interfaces loaded by every target host as `REMOVE` (or the shortest `REWRITE`/`POINTER` when a non-discoverable recovery action is needed), and discoverable few-shot tool-invocation examples as repository caches.
+  - **Rigid blanket bans**: downgrade non-safety rigid behavioral or style bans that are not explicit user requirements and have manifest evidence of a concrete task conflict to brief judgment cues (`REWRITE`) or `REMOVE` (otherwise `UNVERIFIED`), without weakening necessary hard guardrails.
+  - **Skill pointer targets**: recognize an existing repository-tracked Skill as a valid `POINTER` authority for branch-specific rules and domain workflows, keeping `MISSING_OWNER` when neither a doc nor Skill owner exists.
+
 ## 12.1.0
 
 ### Minor Changes
