@@ -381,7 +381,9 @@ describe("Antigravity hook dispatch and observation", () => {
 					}),
 				}],
 				scope_hint: ["docs/plans"],
-				risk: "routine",
+				// Material: an outer-ring routine enroll under a live drive entry opens no
+				// native gate (ADR 0044 D3), so only a material task reaches force_ask.
+				risk: "material",
 				revision: 1,
 			})}\n`,
 		);

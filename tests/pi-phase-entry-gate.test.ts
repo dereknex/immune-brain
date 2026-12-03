@@ -73,8 +73,12 @@ function git(root: string, ...args: string[]): string {
 	return execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
 }
 
-/** A committed routine TaskIntent that enroll can prepare up to its dialog. */
-function fixtureRoot(): string {
+/**
+ * A committed TaskIntent that enroll can prepare up to its dialog. It is
+ * material by default: an outer-ring routine task with a live drive entry
+ * enrolls with no dialog (ADR 0044 D3), so only a material task observes it.
+ */
+function fixtureRoot(risk: "routine" | "material" = "material"): string {
 	const root = mkdtempSync(join(tmpdir(), "pi-phase-entry-"));
 	roots.push(root);
 	mkdirSync(join(root, "docs", "plans"), { recursive: true });
@@ -93,7 +97,7 @@ function fixtureRoot(): string {
 			command: { executable: "bun", argv: ["run", "scripts/accept.ts"], cwd: ".", timeout_ms: 5_000, max_output_bytes: 16_384 },
 		}) }],
 		scope_hint: ["docs/plans/fixture.txt", `docs/specs/${TASK}.spec.md`, `docs/specs/archive/${TASK}.spec.md`],
-		risk: "routine",
+		risk,
 		revision: 1,
 		owner: "user",
 	}, null, 2)}\n`);
@@ -218,6 +222,19 @@ describe("Pi phase entry gate", () => {
 		pi.dialogs.answers.push("authorize");
 		await pi.enroll();
 		expect(pi.dialogs.count).toBe(2);
+		expect(readBackendClaim(root)?.task_id).toBe(TASK);
+		expect(git(root, "worktree", "list").split("\n")).toHaveLength(1);
+	});
+
+	test("an outer-ring routine task enrolls under a live drive entry with no dialog, and refuses without one (ADR 0044 D3)", async () => {
+		const root = fixtureRoot("routine");
+		const pi = session(root);
+		expect(await pi.enroll()).toMatchObject({ ...REFUSED, message: "enroll needs a literal-user drive entry in this session" });
+		expect(readBackendClaim(root)).toBeNull();
+
+		await pi.input("/skill:drive");
+		expect(await pi.enroll()).toEqual({});
+		expect(pi.dialogs.count).toBe(0);
 		expect(readBackendClaim(root)?.task_id).toBe(TASK);
 		expect(git(root, "worktree", "list").split("\n")).toHaveLength(1);
 	});

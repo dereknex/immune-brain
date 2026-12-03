@@ -271,7 +271,10 @@ function piCanaryCtx(root: string) {
 	};
 }
 
-test.each(["claude", "pi"] as const)("%s in-place enroll refuses a dirty workspace before its native gate, then commits in this workspace through one confirmation", async (host) => {
+// ADR 0044 D2/D3: staged or in-scope dirt still refuses before the gate, while
+// unrelated unstaged/untracked dirt is baselined. The task is material so the
+// native enroll gate opens even under a live drive entry.
+test.each(["claude", "pi"] as const)("%s in-place enroll refuses staged or in-scope dirt before its native gate, then commits a material task in this workspace through one confirmation beside unrelated dirt", async (host) => {
 	const taskId = `inplace-enroll-${host}`;
 	const root = mkdtempSync(join(tmpdir(), "imm-inplace-enroll-"));
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
@@ -281,7 +284,7 @@ test.each(["claude", "pi"] as const)("%s in-place enroll refuses a dirty workspa
 		writeFileSync(join(root, "docs/plans", `${taskId}.intent.json`), `${JSON.stringify({
 			contract: "assurance_kernel/task_intent/v1", task_id: taskId, owner: "user", goal: "enroll in place",
 			acceptance: [{ id: "acc-1", assertion: "enrolled", verification: "bun test" }],
-			scope_hint: [`docs/plans/${taskId}.intent.json`], risk: "routine", revision: 1,
+			scope_hint: [`docs/plans/${taskId}.intent.json`, "src/feature.ts"], risk: "material", revision: 1,
 		})}\n`);
 		git("init", "-q");
 		git("add", "-A");
@@ -307,14 +310,22 @@ test.each(["claude", "pi"] as const)("%s in-place enroll refuses a dirty workspa
 				.then(JSON.stringify, (error: Error) => error.message);
 		}
 
-		writeFileSync(join(root, "stray.txt"), "unrelated\n");
-		expect(await enroll()).toContain("workspace_not_clean: stray.txt");
+		mkdirSync(join(root, "src"), { recursive: true });
+		writeFileSync(join(root, "src/feature.ts"), "in scope\n");
+		expect(await enroll()).toContain("workspace_not_clean: src/feature.ts");
+		rmSync(join(root, "src/feature.ts"));
+		writeFileSync(join(root, "staged.txt"), "staged\n");
+		git("add", "staged.txt");
+		expect(await enroll()).toContain("workspace_not_clean: staged.txt");
+		git("rm", "-q", "--cached", "staged.txt");
+		rmSync(join(root, "staged.txt"));
 		expect(gates).toBe(0);
 		expect(readBackendClaim(root)).toBeNull();
 
-		rmSync(join(root, "stray.txt"));
+		writeFileSync(join(root, "stray.txt"), "unrelated\n");
 		expect(await enroll()).toContain("enrolled");
 		expect(gates).toBe(1);
+		expect(readFileSync(join(root, "stray.txt"), "utf8")).toBe("unrelated\n");
 		expect(readBackendClaim(root)?.task_id).toBe(taskId);
 		expect(git("worktree", "list").split("\n")).toHaveLength(1);
 	} finally { rmSync(root, { recursive: true, force: true }); }
@@ -324,16 +335,20 @@ test("layered config is identical on Claude and Pi status and errors appear as w
 	const taskId = "layered-config-status", root = enrolledHostFixture(taskId);
 	try {
 		const path = join(root, ".imm/config.json");
-		// An invalid batch key is an error diagnostic; its value must never leak.
-		writeFileSync(path, JSON.stringify({ contract: "immune_brain/project_config/v2", initiative_carrier: "github", batch: { max_parallel: 3, token_env: "sk-live-123" } }));
+		// A retired batch key is a retired_key warning and an unknown key an error
+		// diagnostic (ADR 0044 D4); neither value may ever leak.
+		writeFileSync(path, JSON.stringify({ contract: "immune_brain/project_config/v2", initiative_carrier: "github", batch: { max_parallel: 3, token_env: "sk-live-123" }, unknown_setting: { token_env: "sk-live-456" } }));
 		const claude = await new ClaudeRuntime({ cwd: root, env: HOST_ENV }).status(taskId);
 		const pi = await piCanaryTool({}).execute("config-status", { task_id: taskId, action: { op: "status" } }, undefined, undefined, piCanaryCtx(root)) as { content: Array<{ text: string }> };
 		const piStatus = JSON.parse(pi.content[0]!.text);
 		expect(piStatus.config).toEqual(claude.config);
 		expect(claude.config?.initiative_carrier).toEqual({ value: "github", source: "project" });
-		expect(claude.warnings?.some(w => w.code === "config_invalid")).toBe(true);
-		expect(piStatus.warnings.some((w: { code: string }) => w.code === "config_invalid")).toBe(true);
+		for (const warnings of [claude.warnings ?? [], piStatus.warnings] as Array<Array<{ code: string }>>) {
+			expect(warnings.some(w => w.code === "config_invalid")).toBe(true);
+		}
+		expect(claude.config?.diagnostics).toContainEqual(expect.objectContaining({ code: "retired_key" }));
 		expect(JSON.stringify([claude, piStatus])).not.toContain("sk-live-123");
+		expect(JSON.stringify([claude, piStatus])).not.toContain("sk-live-456");
 	} finally { rmSync(root, { recursive: true, force: true }); }
 });
 

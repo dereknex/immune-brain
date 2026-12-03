@@ -868,8 +868,9 @@ describe("S5 bounded publication recovery", () => {
 
 	it("the canonical author shape is discoverable before any error probing", () => {
 		const help = intentAuthorHelp();
-		expect(help).toContain("imm-kernel intent author <destination> --stdin --json");
+		expect(help).toContain("imm-kernel intent author [<destination>] [--local] --stdin --json");
 		expect(help).toContain("docs/plans/<task-id>.intent.json");
+		expect(help).toContain(".imm/state/intents/<task-id>.intent.json with --local");
 		expect(help).toContain("file descriptor 0");
 		expect(help).toContain("imm-kernel intent validate <path> --json");
 		expect(help).toContain("assurance_kernel/task_intent/v1");
@@ -880,7 +881,7 @@ describe("S5 bounded publication recovery", () => {
 		// The same text is reachable from the packaged CLI without error probing.
 		const printed = spawnSync("bun", [TS_RUNTIME, "cli", "imm-kernel", "intent"], { encoding: "utf8" });
 		expect(printed.status).toBe(0);
-		expect(printed.stdout).toContain("imm-kernel intent author <destination> --stdin --json");
+		expect(printed.stdout).toContain("imm-kernel intent author [<destination>] [--local] --stdin --json");
 		expect(printed.stdout).toContain("file descriptor 0");
 		const helpFlag = spawnSync("bun", [TS_RUNTIME, "cli", "imm-kernel", "intent", "--help"], { encoding: "utf8" });
 		expect(helpFlag.status).toBe(0);

@@ -139,8 +139,15 @@ describe("Initiative carrier Enrollment gate", () => {
 		const start = source.indexOf("\tasync enroll(");
 		const body = source.slice(start, source.indexOf("\tasync advance(", start));
 		expect(start).toBeGreaterThan(-1);
-		expect(body).toContain("enrollTask(");
-		expect({ path, projectsAtEnroll: /projectTerminalTrackerState|mark-terminal/.test(body) }).toEqual({
+		// v12 factored the Kernel commit into shared preflight/commit helpers that
+		// enroll (and the serial Initiative loop) call; they belong to the same extension.
+		const helperStart = source.indexOf("\tprivate preflightSliceEnrollment(");
+		const helpers = source.slice(helperStart, source.indexOf("\tprivate buildSerialConfirmationPayload(", helperStart));
+		expect(helperStart).toBeGreaterThan(-1);
+		expect(body).toContain("this.preflightSliceEnrollment(");
+		expect(body).toContain("this.commitSliceEnrollment(");
+		expect(helpers).toContain("enrollTask(");
+		expect({ path, projectsAtEnroll: /projectTerminalTrackerState|mark-terminal/.test(body + helpers) }).toEqual({
 			path,
 			projectsAtEnroll: false,
 		});
