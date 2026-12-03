@@ -528,7 +528,36 @@ describe("review tree guard", () => {
 		expect(settled).toMatchObject({ state: "blocked" });
 		expect((settled as { reason: string }).reason).toContain("review_tree_changed");
 		expect((settled as { reason: string }).reason).toContain("src.ts");
+		expect(readFileSync(join(root, "src.ts"), "utf8")).toBe("export const value = 1;\n");
+		expect(gitIn(root, ["status", "--porcelain"])).toBe("");
+		expect(gitIn(root, ["rev-list", "--count", "HEAD"]).trim()).toBe("1");
 		expect(kernel.coordinator.active(TASK)).toBeNull();
+		expect(reviewsOf(kernel)).toHaveLength(0);
+	});
+
+	test("a reviewer write does not discard implementer dirt or an untracked file", async () => {
+		const root = reviewRepo();
+		writeFileSync(join(root, "notes.txt"), "base\n");
+		gitIn(root, ["add", "notes.txt"]);
+		gitIn(root, ["commit", "-qm", "notes"]);
+		writeFileSync(join(root, "src.ts"), "export const value = 7;\n");
+		writeFileSync(join(root, "notes.txt"), "keep\n");
+		const kernel = kernelFor(root);
+		onPath(fakeReviewer("exit 0"));
+		enterHerdr();
+		const ready = await kernel.coordinator.advance(TASK, ctx(root));
+		writeFileSync(join(root, "src.ts"), "export const value = 2;\n");
+		writeFileSync(join(root, "reviewer-added.txt"), "added\n");
+		gitIn(root, ["add", "reviewer-added.txt"]);
+		writeFileSync(join(root, "scratch.txt"), "untracked\n");
+		writeFileSync(reviewSessionOf(ready).output_path, JSON.stringify(passVerdict(kernel.snapshot)));
+
+		const settled = await submitMediatedReview(kernel.coordinator, ctx(root), TASK, undefined, () => kernel.cli.inspectReview(TASK));
+		expect(settled).toMatchObject({ state: "blocked" });
+		expect(readFileSync(join(root, "src.ts"), "utf8")).toBe("export const value = 7;\n");
+		expect(readFileSync(join(root, "notes.txt"), "utf8")).toBe("keep\n");
+		expect(readFileSync(join(root, "scratch.txt"), "utf8")).toBe("untracked\n");
+		expect(existsSync(join(root, "reviewer-added.txt"))).toBe(false);
 		expect(reviewsOf(kernel)).toHaveLength(0);
 	});
 

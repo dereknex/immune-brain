@@ -407,8 +407,10 @@ result slot. A finished review
 releases its reservation without a Review round when the receipt is not one
 strict JSON object (`review_output_invalid`), when HEAD, the index or tracked
 content differ from the reviewed tree (`review_tree_changed` with the changed
-paths). Restore the listed
-paths to the reviewed state, then call `advance_assurance`. A session that has
+paths). The runtime restores those tracked paths, including a reviewer commit,
+to the reviewed tree and releases the round. Call `advance_assurance` for a
+fresh review. Untracked files are left untouched. If the reason still says to
+restore the paths, the automatic restore did not finish. A session that has
 not written its file is not an error: `submit_review` retains the reservation. A
 blocked `submit_review` is recovered only through its returned `recovery_action`.
 Findings verification after a CLI Review is an explicit session too (ADR 0039):

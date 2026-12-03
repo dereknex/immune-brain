@@ -15088,7 +15088,7 @@ function restoreStagedIntent(root, snapshot) {
 
 // plugins/immune-brain/runtime/assurance/cli_review.ts
 import { execFileSync as execFileSync13 } from "node:child_process";
-import { accessSync as accessSync3, constants as constants8, existsSync as existsSync11, readFileSync as readFileSync17, writeFileSync as writeFileSync8 } from "node:fs";
+import { accessSync as accessSync3, constants as constants8, existsSync as existsSync11, readFileSync as readFileSync17, rmSync as rmSync10, writeFileSync as writeFileSync8 } from "node:fs";
 import { createHash as createHash24 } from "node:crypto";
 import { delimiter as delimiter2, dirname as dirname11, join as join21, resolve as resolve18 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
@@ -15193,15 +15193,49 @@ function git4(root, argv) {
 function digest2(bytes) {
   return `sha256:${createHash24("sha256").update(bytes).digest("hex")}`;
 }
-function reviewTreeState(root) {
+function reviewTreeIdentity(root) {
   return {
     head: git4(root, ["rev-parse", "HEAD"]).trim(),
     index: digest2(git4(root, ["ls-files", "-s"])),
     worktree: digest2(git4(root, ["diff", "--binary", "HEAD"]))
   };
 }
+function reviewTreeState(root) {
+  const identity = reviewTreeIdentity(root);
+  const snapshot = git4(root, ["stash", "create"]).trim();
+  return {
+    ...identity,
+    snapshot: snapshot || identity.head,
+    indexCommit: snapshot ? git4(root, ["rev-parse", `${snapshot}^2`]).trim() : identity.head
+  };
+}
+function snapshotRef(operationId) {
+  return `refs/immune-brain/review/${operationId.replace(/[^A-Za-z0-9._-]/g, "_")}`;
+}
+function pinSnapshot(root, operationId, tree) {
+  if (tree.snapshot !== tree.head)
+    git4(root, ["update-ref", snapshotRef(operationId), tree.snapshot]);
+}
+function unpinSnapshot(root, operationId) {
+  try {
+    git4(root, ["update-ref", "-d", snapshotRef(operationId)]);
+  } catch {}
+}
+function restoreReviewedTree(root, recorded, paths) {
+  git4(root, ["read-tree", recorded.indexCommit]);
+  git4(root, ["restore", "--source", recorded.snapshot, "--worktree", "--", "."]);
+  const live = new Set(git4(root, ["ls-tree", "-r", "--name-only", recorded.snapshot]).split(`
+`).filter(Boolean));
+  for (const path of paths) {
+    if (live.has(path) || path.startsWith("/") || path.split("/").includes(".."))
+      continue;
+    rmSync10(join21(root, path), { force: true });
+  }
+  if (git4(root, ["rev-parse", "HEAD"]).trim() !== recorded.head)
+    git4(root, ["reset", "--soft", recorded.head]);
+}
 function treeChanged(root, recorded) {
-  const current = reviewTreeState(root);
+  const current = reviewTreeIdentity(root);
   if (current.head === recorded.head && current.index === recorded.index && current.worktree === recorded.worktree)
     return [];
   const listed = (argv) => git4(root, argv).split(`
@@ -15405,6 +15439,7 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
     const transport = reviewTransport(this.env);
     requireReviewBinary(profile);
     const tree = reviewTreeState(root);
+    pinSnapshot(root, request.operationId, tree);
     const slotId = `review-${request.operationId}`;
     const slot = allocateResultSlot(root, slotId, request.snapshotPrompt);
     const awaitRecord = join21(slot.directory, "session-await.json");
@@ -15447,12 +15482,24 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
     } catch (error) {
       return { ok: false, release: true, reason: `review_tree_changed: the reviewed tree is unreadable (${error.message})` };
     }
-    if (changed.length)
+    if (changed.length) {
+      let restored = false;
+      try {
+        restoreReviewedTree(reservation.root, reservation.tree, changed);
+        restored = treeChanged(reservation.root, reservation.tree).length === 0;
+      } catch {}
+      if (restored)
+        return {
+          ok: false,
+          release: true,
+          reason: `review_tree_changed: restored ${changed.join(", ")} to the reviewed tree. Call advance_assurance for a fresh review.`
+        };
       return {
         ok: false,
         release: true,
         reason: `review_tree_changed: ${changed.join(", ")}. Restore these paths to the reviewed state, then call advance_assurance.`
       };
+    }
     const bytes = readSlotResult(reservation.slot);
     if (bytes === null) {
       const outcome = sessionAwaitOutcome(reservation.awaitRecord);
@@ -15484,6 +15531,7 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
       return;
     }
     this.reservations.delete(reservation.id);
+    unpinSnapshot(owned.root, owned.operationId);
     releaseResultSlot(owned.slot);
   }
 }

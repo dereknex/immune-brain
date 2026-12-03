@@ -13,7 +13,7 @@
 // retire-process-review-transport D1, D2; Spec review-transport-herdr-core D1).
 
 import { execFileSync } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -114,6 +114,10 @@ interface ReviewTreeState {
 	head: string;
 	index: string;
 	worktree: string;
+	/** Worktree commit (`stash create`, or `head` when that tree was clean). */
+	snapshot: string;
+	/** Index commit (`snapshot^2`, or `head` when the tree was clean). */
+	indexCommit: string;
 }
 
 /** The session runner and the provider literal every command of one round names. */
@@ -184,7 +188,7 @@ function digest(bytes: string): string {
 }
 
 /** HEAD, the index and tracked content identity, the three states the guard compares (D6). */
-function reviewTreeState(root: string): ReviewTreeState {
+function reviewTreeIdentity(root: string): Pick<ReviewTreeState, "head" | "index" | "worktree"> {
 	return {
 		head: git(root, ["rev-parse", "HEAD"]).trim(),
 		index: digest(git(root, ["ls-files", "-s"])),
@@ -192,8 +196,45 @@ function reviewTreeState(root: string): ReviewTreeState {
 	};
 }
 
+function reviewTreeState(root: string): ReviewTreeState {
+	const identity = reviewTreeIdentity(root);
+	// The reviewed tree may already be dirty. `stash create` records that index and
+	// worktree without changing either or capturing untracked files, so a restore
+	// does not reset the implementer's work back to HEAD.
+	const snapshot = git(root, ["stash", "create"]).trim();
+	return {
+		...identity,
+		snapshot: snapshot || identity.head,
+		indexCommit: snapshot ? git(root, ["rev-parse", `${snapshot}^2`]).trim() : identity.head,
+	};
+}
+
+function snapshotRef(operationId: string): string {
+	return `refs/immune-brain/review/${operationId.replace(/[^A-Za-z0-9._-]/g, "_")}`;
+}
+
+function pinSnapshot(root: string, operationId: string, tree: ReviewTreeState): void {
+	if (tree.snapshot !== tree.head) git(root, ["update-ref", snapshotRef(operationId), tree.snapshot]);
+}
+
+function unpinSnapshot(root: string, operationId: string): void {
+	try { git(root, ["update-ref", "-d", snapshotRef(operationId)]); } catch { /* No dirty snapshot was pinned. */ }
+}
+
+/** Puts tracked reviewer writes back. Untracked files are left alone (#453). */
+function restoreReviewedTree(root: string, recorded: ReviewTreeState, paths: string[]): void {
+	git(root, ["read-tree", recorded.indexCommit]);
+	git(root, ["restore", "--source", recorded.snapshot, "--worktree", "--", "."]);
+	const live = new Set(git(root, ["ls-tree", "-r", "--name-only", recorded.snapshot]).split("\n").filter(Boolean));
+	for (const path of paths) {
+		if (live.has(path) || path.startsWith("/") || path.split("/").includes("..")) continue;
+		rmSync(join(root, path), { force: true });
+	}
+	if (git(root, ["rev-parse", "HEAD"]).trim() !== recorded.head) git(root, ["reset", "--soft", recorded.head]);
+}
+
 function treeChanged(root: string, recorded: ReviewTreeState): string[] {
-	const current = reviewTreeState(root);
+	const current = reviewTreeIdentity(root);
 	if (current.head === recorded.head && current.index === recorded.index && current.worktree === recorded.worktree) return [];
 	const listed = (argv: string[]) => git(root, argv).split("\n").filter(Boolean);
 	return [...new Set([
@@ -498,6 +539,7 @@ export class CliReviewHost implements AssuranceHostPort {
 		const transport = reviewTransport(this.env);
 		requireReviewBinary(profile);
 		const tree = reviewTreeState(root);
+		pinSnapshot(root, request.operationId, tree);
 
 		const slotId = `review-${request.operationId}`;
 		const slot = allocateResultSlot(root, slotId, request.snapshotPrompt);
@@ -541,9 +583,17 @@ export class CliReviewHost implements AssuranceHostPort {
 		} catch (error) {
 			return { ok: false, release: true, reason: `review_tree_changed: the reviewed tree is unreadable (${(error as Error).message})` };
 		}
-		if (changed.length)
+		if (changed.length) {
+			let restored = false;
+			try {
+				restoreReviewedTree(reservation.root, reservation.tree, changed);
+				restored = treeChanged(reservation.root, reservation.tree).length === 0;
+			} catch { /* Leave the manual recovery below. */ }
+			if (restored) return { ok: false, release: true,
+				reason: `review_tree_changed: restored ${changed.join(", ")} to the reviewed tree. Call advance_assurance for a fresh review.` };
 			return { ok: false, release: true,
 				reason: `review_tree_changed: ${changed.join(", ")}. Restore these paths to the reviewed state, then call advance_assurance.` };
+		}
 		const bytes = readSlotResult(reservation.slot);
 		if (bytes === null) {
 			const outcome = sessionAwaitOutcome(reservation.awaitRecord);
@@ -577,6 +627,7 @@ export class CliReviewHost implements AssuranceHostPort {
 			return;
 		}
 		this.reservations.delete(reservation.id);
+		unpinSnapshot(owned.root, owned.operationId);
 		releaseResultSlot(owned.slot);
 	}
 }
