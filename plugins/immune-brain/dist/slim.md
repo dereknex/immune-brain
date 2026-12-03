@@ -75,9 +75,10 @@ commit.
    proposed persistent rule must be all of: non-obvious from ordinary
    repository inspection; plausibly repeatable across later tasks; stable beyond
    the current task; and costly to violate. Repository overviews, directory
-   listings, technology summaries, discoverable command inventories, vague
-   exhortations, and unconditional broad exploration or testing fail this gate
-   unless the manifest proves they encode a hidden behavioral constraint.
+   listings, technology summaries, discoverable command inventories,
+   append-only session or memory logs, vague exhortations, and unconditional
+   broad exploration or testing fail this gate unless the manifest proves they
+   encode a hidden behavioral constraint.
 
 6. **Classify exact actions.** Classify entries as `REMOVE`, `REWRITE`,
    `POINTER`, `KEEP`, `BLOCKED`, `BLOCKED_ACTIVE_SCOPE`, `UNVERIFIED`, or
@@ -85,22 +86,32 @@ commit.
    preserved meaning, evidence, candidate hash, and resulting text. A retained
    meaning has one instruction owner; duplicate copies are not all `KEEP` by
    default. Rules already enforced deterministically by a formatter, linter,
-   schema, permission policy, Git hook, or runtime are `REMOVE` unless the agent
-   still needs a non-discoverable recovery action, in which case use the shortest
-   `REWRITE` or `POINTER`. Keep globally relevant retained rules inline. For a
-   branch-specific rule, prefer `POINTER` to an existing current authority with
-   a concrete trigger condition; when no owner exists, use `MISSING_OWNER`
-   rather than creating one. This Skill does not create a reference document.
-   Do not introduce host-specific conditional markup,
-   including `<important if>`, without an explicit current host contract and
-   repository evidence that the target file uses those semantics. Discoverable
-   code snippets, examples, and command tables are repository caches and are
-   removed or replaced with a stable pointer unless they encode a necessary
-   non-discoverable exception or recovery action. Unknown or one-off-looking
-   rules remain `UNVERIFIED` and are not deleted by default. Unresolved
-   precedence or semantic conflicts that cannot be decided from explicit
-   repository scope or declared precedence are `BLOCKED`. Filename convention,
-   nesting, or guessed host behavior alone may not resolve a conflict.
+   schema, permission policy, Git hook, or runtime—or already declared once in
+   repository-tracked tool definitions, MCP schemas, or CLI flags, help text,
+   and error interfaces that every host reading the target file loads—are
+   `REMOVE` unless the agent still needs a non-discoverable
+   recovery action, in which case use the shortest `REWRITE` or `POINTER`.
+   Rigid blanket behavioral or style bans that are non-safety workarounds,
+   are not explicit user requirements, and have manifest evidence of a concrete
+   conflict with legitimate task requests are `REWRITE` into brief judgment
+   cues or `REMOVE`, without weakening necessary hard guardrails; without that
+   evidence they remain `UNVERIFIED`. Keep
+   globally relevant retained rules inline. For a branch-specific rule or
+   domain workflow, prefer `POINTER` to an existing current authority
+   (including an existing Skill or reference document tracked in this
+   repository) with a concrete trigger condition; when no owner exists, use `MISSING_OWNER` rather than creating
+   one. This Skill does not create a reference document or Skill. Do not
+   introduce host-specific conditional markup, including `<important if>`,
+   without an explicit current host contract and repository evidence that the
+   target file uses those semantics. Discoverable code snippets, examples, and
+   command tables—including few-shot tool-invocation examples—are repository
+   caches and are removed or replaced with a stable pointer unless they encode
+   a necessary non-discoverable exception or recovery action.
+   Unknown or one-off-looking rules remain `UNVERIFIED` and are not deleted by
+   default. Unresolved precedence or semantic conflicts that cannot be decided
+   from explicit repository scope or declared precedence are `BLOCKED`.
+   Filename convention, nesting, or guessed host behavior alone may not resolve
+   a conflict.
 
 ### Manifest Approval and Recovery
 
@@ -138,7 +149,7 @@ commit.
 ## Mutation Envelope
 
 This Skill may modify only approved agent instruction files. It must stop when
-completion requires creating a new reference document, changing ordinary docs,
+completion requires creating a new reference document or Skill, changing ordinary docs,
 runtime behavior, business-test semantics, package exports, public API,
 credentials, network writes, Git history rewriting, project-contract
 installation or continuous validation, automatic rule learning, or any Managed
