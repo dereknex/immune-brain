@@ -6,7 +6,8 @@
 // terminal text; `api schema` prints JSON only with --json. State lives in the
 // JSON file named by FAKE_HERDR_STATE, and every argv is appended to `calls`.
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { acquireStateLock, loadState, releaseStateLock, saveState } from "../session-state-file.ts";
 
 // Spawning mode (Spec e2e-release-gate D4). When the state file carries
 // `spawn: true`, `agent start <name> --kind <k> --pane <p> -- <argv...>` runs argv as a
@@ -35,13 +36,13 @@ if (process.argv[2] === "--supervise") {
 
 const file = process.env.FAKE_HERDR_STATE;
 if (!file) { process.stderr.write("FAKE_HERDR_STATE is not set\n"); process.exit(3); }
-const load = () => existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
-const save = (state) => { writeFileSync(`${file}.${process.pid}.tmp`, JSON.stringify(state)); renameSync(`${file}.${process.pid}.tmp`, file); };
+const load = () => loadState(file);
+const save = (state) => saveState(file, state);
 const argv = process.argv.slice(2);
 const id = `cli:${argv.slice(0, 2).join(":")}`;
-const ok = (result) => { process.stdout.write(`${JSON.stringify({ id, result })}\n`); process.exit(0); };
-const text = (value) => { process.stdout.write(value); process.exit(0); };
-const fail = (code, message = code) => { process.stderr.write(`${JSON.stringify({ id, error: { code, message } })}\n`); process.exit(1); };
+const ok = (result) => { releaseStateLock(file); process.stdout.write(`${JSON.stringify({ id, result })}\n`); process.exit(0); };
+const text = (value) => { releaseStateLock(file); process.stdout.write(value); process.exit(0); };
+const fail = (code, message = code) => { releaseStateLock(file); process.stderr.write(`${JSON.stringify({ id, error: { code, message } })}\n`); process.exit(1); };
 const flag = (args, name) => { const index = args.indexOf(name); return index < 0 ? undefined : args[index + 1]; };
 
 // A spawned pane that has exited reads as done (exit 0) or unknown (anything else).
@@ -57,6 +58,7 @@ const settleExits = (value) => {
 	return value;
 };
 const fresh = () => settleExits(load());
+acquireStateLock(file);
 const state = fresh();
 state.calls = [...(state.calls ?? []), argv];
 state.panes ??= {};
@@ -172,6 +174,7 @@ if (group === "agent" && verb === "get") { hosted(args[0]); ok(agent(args[0])); 
 if (group === "agent" && verb === "wait") {
 	const timeout = Number(flag(args, "--timeout") ?? 0);
 	const started = Date.now();
+	releaseStateLock(file);
 	for (;;) {
 		const current = fresh().panes?.[args[0]];
 		if (!current || current.closed || !current.agent) fail("agent_not_running");
@@ -191,14 +194,22 @@ if (group === "pane" && verb === "read") {
 if (group === "pane" && verb === "run") {
 	// Runs the typed command line in the tab's cwd, as the pane's shell would.
 	const target = pane(args[0]);
+	const cwd = target.cwd;
+	const paneEnv = target.env ?? [];
+	releaseStateLock(file);
 	const { spawnSync } = await import("node:child_process");
-	const shell = spawnSync("sh", ["-c", args[1]], { cwd: target.cwd, encoding: "utf8", env: { ...process.env, ...Object.fromEntries((target.env ?? []).map((pair) => pair.split(/=(.*)/s).slice(0, 2))) } });
-	target.output += `$ ${args[1]}\n${shell.stdout}${shell.stderr}`;
-	save(state);
+	const shell = spawnSync("sh", ["-c", args[1]], { cwd, encoding: "utf8", env: { ...process.env, ...Object.fromEntries(paneEnv.map((pair) => pair.split(/=(.*)/s).slice(0, 2))) } });
+	acquireStateLock(file);
+	const latest = load();
+	const current = latest.panes?.[args[0]];
+	if (!current || current.closed) fail("pane_not_found");
+	current.output += `$ ${args[1]}\n${shell.stdout}${shell.stderr}`;
+	save(latest);
 	ok({});
 }
 if (group === "pane" && verb === "wait-output") {
 	const pattern = new RegExp(flag(args, "--regex"));
+	releaseStateLock(file);
 	for (;;) {
 		const current = load().panes?.[args[0]];
 		if (!current || current.closed) fail("pane_not_found");

@@ -2,9 +2,10 @@
 // real exec seam against tests/fixtures/fake-herdr-core/hc, whose state is a
 // JSON file, and stand-in Executor Hosts that answer only `--version`.
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { acquireStateLock, loadState, releaseStateLock, saveState } from "../fixtures/session-state-file";
 import { createHerdrCoreSessionProvider, encodeHerdrCoreHandle, type HerdrCoreProviderOptions } from "../../plugins/immune-brain/runtime/session/herdr_core_provider";
 import type { SessionHandle } from "../../plugins/immune-brain/runtime/session/supervised_session_port";
 import type { SessionSubject } from "./fake-herdr";
@@ -19,20 +20,26 @@ export function herdrCoreSubject(extraState: Record<string, unknown> = {}, optio
 	SessionSubject & { stateFile: string; env: Record<string, string> } {
 	const dir = mkdtempSync(join(tmpdir(), "imm-fake-hc-"));
 	const stateFile = join(dir, "state.json");
-	writeFileSync(stateFile, JSON.stringify({ terminals: {}, ...extraState }));
+	saveState(stateFile, { terminals: {}, ...extraState });
 	const env = {
 		...process.env,
 		PATH: `${FAKE_HERDR_CORE_DIR}${delimiter}${process.env.PATH ?? ""}`,
 		FAKE_HC_STATE: stateFile,
 		FAKE_HOST_VERSION: hostVersion,
 	} as Record<string, string>;
-	const read = () => JSON.parse(readFileSync(stateFile, "utf8"));
-	const write = (state: unknown) => writeFileSync(stateFile, JSON.stringify(state));
+	const read = () => loadState(stateFile);
+	const commit = <T>(fn: (state: ReturnType<typeof loadState>) => T): T => {
+		acquireStateLock(stateFile);
+		try {
+			const state = read();
+			const result = fn(state);
+			saveState(stateFile, state);
+			return result;
+		} finally { releaseStateLock(stateFile); }
+	};
 	const addressOf = (handle: SessionHandle) => decodeURIComponent(handle.slice("herdr-core:".length).split("/")[0]);
 	const update = (handle: SessionHandle, fn: (terminal: Record<string, unknown>) => void) => {
-		const state = read();
-		fn(state.terminals[addressOf(handle)]);
-		write(state);
+		commit(state => { fn(state.terminals[addressOf(handle)]); });
 	};
 	return {
 		stateFile,
@@ -46,14 +53,12 @@ export function herdrCoreSubject(extraState: Record<string, unknown> = {}, optio
 			setOutput: (handle, text) => update(handle, terminal => { terminal.output = text; }),
 			submitted: handle => read().terminals[addressOf(handle)]?.sends ?? [],
 			sessionCount: () => Object.keys(read().terminals).length,
-			blockNextStart: () => { const state = read(); state.initial_status = "blocked"; write(state); },
+			blockNextStart: () => { commit(state => { state.initial_status = "blocked"; }); },
 			// A live terminal of the user's own, which carries no session token.
-			foreignHandle: () => {
-				const state = read();
+			foreignHandle: () => commit(state => {
 				state.terminals.t99 = { name: "user-shell", labels: {}, state: "live", status: "idle", sends: [], keys: [], output: "" };
-				write(state);
 				return encodeHerdrCoreHandle({ address: "t99", token: "guessed" });
-			},
+			}),
 		},
 		cleanup: () => rmSync(dir, { recursive: true, force: true }),
 	};

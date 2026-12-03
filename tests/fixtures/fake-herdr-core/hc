@@ -6,18 +6,19 @@
 // {"error":{"kind","message","hint"}} on stderr with the kind's exit code.
 // Status is only what a program "reported" (set by the test). State lives in
 // the JSON file named by FAKE_HC_STATE; every argv is appended to `calls`.
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { acquireStateLock, loadState, releaseStateLock, saveState } from "../session-state-file.ts";
 
 const file = process.env.FAKE_HC_STATE;
 if (!file) { process.stderr.write("FAKE_HC_STATE is not set\n"); process.exit(3); }
-const load = () => existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
-const save = (state) => { writeFileSync(`${file}.${process.pid}.tmp`, JSON.stringify(state)); renameSync(`${file}.${process.pid}.tmp`, file); };
+const load = () => loadState(file);
+const save = (state) => saveState(file, state);
 const EXIT = { not_found: 3, needs_target: 7, blocked: 9, status_mismatch: 10, finished: 11 };
-const ok = (value) => { process.stdout.write(`${JSON.stringify(value)}\n`); process.exit(0); };
-const fail = (kind, message = kind) => { process.stderr.write(`${JSON.stringify({ error: { kind, message, hint: "" } })}\n`); process.exit(EXIT[kind] ?? 1); };
+const ok = (value) => { releaseStateLock(file); process.stdout.write(`${JSON.stringify(value)}\n`); process.exit(0); };
+const fail = (kind, message = kind) => { releaseStateLock(file); process.stderr.write(`${JSON.stringify({ error: { kind, message, hint: "" } })}\n`); process.exit(EXIT[kind] ?? 1); };
 const flag = (args, name) => { const index = args.indexOf(name); return index < 0 ? undefined : args[index + 1]; };
 
 const argv = process.argv.slice(2);
+acquireStateLock(file);
 const state = load();
 state.calls = [...(state.calls ?? []), argv];
 state.terminals ??= {};
@@ -68,6 +69,7 @@ if (verb === "send") {
 if (verb === "wait") {
 	const timeout = Number(flag(args, "--timeout") ?? state.default_wait_seconds ?? 180) * 1000;
 	const started = Date.now();
+	releaseStateLock(file);
 	for (;;) {
 		const t = load().terminals?.[args[0]];
 		if (!t) fail("not_found");
