@@ -77,6 +77,7 @@
     "plugins/immune-brain/runtime/v4_runtime.ts",
     "plugins/immune-brain/runtime/audit_stats.ts",
     "plugins/immune-brain/runtime/commands/kernel.ts",
+    "plugins/immune-brain/runtime/commands/kernel_*.ts",
     "plugins/immune-brain/runtime/kernel",
     "plugins/immune-brain/runtime/config",
     "plugins/immune-brain/runtime/authorization_operation.ts",

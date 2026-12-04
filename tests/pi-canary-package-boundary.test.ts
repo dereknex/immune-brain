@@ -147,7 +147,7 @@ describe("pi canary package boundary", () => {
 		// (retire-unattended-batch S2) and the default-off external approval CLI
 		// seam (ADR 0043 Slice 2).
 		expect([...entryCalls].sort()).toEqual([
-			"runtime/commands/kernel.ts",
+			"runtime/commands/kernel_command.ts",
 			"runtime/host-core/runtime.ts",
 		]);
 		// Pi reaches the entry only through HostRuntime: PiRuntime wraps it and
