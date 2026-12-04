@@ -13253,7 +13253,7 @@ async function runContinuationHookOutput(payload, root = tmpdir5()) {
 }
 
 // plugins/immune-brain/runtime/host-core/runtime.ts
-import { readFileSync as readFileSync18, realpathSync as realpathSync18, writeFileSync as writeFileSync9 } from "node:fs";
+import { readFileSync as readFileSync17, realpathSync as realpathSync18, writeFileSync as writeFileSync9 } from "node:fs";
 import { execFileSync as execFileSync14 } from "node:child_process";
 import { join as join23 } from "node:path";
 
@@ -13985,35 +13985,12 @@ function withSettleCommit(root, taskId, result, signalOrOptions) {
 
 // plugins/immune-brain/runtime/local_initiative.ts
 import { createHash as createHash21 } from "node:crypto";
-import { lstatSync as lstatSync14, readFileSync as readFileSync14 } from "node:fs";
-import { resolve as resolve15 } from "node:path";
+import { lstatSync as lstatSync14, readFileSync as readFileSync13 } from "node:fs";
+import { resolve as resolve17 } from "node:path";
 
-// plugins/immune-brain/runtime/github_issue_tracker.ts
+// plugins/immune-brain/runtime/github_issue_tracker_core.ts
 import { spawn as spawn2 } from "node:child_process";
-import { existsSync as existsSync10, readFileSync as readFileSync13 } from "node:fs";
-import { basename as basename4, relative as relative5, resolve as resolve14, sep as sep6 } from "node:path";
-
-// plugins/immune-brain/runtime/assurance/parent_completion.ts
-function isDelivered(root, taskId) {
-  const settled = readSettledTaskEvidence(root, taskId);
-  if (!settled || settled.proof.terminal_lifecycle !== "done")
-    return false;
-  return readTaskIntent(root, taskId, settled.record.intent_ref.path).content_hash === settled.record.intent_ref.content_hash;
-}
-function observeSettledParentCompletion(root, requiredTaskIds) {
-  if (!requiredTaskIds.length || new Set(requiredTaskIds).size !== requiredTaskIds.length)
-    throw new Error("Parent completion requires a non-empty, unique required Task list");
-  const delivered = requiredTaskIds.filter((taskId) => isDelivered(root, taskId));
-  const missing = requiredTaskIds.filter((taskId) => !delivered.includes(taskId));
-  return {
-    complete: missing.length === 0,
-    delivered_task_ids: delivered,
-    missing_task_ids: missing,
-    reason: missing.length ? `Required delivery is absent: ${missing.join(", ")}` : null
-  };
-}
-
-// plugins/immune-brain/runtime/github_issue_tracker.ts
+import { resolve as resolve14 } from "node:path";
 var CONTRACT = "immune_brain/github_issue_tracker_result/v1";
 var PROTOCOL_MARKER = "<!-- immune-brain-tracker:v1 -->";
 var KIND_INITIATIVE_MARKER = "<!-- immune-brain:kind=initiative -->";
@@ -14087,43 +14064,11 @@ function identifier(value, name) {
 function titleText(value) {
   return redactSecrets(value).replace(/\s+/g, " ");
 }
-function displayName(value, name, max) {
-  if (typeof value !== "string" || !value.trim())
-    throw new Error(`${name} is required: publish a bounded display name instead of the full goal text`);
-  if (/[[\]]/.test(value))
-    throw new Error(`${name} must not contain square brackets`);
-  return projectionText(value, name, max);
-}
 function issueTitle(value) {
   const title = titleText(value);
   if (title.length > MAX_TITLE_LENGTH)
     throw new Error(`GitHub Issue title must not exceed ${MAX_TITLE_LENGTH} characters: shorten the Planner display names`);
   return title;
-}
-function initiativeDisplayNames(projection) {
-  const missing = ["short_name", "title"].filter((field) => projection?.[field] === undefined);
-  if (missing.length)
-    throw new Error(`Initiative projection requires display names; missing ${missing.map((field) => `projection.${field}`).join(", ")}`);
-  return { shortName: displayName(projection?.short_name, "projection.short_name", MAX_DISPLAY_SHORT_NAME) };
-}
-function initiativeIssueTitle(initiativeId, projection) {
-  const { shortName } = initiativeDisplayNames(projection);
-  const title = displayName(projection?.title, "projection.title", MAX_DISPLAY_TITLE);
-  return issueTitle(`[${shortName}] ${title}`);
-}
-function taskDisplayNames(operation) {
-  const projection = operation.projection;
-  if (projection?.short_name === undefined || projection.title === undefined || projection.slice_ordinal === undefined)
-    throw new Error(`Task ${operation.task_id} requires projection.short_name, projection.title, and projection.slice_ordinal display names`);
-  return {
-    shortName: displayName(projection.short_name, "projection.short_name", MAX_DISPLAY_SHORT_NAME),
-    title: displayName(projection.title, "projection.title", MAX_DISPLAY_TITLE),
-    ordinal: projection.slice_ordinal
-  };
-}
-function taskIssueTitle(operation) {
-  const { shortName, title } = taskDisplayNames(operation);
-  return issueTitle(`[${shortName}] ${operation.slice_id} ${title}`);
 }
 function desiredTaskLabels(operation) {
   return (operation.projection?.blocked_by ?? []).length ? [READY_FOR_AGENT_LABEL, BLOCKED_LABEL] : [READY_FOR_AGENT_LABEL];
@@ -14520,6 +14465,64 @@ async function observeGithubInitiative(root, initiativeId, gh = createGhTranspor
     tasks: observed
   };
 }
+// plugins/immune-brain/runtime/github_issue_tracker_operations.ts
+import { basename as basename4, relative as relative5, resolve as resolve16, sep as sep6 } from "node:path";
+
+// plugins/immune-brain/runtime/assurance/parent_completion.ts
+function isDelivered(root, taskId) {
+  const settled = readSettledTaskEvidence(root, taskId);
+  if (!settled || settled.proof.terminal_lifecycle !== "done")
+    return false;
+  return readTaskIntent(root, taskId, settled.record.intent_ref.path).content_hash === settled.record.intent_ref.content_hash;
+}
+function observeSettledParentCompletion(root, requiredTaskIds) {
+  if (!requiredTaskIds.length || new Set(requiredTaskIds).size !== requiredTaskIds.length)
+    throw new Error("Parent completion requires a non-empty, unique required Task list");
+  const delivered = requiredTaskIds.filter((taskId) => isDelivered(root, taskId));
+  const missing = requiredTaskIds.filter((taskId) => !delivered.includes(taskId));
+  return {
+    complete: missing.length === 0,
+    delivered_task_ids: delivered,
+    missing_task_ids: missing,
+    reason: missing.length ? `Required delivery is absent: ${missing.join(", ")}` : null
+  };
+}
+
+// plugins/immune-brain/runtime/github_issue_tracker_bodies.ts
+import { existsSync as existsSync10 } from "node:fs";
+import { resolve as resolve15 } from "node:path";
+function displayName(value, name, max) {
+  if (typeof value !== "string" || !value.trim())
+    throw new Error(`${name} is required: publish a bounded display name instead of the full goal text`);
+  if (/[[\]]/.test(value))
+    throw new Error(`${name} must not contain square brackets`);
+  return projectionText(value, name, max);
+}
+function initiativeDisplayNames(projection) {
+  const missing = ["short_name", "title"].filter((field) => projection?.[field] === undefined);
+  if (missing.length)
+    throw new Error(`Initiative projection requires display names; missing ${missing.map((field) => `projection.${field}`).join(", ")}`);
+  return { shortName: displayName(projection?.short_name, "projection.short_name", MAX_DISPLAY_SHORT_NAME) };
+}
+function initiativeIssueTitle(initiativeId, projection) {
+  const { shortName } = initiativeDisplayNames(projection);
+  const title = displayName(projection?.title, "projection.title", MAX_DISPLAY_TITLE);
+  return issueTitle(`[${shortName}] ${title}`);
+}
+function taskDisplayNames(operation) {
+  const projection = operation.projection;
+  if (projection?.short_name === undefined || projection.title === undefined || projection.slice_ordinal === undefined)
+    throw new Error(`Task ${operation.task_id} requires projection.short_name, projection.title, and projection.slice_ordinal display names`);
+  return {
+    shortName: displayName(projection.short_name, "projection.short_name", MAX_DISPLAY_SHORT_NAME),
+    title: displayName(projection.title, "projection.title", MAX_DISPLAY_TITLE),
+    ordinal: projection.slice_ordinal
+  };
+}
+function taskIssueTitle(operation) {
+  const { shortName, title } = taskDisplayNames(operation);
+  return issueTitle(`[${shortName}] ${operation.slice_id} ${title}`);
+}
 async function confirmBlockedBy(root, gh, operation, repository, childNumber, blockers) {
   const ids = await readBlockedByIds(root, gh, operation, repository, childNumber);
   if (!Array.isArray(ids))
@@ -14552,7 +14555,7 @@ async function attachBlockedBy(root, gh, operation, repository, childNumber, blo
   return confirmed;
 }
 function carrierConflict(root, operation, initiativeId) {
-  if (!existsSync10(resolve14(root, "docs", "initiatives", `${initiativeId}.md`)))
+  if (!existsSync10(resolve15(root, "docs", "initiatives", `${initiativeId}.md`)))
     return null;
   return result(operation, "permanent_failure", `Initiative carrier conflict: docs/initiatives/${initiativeId}.md already owns this slug locally; remove the duplicate carrier before using the GitHub projection`);
 }
@@ -14949,58 +14952,6 @@ async function closeTerminalIssue(root, gh, operation, source, issue, lookup) {
     return result(operation.op, "updated", "terminal Task Issue closure confirmed", found.issue);
   return close.exit_code !== 0 ? ghFailure(operation.op, close, "terminal Issue closure failed") : result(operation.op, "retryable_failure", "terminal Issue closure did not converge", found.issue);
 }
-async function markChildTerminal(root, gh, operation, source) {
-  const lookup = (issues) => taskLookup(issues, source.repository.id, operation.task_id);
-  const found = lookup(source.issues);
-  if (found.kind === "missing")
-    return result(operation.op, "already_current", "Task has no opted-in tracker association");
-  if (found.kind === "ambiguous")
-    return result(operation.op, "ambiguous_remote_state", found.message);
-  const issue = found.issue;
-  const ownership = await confirmTerminalOwnership(root, gh, operation.op, source, issue);
-  if (!("owned" in ownership))
-    return ownership;
-  const existingEvent = issueTerminalEventId(issue.body);
-  const redelivery = operation.phase === "done" && issue.state === "closed" && issue.state_reason === "not_planned";
-  if (existingEvent === "multiple" || existingEvent === "malformed" || existingEvent !== null && existingEvent !== operation.terminal_event_id && !redelivery)
-    return result(operation.op, "ambiguous_remote_state", "terminal Issue conflicts with authoritative settlement", issue);
-  const desiredReason = operation.phase === "done" ? "completed" : "not_planned";
-  if (existingEvent === operation.terminal_event_id) {
-    if (issue.state === "closed" && !redelivery)
-      return issue.state_reason === desiredReason ? result(operation.op, "already_current", "terminal Task Issue is current", issue) : result(operation.op, "ambiguous_remote_state", "closed Issue reason conflicts with authoritative settlement", issue);
-    return closeTerminalIssue(root, gh, operation, source, issue, lookup);
-  }
-  if (issue.state === "closed" && existingEvent === null)
-    return result(operation.op, "ambiguous_remote_state", "a manually closed nonterminal Task Issue is preserved and never reopened automatically", issue);
-  const body = existingEvent === null ? issue.body : issue.body.slice(0, -terminalSuffix(existingEvent).length);
-  const updated = `${body.trimEnd()}${terminalSuffix(operation.terminal_event_id)}`;
-  const oversized = bodyLimitFailure(operation.op, updated);
-  if (oversized)
-    return oversized;
-  const edited = await gh.run([
-    "issue",
-    "edit",
-    String(issue.number),
-    "--repo",
-    source.repository.name_with_owner,
-    "--body-file",
-    "-"
-  ], { cwd: root, stdin: updated });
-  if (edited.exit_code !== 0 || edited.output_exceeded)
-    return ghFailure(operation.op, edited, "terminal marker publication failed");
-  const refreshed = await snapshot(root, gh, operation.op);
-  if ("contract" in refreshed)
-    return refreshed;
-  const reread = lookup(refreshed.issues);
-  if (reread.kind === "ambiguous")
-    return result(operation.op, "ambiguous_remote_state", reread.message);
-  if (reread.kind === "missing" || countLiteral(reread.issue.body, terminalMarker(operation.terminal_event_id)) !== 1)
-    return result(operation.op, "retryable_failure", "terminal marker publication could not be confirmed");
-  const refreshedOwnership = await confirmTerminalOwnership(root, gh, operation.op, refreshed, reread.issue);
-  if (!("owned" in refreshedOwnership))
-    return refreshedOwnership;
-  return closeTerminalIssue(root, gh, operation, refreshed, reread.issue, lookup);
-}
 async function closeParentWhenComplete(root, gh, operation, source, childResult) {
   const child = taskLookup(source.issues, source.repository.id, operation.task_id);
   if (child.kind !== "found")
@@ -15070,12 +15021,6 @@ async function closeParentWhenComplete(root, gh, operation, source, childResult)
     return retry(failed.message, failed.status);
   }
   return retry("closure did not converge");
-}
-async function markTerminal(root, gh, operation, source) {
-  const terminal = await markChildTerminal(root, gh, operation, source);
-  if (operation.phase !== "done" || terminal.status !== "updated" && terminal.status !== "already_current" || !terminal.association_found)
-    return terminal;
-  return closeParentWhenComplete(root, gh, operation, source, terminal);
 }
 function normalizedList(value, name, max = 2000) {
   if (value === undefined)
@@ -15193,6 +15138,66 @@ function validateOperation(operation) {
     terminal_event_id: terminalEvent(operation.terminal_event_id)
   };
 }
+
+// plugins/immune-brain/runtime/github_issue_tracker_operations.ts
+async function markChildTerminal(root, gh, operation, source) {
+  const lookup = (issues) => taskLookup(issues, source.repository.id, operation.task_id);
+  const found = lookup(source.issues);
+  if (found.kind === "missing")
+    return result(operation.op, "already_current", "Task has no opted-in tracker association");
+  if (found.kind === "ambiguous")
+    return result(operation.op, "ambiguous_remote_state", found.message);
+  const issue = found.issue;
+  const ownership = await confirmTerminalOwnership(root, gh, operation.op, source, issue);
+  if (!("owned" in ownership))
+    return ownership;
+  const existingEvent = issueTerminalEventId(issue.body);
+  const redelivery = operation.phase === "done" && issue.state === "closed" && issue.state_reason === "not_planned";
+  if (existingEvent === "multiple" || existingEvent === "malformed" || existingEvent !== null && existingEvent !== operation.terminal_event_id && !redelivery)
+    return result(operation.op, "ambiguous_remote_state", "terminal Issue conflicts with authoritative settlement", issue);
+  const desiredReason = operation.phase === "done" ? "completed" : "not_planned";
+  if (existingEvent === operation.terminal_event_id) {
+    if (issue.state === "closed" && !redelivery)
+      return issue.state_reason === desiredReason ? result(operation.op, "already_current", "terminal Task Issue is current", issue) : result(operation.op, "ambiguous_remote_state", "closed Issue reason conflicts with authoritative settlement", issue);
+    return closeTerminalIssue(root, gh, operation, source, issue, lookup);
+  }
+  if (issue.state === "closed" && existingEvent === null)
+    return result(operation.op, "ambiguous_remote_state", "a manually closed nonterminal Task Issue is preserved and never reopened automatically", issue);
+  const body = existingEvent === null ? issue.body : issue.body.slice(0, -terminalSuffix(existingEvent).length);
+  const updated = `${body.trimEnd()}${terminalSuffix(operation.terminal_event_id)}`;
+  const oversized = bodyLimitFailure(operation.op, updated);
+  if (oversized)
+    return oversized;
+  const edited = await gh.run([
+    "issue",
+    "edit",
+    String(issue.number),
+    "--repo",
+    source.repository.name_with_owner,
+    "--body-file",
+    "-"
+  ], { cwd: root, stdin: updated });
+  if (edited.exit_code !== 0 || edited.output_exceeded)
+    return ghFailure(operation.op, edited, "terminal marker publication failed");
+  const refreshed = await snapshot(root, gh, operation.op);
+  if ("contract" in refreshed)
+    return refreshed;
+  const reread = lookup(refreshed.issues);
+  if (reread.kind === "ambiguous")
+    return result(operation.op, "ambiguous_remote_state", reread.message);
+  if (reread.kind === "missing" || countLiteral(reread.issue.body, terminalMarker(operation.terminal_event_id)) !== 1)
+    return result(operation.op, "retryable_failure", "terminal marker publication could not be confirmed");
+  const refreshedOwnership = await confirmTerminalOwnership(root, gh, operation.op, refreshed, reread.issue);
+  if (!("owned" in refreshedOwnership))
+    return refreshedOwnership;
+  return closeTerminalIssue(root, gh, operation, refreshed, reread.issue, lookup);
+}
+async function markTerminal(root, gh, operation, source) {
+  const terminal = await markChildTerminal(root, gh, operation, source);
+  if (operation.phase !== "done" || terminal.status !== "updated" && terminal.status !== "already_current" || !terminal.association_found)
+    return terminal;
+  return closeParentWhenComplete(root, gh, operation, source, terminal);
+}
 async function runGithubTrackerOperation(root, input, gh = createGhTransport()) {
   let operation;
   try {
@@ -15200,7 +15205,7 @@ async function runGithubTrackerOperation(root, input, gh = createGhTransport()) 
   } catch (error) {
     return result(input.op, "permanent_failure", error instanceof Error ? error.message : String(error));
   }
-  const absoluteRoot = resolve14(root);
+  const absoluteRoot = resolve16(root);
   if (operation.op !== "mark-terminal") {
     const conflict = carrierConflict(absoluteRoot, operation.op, operation.initiative_id);
     if (conflict)
@@ -15229,7 +15234,6 @@ function issueTerminalEventId(body) {
     return "malformed";
   return eventId;
 }
-
 // plugins/immune-brain/runtime/local_initiative.ts
 var ID_PATTERN2 = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 var SLICE_HEADING = /^##\s+([^\s:]+)\s*:/;
@@ -15240,7 +15244,7 @@ function localInitiativePath(initiativeSlug) {
   return `docs/initiatives/${initiativeSlug}.md`;
 }
 function hasLocalInitiative(root, initiativeSlug) {
-  const stat = lstatSync14(resolve15(root, localInitiativePath(initiativeSlug)), { throwIfNoEntry: false });
+  const stat = lstatSync14(resolve17(root, localInitiativePath(initiativeSlug)), { throwIfNoEntry: false });
   if (!stat)
     return false;
   if (!stat.isFile())
@@ -15259,7 +15263,7 @@ function observeLocalInitiative(root, initiativeSlug) {
   const slices = [];
   let inTasks = false;
   let fence = false;
-  for (const raw of readFileSync14(resolve15(root, path), "utf8").split(/\r?\n/)) {
+  for (const raw of readFileSync13(resolve17(root, path), "utf8").split(/\r?\n/)) {
     const line = raw.trim();
     if (line.startsWith("```")) {
       fence = !fence;
@@ -15555,9 +15559,9 @@ import { execFileSync as execFileSync11 } from "node:child_process";
 // plugins/immune-brain/runtime/assurance/delivery_workspace.ts
 import { execFileSync as execFileSync10 } from "node:child_process";
 import { createHash as createHash22 } from "node:crypto";
-import { chmodSync as chmodSync2, lstatSync as lstatSync15, mkdirSync as mkdirSync7, mkdtempSync as mkdtempSync3, readdirSync as readdirSync7, readFileSync as readFileSync15, readlinkSync as readlinkSync2, realpathSync as realpathSync16, rmSync as rmSync9 } from "node:fs";
+import { chmodSync as chmodSync2, lstatSync as lstatSync15, mkdirSync as mkdirSync7, mkdtempSync as mkdtempSync3, readdirSync as readdirSync7, readFileSync as readFileSync14, readlinkSync as readlinkSync2, realpathSync as realpathSync16, rmSync as rmSync9 } from "node:fs";
 import { tmpdir as tmpdir7 } from "node:os";
-import { dirname as dirname11, isAbsolute as isAbsolute11, join as join20, parse, relative as relative6, resolve as resolve16, sep as sep7 } from "node:path";
+import { dirname as dirname11, isAbsolute as isAbsolute11, join as join20, parse, relative as relative6, resolve as resolve18, sep as sep7 } from "node:path";
 
 class DeliveryWorkspaceError extends Error {
   constructor(message) {
@@ -15704,7 +15708,7 @@ function workspaceFiles(root, dir = root, result = Object.create(null)) {
       result[rel] = `${stat.mode & 4095}:directory`;
       workspaceFiles(root, path, result);
     } else if (stat.isFile())
-      result[rel] = `${stat.mode & 4095}:${createHash22("sha256").update(readFileSync15(path)).digest("hex")}`;
+      result[rel] = `${stat.mode & 4095}:${createHash22("sha256").update(readFileSync14(path)).digest("hex")}`;
     else
       throw new DeliveryWorkspaceError("delivery contains an unsupported filesystem entry");
   }
@@ -15768,7 +15772,7 @@ function materializeDeliveryWorkspace(sourceRoot, tree, parent = tmpdir7()) {
     if (!GIT_OBJECT_ID4.test(commit))
       throw new DeliveryWorkspaceError("delivery commit write failed");
     git3(dest, ["init", "-q"]);
-    git3(dest, ["fetch", "--depth=1", `file://${resolve16(sourceRoot)}`, `${commit}:refs/heads/delivery`]);
+    git3(dest, ["fetch", "--depth=1", `file://${resolve18(sourceRoot)}`, `${commit}:refs/heads/delivery`]);
     git3(dest, ["checkout", "-q", "delivery"]);
     const got = git3(dest, ["rev-parse", "HEAD^{tree}"]);
     if (got !== tree)
@@ -16077,12 +16081,12 @@ function deriveAuthorizationOperation(input) {
 
 // plugins/immune-brain/runtime/staged_intent.ts
 import { execFileSync as execFileSync12 } from "node:child_process";
-import { readFileSync as readFileSync16, writeFileSync as writeFileSync7 } from "node:fs";
+import { readFileSync as readFileSync15, writeFileSync as writeFileSync7 } from "node:fs";
 import { join as join21 } from "node:path";
 function captureStagedIntent(root, relativePath) {
   return {
     path: relativePath,
-    bytes: readFileSync16(join21(root, relativePath)),
+    bytes: readFileSync15(join21(root, relativePath)),
     index_state: execFileSync12("git", ["ls-files", "--stage", "-z", "--", relativePath], {
       cwd: root,
       stdio: ["ignore", "pipe", "pipe"]
@@ -16102,7 +16106,7 @@ function restoreStagedIntent(root, snapshot) {
       stdio: ["pipe", "ignore", "pipe"]
     });
   }
-  const restoredBytes = readFileSync16(join21(root, snapshot.path));
+  const restoredBytes = readFileSync15(join21(root, snapshot.path));
   if (!restoredBytes.equals(snapshot.bytes)) {
     throw new Error("failed to restore prior intent bytes");
   }
@@ -16121,9 +16125,9 @@ function restoreStagedIntent(root, snapshot) {
 
 // plugins/immune-brain/runtime/assurance/cli_review.ts
 import { execFileSync as execFileSync13 } from "node:child_process";
-import { accessSync as accessSync3, constants as constants7, existsSync as existsSync11, readFileSync as readFileSync17, realpathSync as realpathSync17, rmSync as rmSync10, writeFileSync as writeFileSync8 } from "node:fs";
+import { accessSync as accessSync3, constants as constants7, existsSync as existsSync11, readFileSync as readFileSync16, realpathSync as realpathSync17, rmSync as rmSync10, writeFileSync as writeFileSync8 } from "node:fs";
 import { createHash as createHash24 } from "node:crypto";
-import { delimiter as delimiter2, dirname as dirname12, join as join22, resolve as resolve17 } from "node:path";
+import { delimiter as delimiter2, dirname as dirname12, join as join22, resolve as resolve19 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 var REVIEW_PROFILE_RECOVERY = "Set `agents.reviewer` (a user `agents.profiles` name, `host[:model][@effort]` or { host, model?, effort? }) in the user or project configuration, then call `advance_assurance`";
 var REVIEW_BINARY = {
@@ -16134,7 +16138,7 @@ var REVIEW_BINARY = {
 var REVIEW_CONTRACT_NAME = "authority-review.md";
 function reviewContractPrompt(slot, moduleDir) {
   const contractPath = join22(slot.directory, REVIEW_CONTRACT_NAME);
-  writeFileSync8(contractPath, readFileSync17(resolveAuthorityReviewPromptPath(moduleDir), "utf8"), { encoding: "utf8", flag: "wx" });
+  writeFileSync8(contractPath, readFileSync16(resolveAuthorityReviewPromptPath(moduleDir), "utf8"), { encoding: "utf8", flag: "wx" });
   return `Read the authority-review contract at ${contractPath} and the per-task review brief at ${slot.brief}, follow every rule in the contract, and return your structured JSON verdict.`;
 }
 function verificationInstruction(packetPath) {
@@ -16263,7 +16267,7 @@ function workspaceSnapshotSegment(root) {
   try {
     canonical = realpathSync17(root);
   } catch {
-    canonical = resolve17(root);
+    canonical = resolve19(root);
   }
   return createHash24("sha256").update(canonical).digest("hex").slice(0, 16);
 }
@@ -16389,7 +16393,7 @@ function sessionSpec(transport, label, input) {
 function sessionAwaitOutcome(awaitRecord) {
   let record;
   try {
-    record = JSON.parse(readFileSync17(awaitRecord, "utf8"));
+    record = JSON.parse(readFileSync16(awaitRecord, "utf8"));
   } catch {
     return null;
   }
@@ -16425,12 +16429,12 @@ function receiptInstruction(host, slotId, output) {
 }
 function resolveAuthorityReviewPromptPath(moduleDir = dirname12(fileURLToPath4(import.meta.url))) {
   const candidates = [
-    resolve17(moduleDir, "../prompts/authority-review.md"),
-    resolve17(moduleDir, "../../runtime/prompts/authority-review.md"),
-    resolve17(moduleDir, "../role-prompts/authority-review.md"),
-    resolve17(moduleDir, "../../dist/role-prompts/authority-review.md"),
-    resolve17(moduleDir, "runtime/prompts/authority-review.md"),
-    resolve17(moduleDir, "dist/role-prompts/authority-review.md")
+    resolve19(moduleDir, "../prompts/authority-review.md"),
+    resolve19(moduleDir, "../../runtime/prompts/authority-review.md"),
+    resolve19(moduleDir, "../role-prompts/authority-review.md"),
+    resolve19(moduleDir, "../../dist/role-prompts/authority-review.md"),
+    resolve19(moduleDir, "runtime/prompts/authority-review.md"),
+    resolve19(moduleDir, "dist/role-prompts/authority-review.md")
   ];
   for (const candidate of candidates) {
     if (existsSync11(candidate))
@@ -16684,7 +16688,7 @@ async function executeOrdinaryKernelOperation(input) {
   const nextScope = operation.op === "revise_intent" ? operation.next_intent.scope_hint : undefined;
   const isLocal = isLocalIntentPath(priorIntent.intent_ref.path);
   const sidecar = join23(root, priorIntent.intent_ref.path);
-  const priorBytes = operation.op === "revise_intent" ? readFileSync18(sidecar) : null;
+  const priorBytes = operation.op === "revise_intent" ? readFileSync17(sidecar) : null;
   const priorStaged = priorBytes !== null && !isLocal ? captureStagedIntent(root, priorIntent.intent_ref.path) : null;
   try {
     if (priorBytes) {
@@ -17537,7 +17541,7 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
       content_hash: nextIntentHash
     } : undefined;
     const sidecar = nextIntent ? join23(this.cwd, priorIntent.intent_ref.path) : undefined;
-    const priorLocalBytes = sidecar && isLocal ? readFileSync18(sidecar) : null;
+    const priorLocalBytes = sidecar && isLocal ? readFileSync17(sidecar) : null;
     const stagedSnapshot = sidecar && !isLocal ? captureStagedIntent(this.cwd, priorIntent.intent_ref.path) : undefined;
     const restoreStagedIntent2 = () => {
       if (stagedSnapshot) {
