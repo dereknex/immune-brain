@@ -146,6 +146,13 @@ describe("current Pi-only contracts", () => {
       }
       expect(content).toContain("## Initiatives");
       expect(content).toContain("adr/0043-loop-daemon-freeze-and-extraction.md");
+      // v12 behavior: serial in-place Initiative drive, retired_key warnings, local intents and SQLite audit export.
+      for (const token of ["/drive <Initiative>", "retired_key", ".imm/state/intents/", "audit_export: \"git\""]) {
+        expect({ path, token, present: content.includes(token) }).toEqual({ path, token, present: true });
+      }
+      for (const stale of ["keys report `config_invalid`", "键报告 `config_invalid`", "not packaged", "不随包发布的轻量独立示例", "must be **Git-tracked** before enrollment", "必须在 enrollment 前 **Git-tracked**"]) {
+        expect({ path, stale, present: content.includes(stale) }).toEqual({ path, stale, present: false });
+      }
     }
     const chinese = readFileSync(resolve(ROOT, "docs/README.zh-CN.md"), "utf8");
     for (const token of ["串行批次", "单分支串行", "单工作区串行", "在一个 batch 分支上串行", "在同一 Host 串行执行"]) {

@@ -14,7 +14,7 @@ Immune-Brain 为 AI 编程工具（**Pi**、**Claude Code** 与 **Antigravity**�
 - **需要严谨时显式启用** — 遇到复杂功能开发或高保证任务时，显式调用 `draw-up` 或 `drive`。
 - **计划变为可追踪的任务**（`TaskIntent` + `TaskRecord`） — 进度落盘持久化（Git + `.imm/`），会话重启或上下文清理后仍可无缝恢复。
 - **质量由代码强制保障** — 自动化 QA 验收与隔离式 Reviewer 审查必须通过，任务才会结算完成。
-- **Initiative 按单个 Child 原地逐个推进** — 每个 Child 都在当前 worktree 中经由各自的宿主原生确认完成准入、QA、Review 与结算；无人值守批次运行已退役。
+- **Initiative 原地逐个推进** — `/drive <Initiative>` 在一次前置原生确认后，于当前分支依次执行就绪的非 `critical` Slice，不新建 worktree、不 push；每个 Slice 独立完成 QA、Review、结算，并按其 scoped 路径提交。无人值守后台批次运行仍已退役。
 
 Pi、Claude Code 与 Antigravity（`plugins/immune-brain-antigravity/`）是支持的宿主。未声明的适配器仍不受支持。Claude Code 最低版本为 `2.1.236`（已通过交互式 server-initiated MCP elicitation 验证；`herdr-core` OSC 7501 状态要求 `2.1.295`；CI L1 E2E 锁定版本见 [`tests/e2e/hosts.json`](../tests/e2e/hosts.json)）。当前真实 Host 证据见 `docs/verification/claude-native-elicitation-authority-conformance.md`；历史报告归档于 `docs/verification/archive/`；Antigravity 的 Review 边界与原生 gate 行为见 [Antigravity 插件 README](../plugins/immune-brain-antigravity/README.md)。
 
@@ -136,7 +136,7 @@ Planner 会在 `docs/plans/` 生成 `TaskIntent` 与 living Spec（锁定文件�
 - 调度 Executor 仅在锁定的 scope 范围内编写代码。
 - 自动运行确定性 QA 验收命令。
 - 对 material/critical 任务分发隔离的 Reviewer 子代理审查代码。
-- 全部通过后落盘结算凭证至 `.imm/audit/<task-id>/`，任务完成。
+- 全部通过后将结算凭证写入 `.imm/state/kernel.sqlite`（配置 `audit_export: "git"` 时写入 `.imm/audit/<task-id>/`），任务完成。
 
 ---
 
@@ -151,7 +151,7 @@ Immune-Brain 提供两种清晰的工作模式：日常轻量编码走 **Host-na
 | 目标明确，需要正规计划与规格 | `/draw-up` "规划一下深色模式功能" | → `draw-up` 产出 `TaskIntent` + Spec，包含可执行验收条件 |
 | 计划已确认，准备执行与验证 | `/drive` | → Executor 在范围内实现 → 确定性 QA 验收 → 隔离 Review 审查 → 任务结算 |
 | 会话中断或需恢复未完成任务 | `/drive` | → 从磁盘状态（`.imm/`）无缝恢复，以 Kernel projection 为准 |
-| 多任务 Initiative 已就绪待实现 | 按顺序逐个执行 `/drive <Child Issue>` | → 在前置任务结算后于当前 worktree 原地准入并推进单个 Child；不再提供无人值守批次 |
+| 多任务 Initiative 已就绪待实现 | `/drive <Initiative>`（或用 `/drive <Child Issue>` 只推进单个 Slice） | → 一次前置确认后在当前分支原地依次执行就绪的非 `critical` Slice，结算即提交；遇 QA 失败、rework、hook 失败或 `critical` Slice 立即停止 |
 | 跨 Host 协作（Claude 规划 + Pi 编码） | 在 Claude Code 中调 `/draw-up`，切到 Pi 输入 `/drive` | → Spec 与 TaskIntent 共享于 Git，Pi 原生弹窗准入并执行 QA/Review 闭环 |
 | 需要对 GitHub PR 做评审并发送反馈 | 对该 PR 或分支使用 `/pr-review` | → 独立 PR 评审：按架构分层分发子代理、过三道门核验阻塞项并自动发送远端 review feedback |
 | PR 被评论 / CI 挂了 | 对该 PR 使用 `/fix-pr` | → 独立修复：在当前 PR 内针对性修复，不创建新 managed 任务 |
@@ -194,7 +194,7 @@ Immune-Brain 的核心状态与契约完全去会话化（Session-neutral），�
      - Executor 角色严格在 `scope_hint` 限定的文件内编写代码。
      - Kernel 自动运行 acceptance 命令进行确定性 QA 验收，不依赖口头汇报。
      - 若为 `material` 或 `critical` 任务，自动调度前台 Reviewer 审查。
-     - 验证全部通过后，Kernel 原子落盘证据至 `.imm/audit/<task-id>/` 并释放工作区锁定。
+     - 验证全部通过后，Kernel 原子落盘终态证据至 `.imm/state/kernel.sqlite`（仅 `audit_export: "git"` 时写入 `.imm/audit/<task-id>/`）并释放工作区锁定。
 3. **为什么可以无缝切换？**
    - **状态落盘，解耦会话**：所有任务契约（TaskIntent）、设计规格（Spec）和执行状态（`.imm/state/kernel.sqlite`）均持久化在磁盘上，不绑定任何特定 AI 会话的上下文。
    - **双向断点恢复**：无论在哪个 Host 暂停或关闭会话，随时可以在 Pi 或 Claude Code 中重新输入 `/drive` 无缝恢复，Kernel projection 确保进度与证据不丢失。
@@ -238,11 +238,11 @@ Immune-Brain 能够在工程进入实施阶段后提供坚不可摧的确定性�
 
 ### 为什么推荐用 `grill-me` 代替 `clarify` 进行决策确认
 
-虽然 Immune-Brain 提供独立的 `clarify` 示例（`examples/standalone-skills/`，不随包发布），`draw-up` 也会内联澄清实质歧义，但面对非平凡业务功能、重大架构调整或安全敏感边界时，**强烈推荐使用 `/grill-me` 作为前置决策工具**：
+虽然 Immune-Brain 随包提供独立的 `clarify` Skill，`draw-up` 也会内联澄清实质歧义，但面对非平凡业务功能、重大架构调整或安全敏感边界时，**强烈推荐使用 `/grill-me` 作为前置决策工具**：
 
-| 维度 | 独立 `clarify` 示例 | 上游 `/grill-me` (`mattpocock/skills`) | 组合推荐姿态 |
+| 维度 | 随包 `clarify` Skill | 上游 `/grill-me` (`mattpocock/skills`) | 组合推荐姿态 |
 |---|---|---|---|
-| **生态与安装** | 从 `examples/standalone-skills/` 复制（不随包发布） | 来自 `mattpocock/skills` 生态（`npx skills@latest add mattpocock/skills --skill grill-me`） | 由 `/grill-me` 担任上游思想对齐者，Immune-Brain 掌管下游确定性工程闭环 |
+| **生态与安装** | 随包发布的 Host-native 独立 Skill | 来自 `mattpocock/skills` 生态（`npx skills@latest add mattpocock/skills --skill grill-me`） | 由 `/grill-me` 担任上游思想对齐者，Immune-Brain 掌管下游确定性工程闭环 |
 | **交互模式** | 结构化问题框架梳理；批量发问；只读概览 | 单轮迭代式、高压苏格拉底式追问；沿设计树逐项穷尽推演 | `/grill-me` 主动质疑开发者的盲目假设，拒绝模糊妥协 |
 | **推演纪律** | 优先查阅仓库代码，提炼顶层目标与约束风险 | 优先查阅仓库代码，针对每个决策点主动提供带倾向的推荐方案 | 彻底消除“氛围感盲写”（vibe coding），在上游将设计决策压成确定性共识 |
 | **产出形态** | 只读的 `brainstorm_framing` 总结块 | 遍历并收敛完成的完整设计树决策集合 | 将确认后的决策清单无缝输入给 `/draw-up` 转化为机器契约 |
@@ -279,7 +279,7 @@ npx skills@latest add mattpocock/skills
    - **Executor**：严格在 `scope_hint` 文件信封内编写代码，任何物理逃逸直接 fail-closed 阻断。
    - **确定性 QA 引擎**：Kernel 直接前台拉起子进程执行 `bun test`，以真实退出码 0 判定胜负，拒绝口头汇报。
    - **隔离 Reviewer 审查**：针对 `material`/`critical` 任务，调度独立的只读审查子代理基于 Git blob 制品严格审计。
-   - **结算归档**：Kernel 原子落盘证据至 `.imm/audit/<task-id>/` 并释放工作区锁。
+   - **结算归档**：Kernel 原子落盘终态证据（默认 SQLite，`audit_export: "git"` 时为 `.imm/audit/<task-id>/`）并释放工作区锁。
 
 ---
 
@@ -304,7 +304,7 @@ npx skills@latest add mattpocock/skills
      - Executor 在 `scope_hint` 限定范围内编写代码。
      - Kernel 真机拉起沙箱执行 `bun test tests/webhook-dispatcher.test.ts`，验证退出码为 `0`。
      - 隔离的 Reviewer 子代理审计 Git blob，核实无任何越界改动并检查异常处理规范。
-     - Kernel 原子落盘凭据至 `.imm/audit/<task-id>/`。
+     - Kernel 原子落盘凭据至 `.imm/state/kernel.sqlite`（`audit_export: "git"` 时为 `.imm/audit/<task-id>/`）。
 
 ### 案例 2：关键架构重构 — CAS 状态机存储引擎迁移（v1 → v2）
 
@@ -481,7 +481,7 @@ Executor、QA、Review、Compounder 等为 `drive` 内部调度的角色，无�
 - **触发方式：** 显式调用 `/draw-up` 或明确提出规划请求。
 - **职责：** 编写或修订 `TaskIntent` 文件（`docs/plans/`）与 living Spec（`docs/specs/`） — 划定文件范围（`scope_hint`）、风险等级与验收条件。对于多任务 Initiative，负责按依赖顺序和粒度拆解为 parent/child TaskIntent。
 - **边界：** 不编写业务实现代码、不经 revision 流程不覆盖已 Enrolled 的 TaskIntent，不擅自赋予执行权限 — 仅当前 Host 原生确认窗口具备授权能力。
-- **产出：** 纳入 Git 版本控制、等待 Enrollment 确认的 `TaskIntent`。
+- **产出：** 已校验、等待 Enrollment 的 `TaskIntent`（Git-tracked 的 `docs/plans/`，或本地非跟踪的 `.imm/state/intents/`）。
 
 #### `drive` — Managed 执行与质量保障
 
@@ -489,7 +489,7 @@ Executor、QA、Review、Compounder 等为 `drive` 内部调度的角色，无�
 - **职责：** 通过前台 Tool 驱动任务端到端闭环 — Executor 仅在冻结的 scope 内修改代码，确定性 QA 逐项运行验收条件，隔离的 Reviewer 子代理审计 material/critical 任务，最后由 Kernel 结算落盘凭证。会话中断后从磁盘状态自动恢复，以 Kernel projection 为真源。
 - **边界：** 绝不跳过或弱化失败检查、无用户原生授权绝不执行、遇到版本或权限偏移立即 fail-closed。
 - **Finding 证据：** 每一项 Review finding 均携带可机器核验的 provenance（`trigger`、`caller_chain`、`violated`）。若新鲜且通过的 QA 证据已证明某项 finding 声称的 acceptance 通过，则标记为 `refuted`，仅在证据过期时才会重新阻塞。
-- **产出：** 带有完整 QA + Review 签批、保存在 `.imm/audit/<task-id>/` 的 `done` 状态 TaskRecord。
+- **产出：** 带有完整 QA + Review 签批的 `done` 状态 TaskRecord，终态证据默认存于 SQLite（`audit_export: "git"` 时为 `.imm/audit/<task-id>/`）。
 
 ### 独立评审与维护入口
 
@@ -571,7 +571,7 @@ flowchart TD
     end
 
     subgraph Settlement ["4. 结算与沉淀"]
-        ST --> CLS["原子结项<br/>• Lifecycle: done<br/>• 写入审计日志 .imm/audit/<br/>• 释放 Workspace Claim"]
+        ST --> CLS["原子结项<br/>• Lifecycle: done<br/>• 终态证据写入 SQLite（默认）<br/>• 释放 Workspace Claim"]
         CLS -.-> CP["Compounder 角色<br/>提取经验至 docs/solutions/"]
     end
 ```
@@ -591,7 +591,7 @@ flowchart TD
    - **QA 优先与真实进程调用**：由 Kernel 直接前台拉起子进程执行测试命令，校验退出码、标准输出并施加超时上限，不依赖 LLM 口头汇报。
    - **按险定级与确定性兜底**：`routine` 仅需 QA；`material`/`critical` 必须追加独立只读 Reviewer 产出结构化裁决。触碰核心权威路径强制定级为 `material`。
    - **反证机制 (Live Refutation)**：主观 Review finding 可由真实通过的新鲜 QA 证据反证驳回；代码发生改动后反证自动失效并重新阻塞。
-   - **不可变审计落盘**：任务结项时，完整的 `TaskRecord`、Git blob 打包的 `ReviewBundle`、QA Attestation 凭证原子沉淀至 `.imm/audit/<task-id>/` 并受 Git 追踪。
+   - **不可变审计落盘**：任务结项时，完整的 `TaskRecord`、Git blob 打包的 `ReviewBundle`、QA Attestation 凭证默认（`audit_export: "local"`）原子沉淀至 `.imm/state/kernel.sqlite`；配置 `audit_export: "git"` 时改为导出到受 Git 追踪的 `.imm/audit/<task-id>/`。
 
 核心不变量：
 
@@ -605,9 +605,9 @@ flowchart TD
 
 ## Initiatives
 
-无人值守批次运行及其 Lane 已退役（[ADR 0043](./adr/0043-loop-daemon-freeze-and-extraction.md) Slice 3）。每一次新的单任务 `drive` 均通过当前 Host 的原生确认在当前 worktree 原地完成准入（Enrollment）。多任务 Initiative 一次推进一个 Child：待前置任务结算并合入后输入 `drive <Child Issue>`（或该 Child 的 TaskIntent）；不会自动启动兄弟或前置任务。Parent Issue 不是执行入口。
+无人值守批次运行及其 Lane 已退役（[ADR 0043](./adr/0043-loop-daemon-freeze-and-extraction.md) Slice 3）。每一次新的单任务 `drive` 均在当前 worktree 原地完成准入（Enrollment）。多任务 Initiative 原地依次推进（[ADR 0044](./adr/0044-v12-foreground-simplification.md)）：`/drive <Initiative>`（本地 `docs/initiatives/<slug>.md` 或 GitHub Parent Issue）解析 Slice 拓扑顺序，在**一次**前置原生确认后于当前分支逐个执行就绪的非 `critical` Slice —— 不新建 worktree、不切换分支、不 push。每个 Slice 结算后生成一条本地、按路径限定的 `imm(<slice-id>): settled delivery` 提交，再开始下一个。遇到 QA 失败、Review rework、commit hook 拒绝、脏冲突或 `critical` Slice（需单独的单任务 `drive`）时立即停止。`drive <Child Issue>`（或该 Child 的 TaskIntent）仍只在核实前置任务已结算并合入后推进这一个 Slice。
 
-每个 Child 依然保有独立的 Enrollment、物理 Scope 冻结、QA、Review 与结算；系统绝不会替你自动 push、创建 PR 或结算用户决策。
+每个 Slice 依然保有独立的 Enrollment、物理 Scope 冻结、QA、Review 与结算；系统绝不会替你自动 push、创建 PR 或结算用户决策。
 
 
 ---
@@ -644,7 +644,7 @@ Immune-Brain 读取两个 JSON 文件，Pi 与 Claude Code 共用（[ADR 0041](.
 | Git integration | 任一文件 | `manual` | `auto` 会提交已结算的交付；任一处设为 `manual` 即生效 |
 | Advisory subagent | agent 指令文件 | 允许 | 受 Pi host 策略与用户显式指令约束 |
 
-`imm-kernel config --json` 打印每个生效值及其来源，各 Host 的 status Tool 也以 `config` 字段返回。非法值视为未设置并报告错误。已退役的 `batch` 与 `session_providers` 键报告 `config_invalid`；`herdr` 仅发出告警。`v1` 文件报告为 `config_invalid`：运行 `imm-kernel config migrate` 预览 v2 形式，加 `--write` 写入。
+`imm-kernel config --json` 打印每个生效值及其来源，各 Host 的 status Tool 也以 `config` 字段返回。非法值视为未设置并报告错误。已退役的 `herdr`、`loop`、`decision_models`、`batch` 与 `session_providers` 键会被忽略，仅报告非阻断的 `retired_key` 告警（`imm-kernel config migrate --write` 会删除它们）。`v1` 文件报告为 `config_invalid`：运行 `imm-kernel config migrate` 预览 v2 形式，加 `--write` 写入。
 
 详见 [`docs/reference/immune-brain-config.md`](./reference/immune-brain-config.md)。
 
@@ -666,8 +666,8 @@ docs/plans/                           # 活跃 TaskIntents（*.intent.json）
 docs/specs/                           # Living specs（原地更新）
 ```
 
-- `.imm/state/` — 活跃任务；`.imm/audit/<task-id>/` — 已结算证据（tracked）。
-- `docs/plans/*.intent.json` 必须在 enrollment 前 **Git-tracked**。
+- `.imm/state/` — 活跃任务、本地 intent 与终态证据（`kernel.sqlite`）；`.imm/audit/<task-id>/` — 仅在 `audit_export: "git"` 时导出到 Git 的已结算证据。
+- TaskIntent 既可以是 Git-tracked 的 `docs/plans/*.intent.json`，也可以是本地非跟踪的 `.imm/state/intents/<task-id>.intent.json`（`imm-kernel intent author --local`）；校验通过即可 enroll。
 - `CONTEXT.md` 仅作词汇与导航，不作为运行时状态来源。
 
 ---
@@ -678,23 +678,23 @@ docs/specs/                           # Living specs（原地更新）
 
 **中途关闭会话会怎样？** 状态已落盘保存（`.imm/` + TaskIntent）。在 Pi 或 Claude Code 中重新输入 `/drive` 即可恢复，以 Kernel projection 状态为准。
 
-**为什么 enrollment 要弹窗确认？** 所有风险等级（`routine`/`material`/`critical`）在获得执行授权前都必须经由人工显式确认。在 Pi 中是原生 TUI 对话框，在 Claude Code 中是原生 MCP elicitation 弹窗。确认界面绑定 staged digest，让你清楚看到被锁定的文件范围和验收要求。
+**enrollment 什么时候弹窗确认？** 风险按 `.imm/risk-floor.json` 的三环划分。外环 `routine` 任务在你本人输入的 `/drive` 入口下零弹窗直接准入；`material` 与 `critical` 任务保留宿主原生确认（Pi 为 TUI 对话框，Claude Code 为 MCP elicitation），绑定 TaskIntent 内容哈希；`/drive <Initiative>` 则为整个串行推进只在开始前确认一次。
 
 **QA 失败怎么办？** QA 返回 `rework` 或 `replan_required`，`drive` 会自动路由回 Executor 或 `draw-up` 调整范围，无需手动重置。
 
 **Review finding 突然不再阻塞了？** 它被反证了：新鲜的确定性 QA 证据表明它声称的 acceptance 是通过的。反证绑定到那份具体证据，所以证据一旦对当前 revision、intent hash 或 diff 失效，该 finding 会重新阻塞。
 
-**能不能整个 Initiative 不用我盯着？** 不能。无人值守批次运行已退役；请按顺序逐个 `drive` 每个 Child，每个任务均经各自的原生确认准入。系统绝不会替你自动 push、创建 PR 或结算用户决策。
+**能不能整个 Initiative 不用我盯着？** 部分可以。`/drive <Initiative>` 在一次前置确认后原地依次执行就绪的非 `critical` Slice，但遇到首个 QA 失败、rework、hook 失败或 `critical` Slice 即停止；无人值守后台批次仍已退役。系统绝不会替你自动 push、创建 PR 或结算用户决策。
 
 **可以在不同 Host 之间切换吗（例如 Claude Code 规划、Pi 编码）？** 可以。Immune-Brain 的契约与状态完全落盘于代码仓库，解耦了会话上下文。你可以用 Claude Code 进行深度推理与制定 Spec，再切换到 Pi 跑 `drive` 编码并完成 QA 闭环；中途随时可以用 `/drive` 双向恢复。
 
 **任务执行中途发现 Scope 不够用怎么办？** Executor 遵循严格的 Fail-closed 极简红线，严禁自行越界修改范围外文件。若发现必须扩充范围，Executor 会主动停止并返回 `replan_required` 路线；随后由 `draw-up` 修订 Spec 与 `TaskIntent` 并生成新的 diff，重新弹出原生确认窗口经由人工授权（Replan）后，方可继续执行。
 
-**任务结算后的审计凭证（Audit Trail）保存在哪里？** 保存在仓库的 `.imm/audit/<task-id>/` 目录下，并作为 Git-tracked 资产提交。其中包含最终的 `TaskRecord`、绑定的代码 `diff_hash`、真实执行的 QA 退出码/输出 Attestation、以及 Reviewer 签署的验证凭据，保证交付全流程可追溯、可审计。
+**任务结算后的审计凭证（Audit Trail）保存在哪里？** 默认（`audit_export: "local"`）保存在 Git-ignored 的 `.imm/state/kernel.sqlite` 中，可通过 `imm-kernel inspect --task` 与 `imm-kernel stats` 读取；配置 `audit_export: "git"` 时另行导出到 Git-tracked 的 `.imm/audit/<task-id>/`。其中包含最终的 `TaskRecord`、绑定的代码 `diff_hash`、真实执行的 QA 退出码/输出 Attestation、以及 Reviewer 签署的验证凭据，保证交付全流程可追溯、可审计。
 
 **为什么用两个配置文件，而不是 AGENTS.md / CLAUDE.md 里的指令行？** 配置属于插件，不属于某个 Host 的指令文件。个人选择（agent profile）写在 `~/.config/immune-brain/config.json`，跨 clone、跨 Host 生效；仓库策略（`git_integration`、载体）写在受 Git 跟踪的 `.imm/config.json`，可审阅、与协作者共享。交互语言等沟通指令仍写在 agent 指令文件里。
 
-**为什么在复杂任务中推荐用 `grill-me` 替代 `clarify` 进行决策确认？** `clarify` 是不随包发布的轻量独立示例，用于快速对齐顶层问题框架。而来自 `mattpocock/skills` 的 `grill-me` 则具备极具侵略性的苏格拉底式发问机制，能够沿着设计树分支主动提供带偏好的推荐方案并穷追猛打，促使开发者做出明确抉择。对于非平凡功能开发、重大架构重构或安全门禁边界，在上游先用 `grill-me` 彻底敲定决策树再输入给 `draw-up`，能产出颗粒度极高、无后顾之忧的 Living Spec，从根源上杜绝下游返工。
+**为什么在复杂任务中推荐用 `grill-me` 替代 `clarify` 进行决策确认？** `clarify` 是随包发布的轻量独立 Skill（自 v12.1.0 起为 9 个公开 Skill 之一），用于快速对齐顶层问题框架。而来自 `mattpocock/skills` 的 `grill-me` 则具备极具侵略性的苏格拉底式发问机制，能够沿着设计树分支主动提供带偏好的推荐方案并穷追猛打，促使开发者做出明确抉择。对于非平凡功能开发、重大架构重构或安全门禁边界，在上游先用 `grill-me` 彻底敲定决策树再输入给 `draw-up`，能产出颗粒度极高、无后顾之忧的 Living Spec，从根源上杜绝下游返工。
 
 **我是否必须安装 `mattpocock/skills` 才能使用 Immune-Brain？** 不是。Immune-Brain 本身是完全独立自闭环的，`draw-up` 内联澄清可以零配置直接使用。与 `mattpocock/skills` 的组合属于强烈推荐的工程进阶工作流，旨在为严谨团队提供更极致的决策防线。
 

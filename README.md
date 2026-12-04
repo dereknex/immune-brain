@@ -14,7 +14,7 @@ Immune-Brain brings a structured engineering workflow to AI coding assistants (*
 - **Explicit trigger when rigor matters** — When you want engineering discipline, invoke `draw-up` or `drive`.
 - **Plans become trackable tasks** (`TaskIntent` + `TaskRecord`) — Progress lives on disk (Git + `.imm/`), surviving restarts and context wipes.
 - **Quality is enforced by code, not promises** — Automated QA and isolated review subagents must pass before a task can complete.
-- **Initiatives run one Child at a time, in place** — each Child enrolls in the current worktree through its own native confirmation and is QA'd, reviewed, and settled on its own; unattended batch runs are retired.
+- **Initiatives run serially in place** — `/drive <Initiative>` executes ready non-`critical` Slices one after another on the current branch under one upfront native confirmation, with no extra worktrees and no pushes; each Slice is QA'd, reviewed, settled, and committed on its own scoped paths. Unattended background batch runs stay retired.
 
 Pi, Claude Code, and Antigravity (`plugins/immune-brain-antigravity/`) are the supported hosts. Undeclared adapters remain unsupported. Minimum Claude Code is `2.1.236` for interactive server-initiated MCP elicitation (`2.1.295` for `herdr-core` OSC 7501 status; L1 CI e2e pins are in [`tests/e2e/hosts.json`](tests/e2e/hosts.json)). Current real-Host evidence is recorded in [Claude native elicitation conformance](docs/verification/claude-native-elicitation-authority-conformance.md); historical reports remain under [docs/verification/archive/](docs/verification/archive/). For Antigravity Review limitations and native gate behavior, see [the Antigravity plugin README](plugins/immune-brain-antigravity/README.md). Either host can use the model provider you configure — Immune-Brain works on top of Kernel authority, not a vendor chat.
 
@@ -137,7 +137,7 @@ Run `/drive` (or say "Start drive"). The engine will:
 - Dispatch an Executor to write code strictly within the frozen scope.
 - Run deterministic QA acceptance checks.
 - Dispatch an isolated Review subagent for material/critical changes.
-- Settle the completed proof into `.imm/audit/<task-id>/`.
+- Settle the completed proof into `.imm/state/kernel.sqlite` (or `.imm/audit/<task-id>/` with `audit_export: "git"`).
 
 ---
 
@@ -152,7 +152,7 @@ Immune-Brain provides two clean modes: **Host-native** for daily coding, and **M
 | Clear goal, want formal plan & specs | `/draw-up` "Plan the webhook feature" | → `draw-up` writes `TaskIntent` + Specs with testable acceptance checks |
 | Plan confirmed, ready to build & verify | `/drive` | → Executor builds within scope → deterministic QA verifies → isolated Review checks → task settles |
 | Session interrupted or resuming a task | `/drive` | → Resumes existing task seamlessly from on-disk state (`.imm/`) |
-| Multi-task Initiative ready to build | `/drive <Child Issue>`, one Child at a time | → Each Child enrolls in place after its predecessors settle; there is no unattended batch |
+| Multi-task Initiative ready to build | `/drive <Initiative>` (or `/drive <Child Issue>` for one Slice) | → Ready non-`critical` Slices run serially in place on the current branch under one upfront confirmation, each committed on settlement; halts on QA failure, rework, hook failure, or a `critical` Slice |
 | Cross-host workflow (Claude plan + Pi code) | Run `/draw-up` in Claude Code, switch to Pi and run `/drive` | → Staged Spec & TaskIntent are shared on disk; Pi confirms via native TUI and executes loop |
 | PR needs a code review | `/pr-review` on a PR or branch | → Standalone PR review: multi-layer subagents + 3-gate blocking verification + automatic GitHub review posting |
 | PR has review comments or failing CI | `/fix-pr` on that PR | → Standalone repair: minimal scoped fix in place, no managed task created |
@@ -195,7 +195,7 @@ This enables a best-of-both-worlds workflow: **leverage Claude Code's deep reaso
      - **Executor** writes implementation code strictly inside `scope_hint`.
      - **Deterministic QA engine** directly runs acceptance commands against exit codes.
      - For `material` or `critical` tasks, Pi foreground Reviewer audits changes.
-     - Upon pass, Kernel atomically settles terminal audit records in `.imm/audit/<task-id>/` and releases the workspace claim.
+     - Upon pass, Kernel atomically settles terminal proof in `.imm/state/kernel.sqlite` (`.imm/audit/<task-id>/` only with `audit_export: "git"`) and releases the workspace claim.
 3. **Why Cross-Host Switching Works Seamlessly**
    - **Session-neutral state**: All contracts and authority records live in the repository and local SQLite CAS, completely independent of any individual AI chat session.
    - **Bidirectional resumption**: Interrupted tasks can be resumed at any point in either Pi or Claude Code with `/drive`.
@@ -280,7 +280,7 @@ npx skills@latest add mattpocock/skills
    - **Executor**: Edits code strictly within `scope_hint`. Physical scope escapes fail closed.
    - **Deterministic QA**: Kernel executes acceptance tests (`bun test`) in a sandboxed child process, verifying authentic exit codes.
    - **Isolated Review**: For `material` or `critical` tasks, a separate review subagent audits immutable Git blobs against Devil's Advocate invariants.
-   - **Settlement**: Kernel records tamper-proof attestations in `.imm/audit/<task-id>/` and releases the workspace lease.
+   - **Settlement**: Kernel records tamper-proof attestations as terminal proof (SQLite by default, `.imm/audit/<task-id>/` with `audit_export: "git"`) and releases the workspace lease.
 
 ---
 
@@ -305,7 +305,7 @@ npx skills@latest add mattpocock/skills
      - Executor writes implementation strictly within `scope_hint`.
      - Deterministic QA executes `bun test tests/webhook-dispatcher.test.ts`. Kernel verifies exit code `0`.
      - Isolated Reviewer subagent inspects the Git blob `ReviewBundle`, confirming no out-of-scope edits and verifying error invariants.
-     - Kernel settles terminal proof into `.imm/audit/<task-id>/`.
+     - Kernel settles terminal proof into `.imm/state/kernel.sqlite` (or `.imm/audit/<task-id>/` with `audit_export: "git"`).
 
 ### Case Study 2: Critical Architectural Refactoring — CAS Storage Migration (v1 → v2)
 
@@ -479,7 +479,7 @@ The two Managed skills (`draw-up`, `drive`) form one continuous pipeline with a 
 - **Trigger:** explicit `/draw-up` or request for Spec & TaskIntent planning.
 - **What it does:** authors or revises `TaskIntent` files (`docs/plans/`) and living Specs (`docs/specs/`) — scope (`scope_hint`), risk tier, acceptance descriptors. For multi-task initiatives it decomposes the work into parent/child TaskIntents with dependency order and granularity.
 - **What it never does:** implements code, overwrites an enrolled TaskIntent without a revision flow, or grants execution authority — only the native Enrollment gate can.
-- **Exit:** Git-tracked `TaskIntent` awaiting enrollment confirmation.
+- **Exit:** a validated `TaskIntent` (Git-tracked under `docs/plans/`, or untracked local under `.imm/state/intents/`) awaiting enrollment.
 
 #### `drive` — managed execution & assurance
 
@@ -487,7 +487,7 @@ The two Managed skills (`draw-up`, `drive`) form one continuous pipeline with a 
 - **What it does:** drives one task end to end through foreground tools — Executor edits inside the frozen scope, deterministic QA executes every acceptance descriptor, an isolated Review subagent audits material/critical tasks, and the Kernel settles terminal evidence. Interrupted workflows resume from on-disk state; the Kernel projection is authoritative.
 - **What it never does:** skips or weakens a failing check, runs without your Enrollment/revision/authorization gates, or continues after lineage or authority drift — it fails closed.
 - **Finding evidence:** every Review finding carries machine-checkable provenance (`trigger`, `caller_chain`, `violated`). A claim that fresh passing QA evidence already contradicts is recorded as `refuted` and only blocks again if that evidence goes stale.
-- **Exit:** `done` task record with QA + Review attestations in `.imm/audit/<task-id>/`.
+- **Exit:** `done` task record with QA + Review attestations in its terminal proof (SQLite by default, `.imm/audit/<task-id>/` with `audit_export: "git"`).
 
 ### Standalone review & maintenance entries
 
@@ -569,7 +569,7 @@ flowchart TD
     end
 
     subgraph Settlement ["4. Settlement & Learnings"]
-        ST --> CLS["Atomic Closure<br/>• Lifecycle: done<br/>• Audit evidence in .imm/audit/<br/>• Release Workspace Claim"]
+        ST --> CLS["Atomic Closure<br/>• Lifecycle: done<br/>• Terminal proof in SQLite (default)<br/>• Release Workspace Claim"]
         CLS -.-> CP["Compounder Role<br/>Extract Learnings to docs/solutions/"]
     end
 ```
@@ -589,7 +589,7 @@ flowchart TD
    - **QA-First & Real Process Execution**: The Kernel directly launches sandboxed child processes to run test commands and evaluates exit codes, stdout, and byte bounds; never relies on conversational claims.
    - **Risk-Tiered Gates with Enforcement Floors**: `routine` tasks complete upon QA pass; `material` and `critical` tasks require an isolated Review subagent. Touching kernel or authority paths is forced to at least `material`.
    - **Live Refutation**: Subjective Review findings can be refuted by fresh, passing QA evidence; any new edits invalidate counterevidence and re-block the finding.
-   - **Immutable Audit Trail**: Terminal task completion atomically writes signed `TaskRecord`s, Git blob `ReviewBundle`s, and QA Attestations to `.imm/audit/<task-id>/`, fully tracked in Git.
+   - **Immutable Audit Trail**: Terminal task completion atomically writes signed `TaskRecord`s, Git blob `ReviewBundle`s, and QA Attestations as terminal proof in `.imm/state/kernel.sqlite` by default (`audit_export: "local"`); `audit_export: "git"` exports them to Git-tracked `.imm/audit/<task-id>/` instead.
 
 Key invariants:
 
@@ -603,9 +603,9 @@ Key invariants:
 
 ## Initiatives
 
-Unattended batch runs and their Lanes are retired ([ADR 0043](docs/adr/0043-loop-daemon-freeze-and-extraction.md) Slice 3). Every new single-task `drive` enrolls in place in the current worktree through the Host's native confirmation. A multi-task Initiative runs one Child at a time: enter `drive <Child Issue>` (or the Child's TaskIntent) after its predecessors are settled and integrated; it starts no siblings or predecessors. A Parent Issue is not an execution entry.
+Unattended batch runs and their Lanes are retired ([ADR 0043](docs/adr/0043-loop-daemon-freeze-and-extraction.md) Slice 3). Every new single-task `drive` enrolls in place in the current worktree. A multi-task Initiative runs serially in place ([ADR 0044](docs/adr/0044-v12-foreground-simplification.md)): `/drive <Initiative>` (a local `docs/initiatives/<slug>.md` or a GitHub Parent Issue) resolves the topological Slice order and executes ready non-`critical` Slices one after another on the current branch under **one** upfront native confirmation — no extra worktrees, no branch switches, no pushes. Each settled Slice gets one local path-scoped `imm(<slice-id>): settled delivery` commit before the next starts. The run halts immediately on a QA failure, Review rework, commit hook rejection, dirty conflict, or a `critical` Slice, which needs its own single-task `drive`. `drive <Child Issue>` (or the Child's TaskIntent) still runs exactly one Slice after verifying its predecessors are settled and integrated.
 
-Each Child keeps its own Enrollment, scope freeze, QA, Review and settlement, and nothing pushes, opens PRs or settles user decisions for you.
+Each Slice keeps its own Enrollment, scope freeze, QA, Review and settlement, and nothing pushes, opens PRs or settles user decisions for you.
 
 ---
 
@@ -641,7 +641,7 @@ Every key resolves **request > project file > user file > default**, except `git
 | Git integration | either file | `manual` | `auto` commits settled deliveries; `manual` wins wherever it is set |
 | Advisory subagents | agent instruction file | allowed | Respects Pi host policy + explicit user instruction |
 
-`imm-kernel config --json` prints every effective value with its source, and both Hosts' status Tool carries it as `config`. An invalid value counts as unset and is reported as an error. The retired `batch` and `session_providers` keys report `config_invalid`; `herdr` only warns. A `v1` file is reported as `config_invalid`: run `imm-kernel config migrate` to preview its v2 form and `--write` to apply it.
+`imm-kernel config --json` prints every effective value with its source, and both Hosts' status Tool carries it as `config`. An invalid value counts as unset and is reported as an error. The retired `herdr`, `loop`, `decision_models`, `batch` and `session_providers` keys are ignored and report a non-blocking `retired_key` warning (`imm-kernel config migrate --write` deletes them). A `v1` file is reported as `config_invalid`: run `imm-kernel config migrate` to preview its v2 form and `--write` to apply it.
 
 See [`docs/reference/immune-brain-config.md`](docs/reference/immune-brain-config.md) for details.
 
@@ -663,8 +663,8 @@ docs/plans/                           # Active TaskIntents (*.intent.json)
 docs/specs/                           # Living specs (updated in place)
 ```
 
-- `.imm/state/` — active work; `.imm/audit/<task-id>/` — settled evidence (tracked).
-- `docs/plans/*.intent.json` must be **Git-tracked** before enrollment.
+- `.imm/state/` — active work, local intents, and terminal proof (`kernel.sqlite`); `.imm/audit/<task-id>/` — settled evidence exported to Git only with `audit_export: "git"`.
+- A TaskIntent is either Git-tracked under `docs/plans/*.intent.json` or an untracked local intent under `.imm/state/intents/<task-id>.intent.json` (`imm-kernel intent author --local`); both are enrollment-ready once validated.
 - `CONTEXT.md` is vocabulary / navigation only — not a runtime state source.
 
 ---
@@ -675,23 +675,23 @@ docs/specs/                           # Living specs (updated in place)
 
 **What if I interrupt or close the session mid-task?** State is safely stored on disk (`.imm/` + TaskIntent). In Pi or Claude Code, simply re-enter `/drive` to resume — the Kernel projection is authoritative.
 
-**Why does enrollment show a confirmation dialog?** All risk levels (`routine`/`material`/`critical`) require explicit human confirmation before execution authority is granted. In Pi, this is a native TUI modal dialog; in Claude Code, it is a native MCP elicitation gate. It binds the staged digest so you see exactly what will be tracked.
+**When does enrollment show a confirmation dialog?** Risk follows the three rings in `.imm/risk-floor.json`. Outer-ring `routine` work enrolls with zero popups under your live literal `/drive` entry; `material` and `critical` work keep a native gate (a TUI modal in Pi, an MCP elicitation in Claude Code) bound to the TaskIntent content hash, and `/drive <Initiative>` asks once up front for the whole serial run.
 
 **QA failed — what now?** QA returns `rework` or `replan_required`. `drive` routes back to the executor or to `draw-up` for scope changes. No manual reset needed.
 
 **A review finding stopped blocking — why?** It was refuted: fresh deterministic QA evidence shows the acceptance it names passes. The refutation is bound to that exact evidence, so the finding blocks again the moment the evidence goes stale for the current revision, intent hash, or diff.
 
-**Can it run a whole Initiative without me?** No. Unattended batch runs are retired; you `drive` each Child in turn, each with its own native confirmation. It never pushes, opens PRs, or settles user decisions for you.
+**Can it run a whole Initiative without me?** Partly. `/drive <Initiative>` runs ready non-`critical` Slices serially in place after one upfront confirmation, but it stops at the first QA failure, rework, hook failure, or `critical` Slice, and unattended background batches stay retired. It never pushes, opens PRs, or settles user decisions for you.
 
 **Can I switch between hosts (e.g. plan in Claude Code, code in Pi)?** Yes. Immune-Brain's contracts and state live entirely on disk in the repository, decoupled from conversation sessions. You can leverage Claude Code for deep architectural thinking and Spec planning, then switch to Pi to run `drive` for code execution and deterministic QA. Interrupted tasks can be resumed in either host at any time.
 
 **What if the task discovers the scope is insufficient mid-execution?** The Executor adheres strictly to a fail-closed YAGNI red-line and is physically barred from modifying out-of-scope files. When an expansion is truly required, the Executor aborts and yields a `replan_required` route; `draw-up` then revises the Spec and `TaskIntent`, presenting a new native confirmation dialog before execution resumes.
 
-**Where is the terminal Audit Trail stored and how is it verified?** Settled records are saved to `.imm/audit/<task-id>/` and tracked in Git. Each directory contains the immutable `TaskRecord`, the bound `diff_hash`, raw QA process exit-code attestations, and the Reviewer's signed verdict bundle.
+**Where is the terminal Audit Trail stored and how is it verified?** By default (`audit_export: "local"`) terminal proof is stored in the Git-ignored `.imm/state/kernel.sqlite` and read through `imm-kernel inspect --task` and `imm-kernel stats`; set `audit_export: "git"` to also export it to Git-tracked `.imm/audit/<task-id>/`. Each proof contains the immutable `TaskRecord`, the bound `diff_hash`, raw QA process exit-code attestations, and the Reviewer's signed verdict bundle.
 
 **Why two config files instead of AGENTS.md / CLAUDE.md directives?** Configuration belongs to the plugin, not to one Host's instruction file. Personal choices (agent profiles) live in `~/.config/immune-brain/config.json` and follow you across clones and Hosts; repository policy (`git_integration`, carrier) lives in the tracked `.imm/config.json`, version-controlled and shared with collaborators. Communication instructions stay in the agent instruction files.
 
-**Why do you recommend `grill-me` instead of `clarify` for complex tasks?** `clarify` is a lightweight standalone example (not packaged) designed for quick problem framing without external dependencies. However, `grill-me` (from `mattpocock/skills`) provides an active, relentless Socratic interview that explores every branch of your design tree with opinionated recommendations. For non-trivial features, architectural refactors, or security boundaries, grilling the design with `grill-me` before passing the settled decisions to `draw-up` produces significantly tighter specifications and prevents downstream rework.
+**Why do you recommend `grill-me` instead of `clarify` for complex tasks?** `clarify` is a lightweight packaged standalone skill (one of the 9 public Skills since v12.1.0) designed for quick problem framing without external dependencies. However, `grill-me` (from `mattpocock/skills`) provides an active, relentless Socratic interview that explores every branch of your design tree with opinionated recommendations. For non-trivial features, architectural refactors, or security boundaries, grilling the design with `grill-me` before passing the settled decisions to `draw-up` produces significantly tighter specifications and prevents downstream rework.
 
 **Do I need to install `mattpocock/skills` to use Immune-Brain?** No. Immune-Brain is completely self-contained and functions out of the box with `draw-up` inline clarification. Composing with `mattpocock/skills` is an optional, highly recommended power workflow for teams seeking maximal engineering discipline.
 
