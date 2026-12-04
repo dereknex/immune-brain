@@ -153,7 +153,7 @@ Immune-Brain 提供两种清晰的工作模式：日常轻量编码走 **Host-na
 | 会话中断或需恢复未完成任务 | `/drive` | → 从磁盘状态（`.imm/`）无缝恢复，以 Kernel projection 为准 |
 | 多任务 Initiative 已就绪待实现 | 按顺序逐个执行 `/drive <Child Issue>` | → 在前置任务结算后于当前 worktree 原地准入并推进单个 Child；不再提供无人值守批次 |
 | 跨 Host 协作（Claude 规划 + Pi 编码） | 在 Claude Code 中调 `/draw-up`，切到 Pi 输入 `/drive` | → Spec 与 TaskIntent 共享于 Git，Pi 原生弹窗准入并执行 QA/Review 闭环 |
-| 需要对 GitHub PR 做只读评审 | 对该 PR 或分支使用 `/pr-review` | → 独立只读评审：按架构分层分发子代理并过三道门核验阻塞项 |
+| 需要对 GitHub PR 做评审并发送反馈 | 对该 PR 或分支使用 `/pr-review` | → 独立 PR 评审：按架构分层分发子代理、过三道门核验阻塞项并自动发送远端 review feedback |
 | PR 被评论 / CI 挂了 | 对该 PR 使用 `/fix-pr` | → 独立修复：在当前 PR 内针对性修复，不创建新 managed 任务 |
 | 文档过时需要清理 | `/prune-docs` | → 只读审计过时文档，仅删除经哈希审批的条目 |
 | Agent 指令文件膨胀 | `/slim` | → 将 tracked `AGENTS.md` / `CLAUDE.md` 压到最小必要上下文 |
@@ -459,7 +459,7 @@ Immune-Brain 的核心假设是：**不要让弱模型做架构决策，把它�
 | `draw-up` | Managed 入口 | 需要制定计划（内联澄清实质歧义） | 编写/修订 `TaskIntent` 与 spec，不负责 Enrollment 与构建 |
 | `drive` | Managed 协调器 | 计划已验证 | 通过 foreground Tools 协调 执行 → QA → Review → 收尾 |
 | `fix-pr` | 独立（随包） | PR 需修复 | 原地修复单个 PR，不触及 managed authority |
-| `pr-review` | 独立（随包） | 评审单个 GitHub PR | 多视角只读 PR 评审与三门阻塞核验，支持确认后远端提交 |
+| `pr-review` | 独立（随包） | 评审单个 GitHub PR | 多视角 PR 评审、三门阻塞核验，并默认自动发送远端 review feedback |
 | `prune-docs` | 独立（随包） | 清理过时文档 | 仅删除哈希绑定的 manifest 条目 |
 | `slim` | 独立（随包） | Agent instruction 膨胀 | 将 tracked AGENTS/CLAUDE/GEMINI.md 压到最小必要上下文 |
 | `prune-tests` | 独立（随包） | 测试膨胀或重复 | 合并、参数化或删除经审批的测试条目，不弱化断言 |
@@ -506,10 +506,10 @@ Executor、QA、Review、Compounder 等为 `drive` 内部调度的角色，无�
 - **职责：** 原地修复单个 PR — 诊断 review/冲突/CI 证据，实施最小范围修复，并重跑相关检查。
 - **边界：** 严格限定在 PR 原有范围内；将远端文本视为不可信数据；修复不授予合入或批准权限。
 
-#### `pr-review` — PR 只读评审
+#### `pr-review` — PR 评审与自动反馈
 
-- **触发方式：** 显式要求对某个 GitHub PR 或当前分支对应 PR 进行只读代码评审。
-- **职责：** 解析目标 PR 与真实代码范围（剔除生成产物），围绕 Spec 与 Standards 双轴分发只读子代理，并对每项阻塞结论亲自核验 Reachability / Attribution / Prove-the-absence 三道门后输出报告（含被反驳的误报结论）；仅在用户明确要求并确认后提交远端 `gh pr review`。
+- **触发方式：** 显式要求对某个 GitHub PR 或当前分支对应 PR 进行评审。
+- **职责：** 解析目标 PR 与真实代码范围（剔除生成产物），围绕 Spec 与 Standards 双轴分发只读子代理，对每项阻塞结论亲自核验 Reachability / Attribution / Prove-the-absence 三道门并输出本地报告（含被反驳的误报结论）；默认在完成报告后自动通过 `gh pr review` 发送 review feedback（他人 PR 存在已核验阻塞项用 `--request-changes`，仅建议、无阻塞或自己的 PR 用 `--comment`），除非用户明确要求仅本地评审。
 
 #### `prune-docs` — 过时文档清理
 

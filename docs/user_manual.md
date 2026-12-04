@@ -6,7 +6,7 @@ Immune-Brain 是一套 Skill-explicit Managed 工作流，支持 Pi、本地交�
 - `drive`：消费已验证的 Plan，协调执行、QA、Review、repair 和 settlement。
 - `clarify`：独立做需求澄清、对抗/圆桌 framing 或显式穷尽访谈，不进入 Managed Path。
 - `fix-pr`：直接诊断并修复一个 GitHub PR，不创建 Managed authority。
-- `pr-review`：对单个 GitHub PR 执行多视角只读评审与三门阻塞核验，不修改分支或 Managed authority。
+- `pr-review`：对单个 GitHub PR 执行多视角评审与三门阻塞核验，并默认自动通过 `gh pr review` 发送 review feedback（不修改分支或 Managed authority）。
 - `prune-docs`：只读审计并按精确 manifest 清理过时文档，不创建 Managed authority。
 - `slim`：只读审计并按精确 manifest 精简 tracked `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`。
 - `prune-tests`：只读审计并按精确 manifest 合并或清理冗余测试，不弱化断言。
@@ -34,7 +34,7 @@ Immune-Brain 是一套 Skill-explicit Managed 工作流，支持 Pi、本地交�
 
 ### `pr-review`
 
-独立对单个 GitHub PR 执行只读代码评审。它先解析目标 PR 与文件构成、剔除生成产物，再按需分发只读子代理从 Spec 与 Standards 双轴排查，并对每项阻塞结论自己读 diff 并过 Reachability / Attribution / Prove-the-absence 三道门验真后输出报告（包括被反驳的误报结论）；仅在用户明确要求并确认后才提交远端 `gh pr review`。
+独立对单个 GitHub PR 执行代码评审（不修改本地或远端分支）。它先解析目标 PR 与文件构成、剔除生成产物，再按需分发只读子代理从 Spec 与 Standards 双轴排查，并对每项阻塞结论自己读 diff 并过 Reachability / Attribution / Prove-the-absence 三道门验真后输出报告（包括被反驳的误报结论）；默认在报告完成后自动执行 `gh pr review` 发送 review feedback（他人 PR 存在已核验阻塞项用 `--request-changes`，仅建议、无阻塞或自己的 PR 用 `--comment`），除非用户明确要求仅本地评审。
 
 ### `revisit`（`examples/standalone-skills/revisit/`，不随包发布）
 

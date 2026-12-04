@@ -154,7 +154,7 @@ Immune-Brain provides two clean modes: **Host-native** for daily coding, and **M
 | Session interrupted or resuming a task | `/drive` | → Resumes existing task seamlessly from on-disk state (`.imm/`) |
 | Multi-task Initiative ready to build | `/drive <Child Issue>`, one Child at a time | → Each Child enrolls in place after its predecessors settle; there is no unattended batch |
 | Cross-host workflow (Claude plan + Pi code) | Run `/draw-up` in Claude Code, switch to Pi and run `/drive` | → Staged Spec & TaskIntent are shared on disk; Pi confirms via native TUI and executes loop |
-| PR needs a read-only code review | `/pr-review` on a PR or branch | → Standalone read-only PR review: multi-layer subagents + 3-gate blocking verification |
+| PR needs a code review | `/pr-review` on a PR or branch | → Standalone PR review: multi-layer subagents + 3-gate blocking verification + automatic GitHub review posting |
 | PR has review comments or failing CI | `/fix-pr` on that PR | → Standalone repair: minimal scoped fix in place, no managed task created |
 | Project docs out of date | `/prune-docs` | → Read-only audit; deletes only user-approved stale docs from manifest |
 | Agent instructions bloated | `/slim` | → Minimizes tracked `AGENTS.md` / `CLAUDE.md` to essential non-discoverable rules |
@@ -457,7 +457,7 @@ Without explicit cost levers, multi-agent workflows compound expenses exponentia
 | `draw-up` | Managed entry | You want a plan (clarifies material ambiguity inline) | Authors / revises `TaskIntent` and specs; does not enroll or build |
 | `drive` | Managed coordinator | Plan is validated | Drives execution → QA → Review → completion via foreground tools |
 | `fix-pr` | Standalone (packaged) | CI failed / review comments on a PR | Repairs one PR in place, no managed authority |
-| `pr-review` | Standalone (packaged) | Review one GitHub PR | Read-only multi-layer PR review with 3-gate blocking verification and optional posting |
+| `pr-review` | Standalone (packaged) | Review one GitHub PR | Multi-layer PR review with 3-gate blocking verification and automatic GitHub review posting |
 | `prune-docs` | Standalone (packaged) | Stale current docs | Deletes only the hash-approved manifest entries |
 | `slim` | Standalone (packaged) | Bloated agent instructions | Minimizes tracked AGENTS/CLAUDE/GEMINI.md to necessary context |
 | `prune-tests` | Standalone (packaged) | Bloated or redundant tests | Merges, parameterizes, or deletes approved test entries without weakening assertions |
@@ -506,8 +506,8 @@ These review, repair, and maintenance skills are packaged as host-native tools: 
 
 #### `pr-review` — PR review
 
-- **Trigger:** explicit request for read-only review of a GitHub pull request or the current branch's PR.
-- **What it does:** resolves the target PR and real code scope (excluding generated artifacts), fans out read-only reviewers across Spec and Standards axes, and verifies every blocking claim against the diff through Reachability, Attribution, and Absence gates before reporting (including disproved claims) or optionally posting `gh pr review` with confirmation.
+- **Trigger:** explicit request for Immune-Brain review of a GitHub pull request or the current branch's PR.
+- **What it does:** resolves the target PR and real code scope (excluding generated artifacts), fans out read-only reviewers across Spec and Standards axes, verifies every blocking claim against the diff through Reachability, Attribution, and Absence gates, reports findings locally (including disproved claims), and automatically posts the `gh pr review` feedback (`--request-changes` for verified blocking findings on another author's PR, `--comment` otherwise) unless local-only review is requested.
 
 #### `prune-docs` — stale doc pruning
 

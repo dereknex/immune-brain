@@ -8,7 +8,7 @@ Immune-Brain 的 shipped public Skill surface 固定为九个入口：两个 Man
 | `draw-up` | 创建或修订 Spec、Plan 和候选 TaskIntent（含内联轻量澄清）；不自动 Enrollment | `drive` |
 | `drive` | 消费 validated Plan，协调执行、QA、Review、repair、learning 和恢复 | Kernel Tool / Planner / terminal |
 | `fix-pr` | 独立 host-native PR repair；不进入 Managed Path | GitHub PR / host-native |
-| `pr-review` | 独立 host-native 只读 GitHub PR 评审与三门阻塞核验；不进入 Managed Path | GitHub PR / host-native |
+| `pr-review` | 独立 host-native GitHub PR 评审、三门阻塞核验与自动发送 `gh pr review` 反馈；不修改分支，不进入 Managed Path | GitHub PR / host-native |
 | `prune-docs` | 独立 host-native 文档清理；显式 manifest 批准后执行；不进入 Managed Path | host-native |
 | `slim` | 独立 host-native agent instruction 整理；显式 manifest 批准后执行；不进入 Managed Path | host-native |
 | `prune-tests` | 独立 host-native 测试套件瘦身；显式 manifest 批准后执行；不进入 Managed Path | host-native |

@@ -126,7 +126,7 @@ in the next major release.
 | `draw-up` | plan; authority; canonical | Owns plan creation and revision; no executor edits. |
 | `drive` | coordinate; coordinator; canonical | Coordinate the validated plan through execution, review, and settlement; no planning bypass. |
 | `fix-pr` | execute; repair; canonical | Repair one GitHub PR directly; no Managed authority mutation or scope expansion. |
-| `pr-review` | reviewer; discovery; canonical | Read-only review of one GitHub PR with verified blocking findings; no branch edits, Managed authority mutation, or unconfirmed remote posting. |
+| `pr-review` | reviewer; discovery; canonical | Read-only review of one GitHub PR with verified blocking findings and automatic GitHub review feedback posting unless local-only is requested; no branch edits or Managed authority mutation. |
 | `prune-docs` | execute; repair; canonical | Prune stale current documentation after explicit manifest approval; no Managed authority mutation or authority-artifact deletion. |
 | `slim` | execute; repair; canonical | Minimize tracked agent-instruction context after explicit manifest approval; no Managed authority mutation, contract installation, or reference-document creation. |
 | `prune-tests` | execute; repair; canonical | Audit and prune redundant tests after explicit manifest approval; no Managed authority mutation, production-source change, or assertion weakening. |

@@ -46,7 +46,7 @@ skills:
     canonical: true
     output_artifacts: [pr_review_report]
     next_actions: []
-    boundary: Read-only review of one GitHub PR with verified blocking findings; no branch edits, Managed authority mutation, or unconfirmed remote posting.
+    boundary: Read-only review of one GitHub PR with verified blocking findings and automatic GitHub review feedback posting unless local-only is requested; no branch edits or Managed authority mutation.
   - name: prune-docs
     path: skills/prune-docs/SKILL.md
     role: execute
