@@ -1094,38 +1094,20 @@ function workspaceIdentity(db) {
   return value;
 }
 
-// plugins/immune-brain/runtime/kernel/storage.ts
-import { createHash as createHash6 } from "node:crypto";
-import {
-  constants as constants2,
-  closeSync as closeSync4,
-  existsSync as existsSync3,
-  fstatSync as fstatSync3,
-  fsyncSync as fsyncSync2,
-  lstatSync as lstatSync5,
-  mkdirSync as mkdirSync2,
-  openSync as openSync4,
-  readFileSync as readFileSync5,
-  readdirSync as readdirSync2,
-  realpathSync as realpathSync5,
-  renameSync as renameSync2,
-  rmSync as rmSync2,
-  writeFileSync as writeFileSync2
-} from "node:fs";
-import { dirname as dirname3, isAbsolute as isAbsolute4, relative as relative2, resolve as resolve4, sep as sep3 } from "node:path";
-
-// plugins/immune-brain/runtime/kernel/reducer.ts
-import { createHash as createHash4 } from "node:crypto";
-
-// plugins/immune-brain/runtime/kernel/actor_identity.ts
-var LITERAL_USER_ACTOR_ID = "literal-user";
-var LITERAL_USER_SPELLINGS = new Set([LITERAL_USER_ACTOR_ID, "user"]);
-function isLiteralUserActor(actorId) {
-  return LITERAL_USER_SPELLINGS.has(actorId);
-}
-function canonicalActorId(actorId) {
-  return actorId === "user" ? LITERAL_USER_ACTOR_ID : actorId;
-}
+// plugins/immune-brain/runtime/kernel/types.ts
+var TASK_PHASES = ["working", "review", "done", "stopped"];
+var TASK_LIFECYCLES = ["active", "done", "stopped"];
+var TASK_ARTIFACT_STATES = ["active", "frozen"];
+var TASK_RISKS = ["routine", "material", "critical"];
+var RECORDED_ENROLLMENT_CONFIRMATION_SOURCES = ["user_session", "external_approval", "tracker_approval", "policy_auto"];
+var TASK_INTENT_CONTRACT_V1 = "assurance_kernel/task_intent/v1";
+var TASK_RECORD_CONTRACT_V2 = "assurance_kernel/task_record/v2";
+var TASK_RECORD_CONTRACT_V3 = "assurance_kernel/task_record/v3";
+var TASK_RECORD_CONTRACT_V4 = "assurance_kernel/task_record/v4";
+var REVIEW_REVISION_IDENTITY_CONTRACT_V1 = "assurance_kernel/review_revision_identity/v1";
+var REVIEW_REVISION_IDENTITY_CONTRACT = "assurance_kernel/review_revision_identity/v2";
+var REDUCED_MUTATION_BRAND = Symbol("assurance-kernel-reduced-mutation-v2");
+var MUTATION_AUTHORITY_CAPABILITY_BRAND = Symbol("assurance-kernel-mutation-authority-capability");
 
 // plugins/immune-brain/runtime/kernel/intent.ts
 import { createHash as createHash2 } from "node:crypto";
@@ -1153,21 +1135,6 @@ function stableStringify(value) {
   const obj = value;
   return `{${Object.keys(obj).sort().map((key) => `${JSON.stringify(key)}: ${stableStringify(obj[key])}`).join(", ")}}`;
 }
-
-// plugins/immune-brain/runtime/kernel/types.ts
-var TASK_PHASES = ["working", "review", "done", "stopped"];
-var TASK_LIFECYCLES = ["active", "done", "stopped"];
-var TASK_ARTIFACT_STATES = ["active", "frozen"];
-var TASK_RISKS = ["routine", "material", "critical"];
-var RECORDED_ENROLLMENT_CONFIRMATION_SOURCES = ["user_session", "external_approval", "tracker_approval", "policy_auto"];
-var TASK_INTENT_CONTRACT_V1 = "assurance_kernel/task_intent/v1";
-var TASK_RECORD_CONTRACT_V2 = "assurance_kernel/task_record/v2";
-var TASK_RECORD_CONTRACT_V3 = "assurance_kernel/task_record/v3";
-var TASK_RECORD_CONTRACT_V4 = "assurance_kernel/task_record/v4";
-var REVIEW_REVISION_IDENTITY_CONTRACT_V1 = "assurance_kernel/review_revision_identity/v1";
-var REVIEW_REVISION_IDENTITY_CONTRACT = "assurance_kernel/review_revision_identity/v2";
-var REDUCED_MUTATION_BRAND = Symbol("assurance-kernel-reduced-mutation-v2");
-var MUTATION_AUTHORITY_CAPABILITY_BRAND = Symbol("assurance-kernel-mutation-authority-capability");
 
 // plugins/immune-brain/runtime/kernel/tracked_declaration.ts
 import { execFileSync } from "node:child_process";
@@ -2905,6 +2872,148 @@ function assertTaskRecordUpdateV3(previousRaw, nextRaw, action) {
     throw new KernelInvariantError(violations);
 }
 
+// plugins/immune-brain/runtime/kernel/legacy_task_record.ts
+function parseHistoryV2(value, index, violations) {
+  const item = objectAt2(value, `record.history[${index}]`, violations);
+  rejectUnknown2(item, ["id", "at", "type", "from_phase", "to_phase", "reason", "authority"], `record.history[${index}]`, violations);
+  let authority;
+  if (item.authority !== undefined) {
+    const auth = objectAt2(item.authority, `record.history[${index}].authority`, violations);
+    rejectUnknown2(auth, ["authority_kind", "actor_id", "confirmation_ref", "issued_at", "expires_at"], `record.history[${index}].authority`, violations);
+    const kind = enumAt(auth.authority_kind, ["review", "qa", "user"], `record.history[${index}].authority.authority_kind`, violations);
+    authority = {
+      authority_kind: kind,
+      actor_id: stringAt(auth.actor_id, `record.history[${index}].authority.actor_id`, violations),
+      confirmation_ref: stringAt(auth.confirmation_ref, `record.history[${index}].authority.confirmation_ref`, violations),
+      issued_at: stringAt(auth.issued_at, `record.history[${index}].authority.issued_at`, violations),
+      expires_at: stringAt(auth.expires_at, `record.history[${index}].authority.expires_at`, violations)
+    };
+  }
+  return {
+    id: stringAt(item.id, `record.history[${index}].id`, violations),
+    at: stringAt(item.at, `record.history[${index}].at`, violations),
+    type: stringAt(item.type, `record.history[${index}].type`, violations),
+    from_phase: enumAt(item.from_phase, TASK_PHASES, `record.history[${index}].from_phase`, violations),
+    to_phase: enumAt(item.to_phase, TASK_PHASES, `record.history[${index}].to_phase`, violations),
+    reason: stringAt(item.reason, `record.history[${index}].reason`, violations),
+    ...authority ? { authority } : {}
+  };
+}
+function parseEvidenceV2(value, index, acceptanceIds, violations) {
+  const item = objectAt2(value, `record.evidence[${index}]`, violations);
+  rejectUnknown2(item, ["id", "acceptance_id", "task_revision", "intent_content_hash", "diff_hash", "status", "actor_id", "summary"], `record.evidence[${index}]`, violations);
+  const acceptanceId = stringAt(item.acceptance_id, `record.evidence[${index}].acceptance_id`, violations);
+  if (acceptanceIds && !acceptanceIds.has(acceptanceId))
+    violations.push(`evidence ${String(item.id)} references unknown acceptance ${acceptanceId}`);
+  const intentContentHash = stringAt(item.intent_content_hash, `record.evidence[${index}].intent_content_hash`, violations);
+  if (!SHA256_HEX.test(intentContentHash))
+    violations.push(`record.evidence[${index}].intent_content_hash must be sha256:<64 hex>`);
+  const diffHash = stringAt(item.diff_hash, `record.evidence[${index}].diff_hash`, violations);
+  if (!SHA256_HEX.test(diffHash))
+    violations.push(`record.evidence[${index}].diff_hash must be sha256:<64 hex>`);
+  return {
+    id: stringAt(item.id, `record.evidence[${index}].id`, violations),
+    acceptance_id: acceptanceId,
+    task_revision: positiveInteger2(item.task_revision, `record.evidence[${index}].task_revision`, violations),
+    intent_content_hash: intentContentHash,
+    diff_hash: diffHash,
+    status: enumAt(item.status, EVIDENCE_STATUSES, `record.evidence[${index}].status`, violations),
+    actor_id: stringAt(item.actor_id, `record.evidence[${index}].actor_id`, violations),
+    summary: stringAt(item.summary, `record.evidence[${index}].summary`, violations)
+  };
+}
+function parseTaskRecordV2(raw) {
+  const violations = [];
+  const value = objectAt2(raw, "record", violations);
+  rejectUnknown2(value, ["contract", "task_id", "intent_revision", "intent_snapshot", "intent_ref", "artifact_ref", "phase", "baseline", "evidence", "findings", "approvals", "history"], "record", violations);
+  if (value.contract !== TASK_RECORD_CONTRACT_V2)
+    violations.push(`contract must equal ${TASK_RECORD_CONTRACT_V2}`);
+  let snapshot = null;
+  try {
+    snapshot = parseTaskIntentV1(value.intent_snapshot);
+  } catch {
+    violations.push("record.intent_snapshot must be a valid TaskIntent v1");
+  }
+  const taskId = stringAt(value.task_id, "record.task_id", violations);
+  const intentRevision = positiveInteger2(value.intent_revision, "record.intent_revision", violations);
+  const refRaw = objectAt2(value.intent_ref, "record.intent_ref", violations);
+  rejectUnknown2(refRaw, ["path", "revision", "content_hash"], "record.intent_ref", violations);
+  const refPath = stringAt(refRaw.path, "record.intent_ref.path", violations);
+  const refRevision = positiveInteger2(refRaw.revision, "record.intent_ref.revision", violations);
+  const refContentHash = stringAt(refRaw.content_hash, "record.intent_ref.content_hash", violations);
+  if (!SHA256_HEX.test(refContentHash))
+    violations.push("record.intent_ref.content_hash must be sha256:<64 hex>");
+  let artifactRef;
+  if (value.artifact_ref !== undefined) {
+    const artifactRaw = objectAt2(value.artifact_ref, "record.artifact_ref", violations);
+    rejectUnknown2(artifactRaw, ["state", "spec_path"], "record.artifact_ref", violations);
+    const state = enumAt(artifactRaw.state, ["active", "frozen"], "record.artifact_ref.state", violations);
+    const specPath = artifactRaw.spec_path === undefined ? undefined : stringAt(artifactRaw.spec_path, "record.artifact_ref.spec_path", violations);
+    if (specPath !== undefined && (!/^docs\/specs\/(?!archive\/)[A-Za-z0-9._/-]+\.spec\.md$/.test(specPath) || specPath.includes("..")))
+      violations.push("record.artifact_ref.spec_path must be one canonical active Spec path");
+    artifactRef = { state, ...specPath === undefined ? {} : { spec_path: specPath } };
+  }
+  const activeIntentPath = `docs/plans/${taskId}.intent.json`;
+  const frozenIntentPath = `docs/plans/archive/${taskId}.intent.json`;
+  if (snapshot && (snapshot.task_id !== taskId || snapshot.revision !== intentRevision || snapshot.revision !== refRevision || refPath !== activeIntentPath && refPath !== frozenIntentPath))
+    violations.push("intent_snapshot and intent_ref must match record identity");
+  if (artifactRef?.state === "active" && refPath !== activeIntentPath)
+    violations.push("active artifact_ref requires the active intent path");
+  if (artifactRef?.state === "frozen" && refPath !== activeIntentPath && refPath !== frozenIntentPath)
+    violations.push("frozen artifact_ref requires the active or archived intent path");
+  if (snapshot && refContentHash !== "" && canonicalIntentHash(snapshot) !== refContentHash)
+    violations.push("intent_ref.content_hash must equal the snapshot canonical hash");
+  const baseline = stringAt(value.baseline, "record.baseline", violations);
+  if (!SHA256_HEX.test(baseline))
+    violations.push("record.baseline must be sha256:<64 hex>");
+  const acceptanceIds = new Set(snapshot ? snapshot.acceptance.map((item) => item.id) : []);
+  const evidence = arrayAt(value.evidence, "record.evidence", violations).map((item, index) => parseEvidenceV2(item, index, acceptanceIds, violations));
+  const findings = arrayAt(value.findings, "record.findings", violations).map((item, index) => parseFinding(item, index, violations));
+  const approvals = arrayAt(value.approvals, "record.approvals", violations).map((item, index) => parseApprovalV2(item, index, violations));
+  const history = arrayAt(value.history, "record.history", violations).map((item, index) => parseHistoryV2(item, index, violations));
+  uniqueIds(evidence, "record.evidence", violations);
+  uniqueIds(findings, "record.findings", violations);
+  uniqueIds(approvals, "record.approvals", violations);
+  uniqueIds(history, "record.history", violations);
+  const phase = enumAt(value.phase, TASK_PHASES, "phase", violations);
+  if (violations.length > 0)
+    throw new KernelValidationError(violations);
+  return {
+    contract: TASK_RECORD_CONTRACT_V2,
+    task_id: taskId,
+    intent_revision: intentRevision,
+    intent_snapshot: snapshot,
+    intent_ref: {
+      path: refPath,
+      revision: refRevision,
+      content_hash: refContentHash
+    },
+    ...artifactRef ? { artifact_ref: artifactRef } : {},
+    phase,
+    baseline,
+    evidence,
+    findings,
+    approvals,
+    history
+  };
+}
+function parseTaskRecordV3(raw) {
+  return parseTaskRecordAtVersion(raw, 3);
+}
+
+// plugins/immune-brain/runtime/kernel/reducer.ts
+import { createHash as createHash4 } from "node:crypto";
+
+// plugins/immune-brain/runtime/kernel/actor_identity.ts
+var LITERAL_USER_ACTOR_ID = "literal-user";
+var LITERAL_USER_SPELLINGS = new Set([LITERAL_USER_ACTOR_ID, "user"]);
+function isLiteralUserActor(actorId) {
+  return LITERAL_USER_SPELLINGS.has(actorId);
+}
+function canonicalActorId(actorId) {
+  return actorId === "user" ? LITERAL_USER_ACTOR_ID : actorId;
+}
+
 // plugins/immune-brain/runtime/kernel/spec_binding.ts
 var ACTIVE_SPEC_RE = /^docs\/specs\/(?!archive\/)[^/]+\.spec\.md$/;
 var ARCHIVED_SPEC_RE = /^docs\/specs\/archive\/[^/]+\.spec\.md$/;
@@ -3883,414 +3992,14 @@ function isReducedMutation(value) {
   return !!value && typeof value === "object" && value[REDUCED_MUTATION_BRAND] === true;
 }
 
-// plugins/immune-brain/runtime/kernel/legacy_task_record.ts
-function parseHistoryV2(value, index, violations) {
-  const item = objectAt2(value, `record.history[${index}]`, violations);
-  rejectUnknown2(item, ["id", "at", "type", "from_phase", "to_phase", "reason", "authority"], `record.history[${index}]`, violations);
-  let authority;
-  if (item.authority !== undefined) {
-    const auth = objectAt2(item.authority, `record.history[${index}].authority`, violations);
-    rejectUnknown2(auth, ["authority_kind", "actor_id", "confirmation_ref", "issued_at", "expires_at"], `record.history[${index}].authority`, violations);
-    const kind = enumAt(auth.authority_kind, ["review", "qa", "user"], `record.history[${index}].authority.authority_kind`, violations);
-    authority = {
-      authority_kind: kind,
-      actor_id: stringAt(auth.actor_id, `record.history[${index}].authority.actor_id`, violations),
-      confirmation_ref: stringAt(auth.confirmation_ref, `record.history[${index}].authority.confirmation_ref`, violations),
-      issued_at: stringAt(auth.issued_at, `record.history[${index}].authority.issued_at`, violations),
-      expires_at: stringAt(auth.expires_at, `record.history[${index}].authority.expires_at`, violations)
-    };
-  }
-  return {
-    id: stringAt(item.id, `record.history[${index}].id`, violations),
-    at: stringAt(item.at, `record.history[${index}].at`, violations),
-    type: stringAt(item.type, `record.history[${index}].type`, violations),
-    from_phase: enumAt(item.from_phase, TASK_PHASES, `record.history[${index}].from_phase`, violations),
-    to_phase: enumAt(item.to_phase, TASK_PHASES, `record.history[${index}].to_phase`, violations),
-    reason: stringAt(item.reason, `record.history[${index}].reason`, violations),
-    ...authority ? { authority } : {}
-  };
-}
-function parseEvidenceV2(value, index, acceptanceIds, violations) {
-  const item = objectAt2(value, `record.evidence[${index}]`, violations);
-  rejectUnknown2(item, ["id", "acceptance_id", "task_revision", "intent_content_hash", "diff_hash", "status", "actor_id", "summary"], `record.evidence[${index}]`, violations);
-  const acceptanceId = stringAt(item.acceptance_id, `record.evidence[${index}].acceptance_id`, violations);
-  if (acceptanceIds && !acceptanceIds.has(acceptanceId))
-    violations.push(`evidence ${String(item.id)} references unknown acceptance ${acceptanceId}`);
-  const intentContentHash = stringAt(item.intent_content_hash, `record.evidence[${index}].intent_content_hash`, violations);
-  if (!SHA256_HEX.test(intentContentHash))
-    violations.push(`record.evidence[${index}].intent_content_hash must be sha256:<64 hex>`);
-  const diffHash = stringAt(item.diff_hash, `record.evidence[${index}].diff_hash`, violations);
-  if (!SHA256_HEX.test(diffHash))
-    violations.push(`record.evidence[${index}].diff_hash must be sha256:<64 hex>`);
-  return {
-    id: stringAt(item.id, `record.evidence[${index}].id`, violations),
-    acceptance_id: acceptanceId,
-    task_revision: positiveInteger2(item.task_revision, `record.evidence[${index}].task_revision`, violations),
-    intent_content_hash: intentContentHash,
-    diff_hash: diffHash,
-    status: enumAt(item.status, EVIDENCE_STATUSES, `record.evidence[${index}].status`, violations),
-    actor_id: stringAt(item.actor_id, `record.evidence[${index}].actor_id`, violations),
-    summary: stringAt(item.summary, `record.evidence[${index}].summary`, violations)
-  };
-}
-function parseTaskRecordV2(raw) {
-  const violations = [];
-  const value = objectAt2(raw, "record", violations);
-  rejectUnknown2(value, ["contract", "task_id", "intent_revision", "intent_snapshot", "intent_ref", "artifact_ref", "phase", "baseline", "evidence", "findings", "approvals", "history"], "record", violations);
-  if (value.contract !== TASK_RECORD_CONTRACT_V2)
-    violations.push(`contract must equal ${TASK_RECORD_CONTRACT_V2}`);
-  let snapshot = null;
-  try {
-    snapshot = parseTaskIntentV1(value.intent_snapshot);
-  } catch {
-    violations.push("record.intent_snapshot must be a valid TaskIntent v1");
-  }
-  const taskId = stringAt(value.task_id, "record.task_id", violations);
-  const intentRevision = positiveInteger2(value.intent_revision, "record.intent_revision", violations);
-  const refRaw = objectAt2(value.intent_ref, "record.intent_ref", violations);
-  rejectUnknown2(refRaw, ["path", "revision", "content_hash"], "record.intent_ref", violations);
-  const refPath = stringAt(refRaw.path, "record.intent_ref.path", violations);
-  const refRevision = positiveInteger2(refRaw.revision, "record.intent_ref.revision", violations);
-  const refContentHash = stringAt(refRaw.content_hash, "record.intent_ref.content_hash", violations);
-  if (!SHA256_HEX.test(refContentHash))
-    violations.push("record.intent_ref.content_hash must be sha256:<64 hex>");
-  let artifactRef;
-  if (value.artifact_ref !== undefined) {
-    const artifactRaw = objectAt2(value.artifact_ref, "record.artifact_ref", violations);
-    rejectUnknown2(artifactRaw, ["state", "spec_path"], "record.artifact_ref", violations);
-    const state = enumAt(artifactRaw.state, ["active", "frozen"], "record.artifact_ref.state", violations);
-    const specPath = artifactRaw.spec_path === undefined ? undefined : stringAt(artifactRaw.spec_path, "record.artifact_ref.spec_path", violations);
-    if (specPath !== undefined && (!/^docs\/specs\/(?!archive\/)[A-Za-z0-9._/-]+\.spec\.md$/.test(specPath) || specPath.includes("..")))
-      violations.push("record.artifact_ref.spec_path must be one canonical active Spec path");
-    artifactRef = { state, ...specPath === undefined ? {} : { spec_path: specPath } };
-  }
-  const activeIntentPath = `docs/plans/${taskId}.intent.json`;
-  const frozenIntentPath = `docs/plans/archive/${taskId}.intent.json`;
-  if (snapshot && (snapshot.task_id !== taskId || snapshot.revision !== intentRevision || snapshot.revision !== refRevision || refPath !== activeIntentPath && refPath !== frozenIntentPath))
-    violations.push("intent_snapshot and intent_ref must match record identity");
-  if (artifactRef?.state === "active" && refPath !== activeIntentPath)
-    violations.push("active artifact_ref requires the active intent path");
-  if (artifactRef?.state === "frozen" && refPath !== activeIntentPath && refPath !== frozenIntentPath)
-    violations.push("frozen artifact_ref requires the active or archived intent path");
-  if (snapshot && refContentHash !== "" && canonicalIntentHash(snapshot) !== refContentHash)
-    violations.push("intent_ref.content_hash must equal the snapshot canonical hash");
-  const baseline = stringAt(value.baseline, "record.baseline", violations);
-  if (!SHA256_HEX.test(baseline))
-    violations.push("record.baseline must be sha256:<64 hex>");
-  const acceptanceIds = new Set(snapshot ? snapshot.acceptance.map((item) => item.id) : []);
-  const evidence = arrayAt(value.evidence, "record.evidence", violations).map((item, index) => parseEvidenceV2(item, index, acceptanceIds, violations));
-  const findings = arrayAt(value.findings, "record.findings", violations).map((item, index) => parseFinding(item, index, violations));
-  const approvals = arrayAt(value.approvals, "record.approvals", violations).map((item, index) => parseApprovalV2(item, index, violations));
-  const history = arrayAt(value.history, "record.history", violations).map((item, index) => parseHistoryV2(item, index, violations));
-  uniqueIds(evidence, "record.evidence", violations);
-  uniqueIds(findings, "record.findings", violations);
-  uniqueIds(approvals, "record.approvals", violations);
-  uniqueIds(history, "record.history", violations);
-  const phase = enumAt(value.phase, TASK_PHASES, "phase", violations);
-  if (violations.length > 0)
-    throw new KernelValidationError(violations);
-  return {
-    contract: TASK_RECORD_CONTRACT_V2,
-    task_id: taskId,
-    intent_revision: intentRevision,
-    intent_snapshot: snapshot,
-    intent_ref: {
-      path: refPath,
-      revision: refRevision,
-      content_hash: refContentHash
-    },
-    ...artifactRef ? { artifact_ref: artifactRef } : {},
-    phase,
-    baseline,
-    evidence,
-    findings,
-    approvals,
-    history
-  };
-}
-function parseTaskRecordV3(raw) {
-  return parseTaskRecordAtVersion(raw, 3);
-}
-
-// plugins/immune-brain/runtime/kernel/run_identity.ts
-import { createHash as createHash5, randomUUID as randomUUID2 } from "node:crypto";
-function mintRunId() {
-  return `run-${randomUUID2()}`;
-}
-function runIdentity(db, row) {
-  return { workspace_id: workspaceIdentity(db), task_id: row.task_id, run_id: row.run_id };
-}
-function assertRunBinding(identity, expected, operation) {
-  if (identity.run_id !== expected.run_id || identity.task_id !== expected.task_id)
-    throw new KernelStoreSecurityError(`${operation} is bound to run ${expected.run_id} (task ${expected.task_id}) but the store holds run ${identity.run_id} (task ${identity.task_id})`);
-}
-function enrollmentOperationId(taskId, eventId) {
-  return `enroll:${taskId}:${eventId}`;
-}
-function enrollmentRequestDigest(request) {
-  const canonical = JSON.stringify({
-    task_id: request.task_id,
-    intent_path: request.intent_path,
-    intent_revision: request.intent_revision,
-    intent_content_hash: request.intent_content_hash,
-    preparation_digest: request.preparation_digest,
-    enrollment_event_id: request.enrollment_event_id,
-    actor_id: request.actor_id,
-    confirmation_ref: request.confirmation_ref,
-    nonce: request.nonce
-  });
-  return `sha256:${createHash5("sha256").update(canonical).digest("hex")}`;
-}
-function drainOperationId(taskId, updatedAt) {
-  return `drain:${taskId}:${updatedAt}`;
-}
-function terminalRequestDigest(action) {
-  const canonical = JSON.stringify({
-    type: action.type,
-    event_id: action.event_id,
-    at: action.at,
-    actor_id: action.actor_id,
-    reason: typeof action.reason === "string" ? action.reason : null
-  });
-  return `sha256:${createHash5("sha256").update(canonical).digest("hex")}`;
-}
-function terminalOperationId(taskId, eventId) {
-  return `terminal:${taskId}:${eventId}`;
-}
-
-// plugins/immune-brain/runtime/config/layered_config.ts
-import { execFileSync as execFileSync3 } from "node:child_process";
-import { existsSync as existsSync2, readFileSync as readFileSync4 } from "node:fs";
-import { homedir } from "node:os";
-import { basename, dirname as dirname2, isAbsolute as isAbsolute3, join as join3 } from "node:path";
-
-// plugins/immune-brain/runtime/config/agent_roles.ts
-var isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-var text = (v) => typeof v === "string" && v.trim().length > 0;
-var AGENT_ROLES = ["executor", "reviewer", "planner", "triage"];
-var AGENT_HOSTS = ["claude-code", "pi", "antigravity"];
-var AGENT_EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-function parseAgentShorthand(value) {
-  let rest = value.trim(), effort;
-  const at = rest.lastIndexOf("@");
-  if (at > 0 && AGENT_EFFORTS.includes(rest.slice(at + 1))) {
-    effort = rest.slice(at + 1);
-    rest = rest.slice(0, at);
-  }
-  const colon = rest.indexOf(":");
-  const host = colon < 0 ? rest : rest.slice(0, colon), model = colon < 0 ? undefined : rest.slice(colon + 1);
-  if (!AGENT_HOSTS.includes(host) || model !== undefined && !text(model))
-    return null;
-  return { host, ...model ? { model } : {}, ...effort ? { effort } : {} };
-}
-function parseAgentObject(value) {
-  if (!isObject(value))
-    return "expected an object";
-  for (const key of Object.keys(value))
-    if (!["host", "model", "effort"].includes(key))
-      return `unknown key ${key}`;
-  if (!AGENT_HOSTS.includes(value.host))
-    return `expected host ${AGENT_HOSTS.join(", ")}`;
-  if (value.model !== undefined && !text(value.model))
-    return "expected a non-empty model";
-  if (value.effort !== undefined && !text(value.effort))
-    return "expected a non-empty effort";
-  return { host: value.host, ...value.model ? { model: value.model } : {}, ...value.effort ? { effort: value.effort } : {} };
-}
-function parseAgentValue(value, profiles) {
-  if (typeof value === "string") {
-    if (Object.hasOwn(profiles, value))
-      return { ok: true, profile: profiles[value] };
-    const parsed = parseAgentShorthand(value);
-    return parsed ? { ok: true, profile: parsed } : { ok: false, code: "unknown_profile", message: `${JSON.stringify(value)} is neither a profile name nor host:model@effort` };
-  }
-  const parsed = parseAgentObject(value);
-  return typeof parsed === "string" ? { ok: false, code: "config_invalid", message: parsed } : { ok: true, profile: parsed };
-}
-function resolveAgents(layers) {
-  const errors = [];
-  const err = (code, file, key_path, message) => errors.push({ code, file, key_path, message });
-  const section = (value, file, keys) => {
-    if (value === null || value === undefined)
-      return {};
-    if (!isObject(value)) {
-      err("config_invalid", file, "agents", "expected object");
-      return {};
-    }
-    for (const key of Object.keys(value))
-      if (!keys.includes(key))
-        err("config_invalid", file, `agents.${key}`, key === "profiles" ? "profiles are defined only in the user file" : "unknown key");
-    return value;
-  };
-  const withoutJudgingPresets = (value) => {
-    if (value === null || value === undefined || !isObject(value) || !isObject(value.presets))
-      return value;
-    const presets = value.presets;
-    const entries = Object.entries(presets);
-    const onlyJudging = entries.length > 0 && entries.every(([, preset]) => isObject(preset) && Object.keys(preset).every((key) => key === "roles") && isObject(preset.roles) && Object.keys(preset.roles).length > 0 && Object.keys(preset.roles).every((air) => air === "judging"));
-    if (!onlyJudging)
-      return value;
-    const stripped = { ...value };
-    delete stripped.presets;
-    return stripped;
-  };
-  const user = section(withoutJudgingPresets(layers.user), layers.files.user, ["profiles", ...AGENT_ROLES]);
-  const project = section(withoutJudgingPresets(layers.project), layers.files.project, AGENT_ROLES);
-  const profiles = {};
-  if (user.profiles !== undefined) {
-    if (!isObject(user.profiles))
-      err("config_invalid", layers.files.user, "agents.profiles", "expected object");
-    else
-      for (const [name, value] of Object.entries(user.profiles)) {
-        const parsed = parseAgentObject(value);
-        if (typeof parsed === "string")
-          err("config_invalid", layers.files.user, `agents.profiles.${name}`, parsed);
-        else
-          profiles[name] = parsed;
-      }
-  }
-  const roles = {};
-  for (const role of AGENT_ROLES) {
-    roles[role] = null;
-    for (const [layer, values, file] of [["project", project, layers.files.project], ["user", user, layers.files.user]]) {
-      if (values[role] === undefined)
-        continue;
-      const parsed = parseAgentValue(values[role], profiles);
-      if (!parsed.ok) {
-        err(parsed.code, file, `agents.${role}`, parsed.message);
-        continue;
-      }
-      roles[role] ??= { host: parsed.profile.host, model: parsed.profile.model ?? null, effort: parsed.profile.effort ?? null, source: layer };
-    }
-  }
-  return { agents: { valid: errors.length === 0, profiles: { value: profiles, source: user.profiles !== undefined ? "user" : "default" }, roles }, errors };
-}
-function agentRole(agents, role) {
-  return agents.roles[role] ?? null;
-}
-
-// plugins/immune-brain/runtime/config/layered_config.ts
-var object2 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-var leaf = (value, source) => ({ value, source });
-var USER_CONFIG_CONTRACT = "immune_brain/user_config/v2";
-var PROJECT_CONFIG_CONTRACT = "immune_brain/project_config/v2";
-var RETIRED_TOP_LEVEL_KEYS = ["herdr", "loop", "decision_models", "batch", "session_providers"];
-var FILE_KEYS = ["contract", "agents", ...RETIRED_TOP_LEVEL_KEYS, "git_integration", "external_approval", "initiative_carrier", "review_verifier", "audit_export"];
-function defaultUserConfigPath() {
-  return join3(process.env.XDG_CONFIG_HOME && isAbsolute3(process.env.XDG_CONFIG_HOME) ? process.env.XDG_CONFIG_HOME : join3(homedir(), ".config"), "immune-brain/config.json");
-}
-function mainCheckoutRoot(root) {
-  try {
-    const common = execFileSync3("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return basename(common) === ".git" ? dirname2(common) : root;
-  } catch {
-    return root;
-  }
-}
-function projectConfigPath(root) {
-  return join3(mainCheckoutRoot(root), ".imm/config.json");
-}
-function resolveConfig(root, options = {}) {
-  const diagnostics = [];
-  const diag = (code, severity, file, key_path, message) => {
-    diagnostics.push({ code, severity, file, key_path, message: `${file}: ${key_path}: ${message}` });
-  };
-  const invalid = (file, key, message) => diag("config_invalid", "error", file, key, message);
-  const userPath = options.userConfigPath ?? defaultUserConfigPath();
-  const projectPath = options.projectConfigPath ?? projectConfigPath(root);
-  const read = (path, contract) => {
-    if (!existsSync2(path))
-      return null;
-    try {
-      const data = JSON.parse(readFileSync4(path, "utf8"));
-      if (!object2(data)) {
-        invalid(path, "$", "expected object");
-        return null;
-      }
-      if (data.contract !== contract) {
-        invalid(path, "contract", typeof data.contract === "string" && data.contract.endsWith("/v1") ? `${data.contract} is retired; run \`imm-kernel config migrate\` to rewrite it as ${contract}` : `expected ${contract}`);
-        return null;
-      }
-      for (const key of Object.keys(data))
-        if (!FILE_KEYS.includes(key))
-          invalid(path, key, "unknown key");
-      return data;
-    } catch {
-      invalid(path, "$", "unreadable or malformed JSON");
-      return null;
-    }
-  };
-  const user = read(userPath, USER_CONFIG_CONTRACT);
-  const project = read(projectPath, PROJECT_CONFIG_CONTRACT);
-  const layers = [["project", project, projectPath], ["user", user, userPath]];
-  const pick = (get, key, ok, message, fallback = null) => {
-    for (const [layer, o, file] of layers) {
-      const value = o ? get(o) : undefined;
-      if (value === undefined)
-        continue;
-      if (ok(value))
-        return leaf(value, layer);
-      invalid(file, key, message);
-    }
-    return leaf(fallback, "default");
-  };
-  const valid = (get, key, ok, message) => {
-    const out = [];
-    for (const [layer, o, file] of layers) {
-      const value = o ? get(o) : undefined;
-      if (value === undefined)
-        continue;
-      if (ok(value))
-        out.push({ value, source: layer });
-      else
-        invalid(file, key, message);
-    }
-    return out;
-  };
-  const oneOf = (values) => (v) => values.includes(v);
-  const agentLayers = resolveAgents({ user: user ? user.agents ?? null : null, project: project ? project.agents ?? null : null, files: { user: userPath, project: projectPath } });
-  for (const error of agentLayers.errors)
-    diag(error.code, "error", error.file, error.key_path, error.message);
-  const agents = agentLayers.agents;
-  for (const key of RETIRED_TOP_LEVEL_KEYS) {
-    for (const [, o, file] of layers)
-      if (o && Object.hasOwn(o, key))
-        diag("retired_key", "warning", file, key, `${key} is retired and ignored; remove it (imm-kernel config migrate --write deletes it)`);
-  }
-  const reviewVerifier = pick((o) => o.review_verifier, "review_verifier", oneOf(["off", "on"]), "expected off or on", "off");
-  const auditExport = pick((o) => o.audit_export, "audit_export", oneOf(["local", "git"]), "expected local or git", "local");
-  const carrier = pick((o) => o.initiative_carrier, "initiative_carrier", oneOf(["github", "local"]), "expected github or local");
-  const git = valid((o) => o.git_integration, "git_integration", oneOf(["manual", "auto"]), "expected manual or auto");
-  const gitBroken = diagnostics.find((d) => d.severity === "error" && ["git_integration", "$", "contract"].includes(d.key_path));
-  const gitIntegration = gitBroken ? { value: "manual", source: gitBroken.file === projectPath ? "project" : "user" } : git.find((g) => g.value === "manual") ?? git[0] ?? { value: "manual", source: "default" };
-  const external = valid((o) => o.external_approval, "external_approval", (v) => typeof v === "boolean", "expected true or false");
-  const externalBroken = diagnostics.find((d) => d.severity === "error" && ["external_approval", "$", "contract"].includes(d.key_path));
-  const externalApproval = externalBroken ? { value: false, source: externalBroken.file === projectPath ? "project" : "user" } : external.find((e) => e.value === false) ?? external[0] ?? { value: false, source: "default" };
-  return {
-    contract: "immune_brain/effective_config/v2",
-    files: { user: userPath, project: projectPath },
-    agents,
-    git_integration: leaf(gitIntegration.value, gitIntegration.source),
-    external_approval: { value: externalApproval.value === true, source: externalApproval.source },
-    initiative_carrier: carrier,
-    review_verifier: reviewVerifier,
-    audit_export: auditExport,
-    diagnostics
-  };
-}
-function readAuditExportMode(root) {
-  try {
-    return resolveConfig(root).audit_export.value === "git" ? "git" : "local";
-  } catch {
-    return "local";
-  }
-}
-
-// plugins/immune-brain/runtime/kernel/storage.ts
+// plugins/immune-brain/runtime/kernel/storage_core.ts
+import { createHash as createHash5 } from "node:crypto";
+import { closeSync as closeSync4, constants as constants2, existsSync as existsSync2, fstatSync as fstatSync3, fsyncSync as fsyncSync2, lstatSync as lstatSync5, mkdirSync as mkdirSync2, openSync as openSync4, readdirSync as readdirSync2, readFileSync as readFileSync4, realpathSync as realpathSync5, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { dirname as dirname2, isAbsolute as isAbsolute3, relative as relative2, resolve as resolve4, sep as sep3 } from "node:path";
 var MISSING_REVISION = "missing";
 var INITIAL_WORKSPACE_REVISION = recordRevision(0);
 function revisionFor(content) {
-  return `sha256:${createHash6("sha256").update(content).digest("hex")}`;
+  return `sha256:${createHash5("sha256").update(content).digest("hex")}`;
 }
 function revisionForContent(content) {
   return revisionFor(content);
@@ -4316,7 +4025,7 @@ function retireSupersededRetiredFiles(root, db, taskId) {
   const canonical = canonicalRoot2(root);
   for (const path of [FILE_STORE_CLAIM_RELATIVE, FILE_STORE_WORKSPACE_RELATIVE]) {
     const full = resolve4(canonical, path);
-    if (!existsSync3(full))
+    if (!existsSync2(full))
       continue;
     if (isRetiredFileProvablySuperseded(full, db, taskId))
       rmSync2(full, { force: true });
@@ -4328,7 +4037,7 @@ function isRetiredFileProvablySuperseded(path, db, taskId) {
     return false;
   let raw;
   try {
-    raw = JSON.parse(readFileSync5(path, "utf8"));
+    raw = JSON.parse(readFileSync4(path, "utf8"));
   } catch {
     return false;
   }
@@ -4361,7 +4070,7 @@ function assertNoRetiredFileStore(root, db, taskId) {
     ...residue.task_entries.length > 0 ? [[".imm/state/tasks", "task records"]] : []
   ];
   for (const [path, label] of retired) {
-    if (existsSync3(resolve4(canonical, path)))
+    if (existsSync2(resolve4(canonical, path)))
       throw new KernelStoreSecurityError(`retired file-store authority is present (${label}: ${path}); import it with the supported migration before mutating this worktree`);
   }
   const derived = [
@@ -4372,14 +4081,14 @@ function assertNoRetiredFileStore(root, db, taskId) {
     const full = resolve4(canonical, path);
     if (path === FILE_STORE_WORKSPACE_RELATIVE && residue.workspace_owner === null)
       continue;
-    if (!existsSync3(full))
+    if (!existsSync2(full))
       continue;
     if (db === undefined || typeof taskId !== "string" || taskId.length === 0)
       throw new KernelStoreSecurityError(`retired file-store authority is present (${label}: ${path}); import it with the supported migration before mutating this worktree`);
     if (!isRetiredFileProvablySuperseded(full, db, taskId))
       throw new KernelStoreSecurityError(`retired file-store authority is present (${label}: ${path}) and does not belong to this task; import it with the supported migration before mutating this worktree`);
   }
-  if (existsSync3(resolve4(canonical, FILE_STORE_TRANSACTIONS_RELATIVE))) {
+  if (existsSync2(resolve4(canonical, FILE_STORE_TRANSACTIONS_RELATIVE))) {
     const entries = readdirNames(resolve4(canonical, FILE_STORE_TRANSACTIONS_RELATIVE));
     const pending = entries.filter((entry) => entry.endsWith(".json") && entry !== "storage-layout-migration.json");
     if (pending.length > 0)
@@ -4400,7 +4109,7 @@ function retiredFileStoreConflict(root, db, taskId) {
     ...residue.task_entries.length > 0 ? [[".imm/state/tasks", "task records"]] : []
   ];
   for (const [path, label] of authority)
-    if (existsSync3(resolve4(canonical, path)))
+    if (existsSync2(resolve4(canonical, path)))
       return `retired file-store authority is present (${label}: ${path}); import it with the supported migration before mutating this worktree`;
   const storeHasTask = db !== null && taskId !== null && readRunRowByTask(db, taskId) !== null;
   if (!storeHasTask) {
@@ -4409,11 +4118,11 @@ function retiredFileStoreConflict(root, db, taskId) {
       [FILE_STORE_WORKSPACE_RELATIVE, "workspace owner"]
     ];
     for (const [path, label] of derived)
-      if ((path !== FILE_STORE_WORKSPACE_RELATIVE || residue.workspace_owner !== null) && existsSync3(resolve4(canonical, path)))
+      if ((path !== FILE_STORE_WORKSPACE_RELATIVE || residue.workspace_owner !== null) && existsSync2(resolve4(canonical, path)))
         return `retired file-store authority is present (${label}: ${path}); import it with the supported migration before mutating this worktree`;
   }
   const transactions = resolve4(canonical, FILE_STORE_TRANSACTIONS_RELATIVE);
-  if (existsSync3(transactions)) {
+  if (existsSync2(transactions)) {
     const pending = readdirNames(transactions).filter((entry) => entry.endsWith(".json") && entry !== "storage-layout-migration.json");
     if (pending.length > 0)
       return `retired file-store transaction marker is present (${pending[0]}); settle it with the runtime that wrote it before mutating this worktree`;
@@ -4432,10 +4141,10 @@ function readdirNames(path) {
 }
 function withinRoot(root, candidate) {
   const rel = relative2(root, candidate);
-  return rel === "" || !isAbsolute4(rel) && rel !== ".." && !rel.startsWith(`..${sep3}`);
+  return rel === "" || !isAbsolute3(rel) && rel !== ".." && !rel.startsWith(`..${sep3}`);
 }
 function safeCandidate(root, relativePath) {
-  if (!relativePath || relativePath.includes("\x00") || isAbsolute4(relativePath) || relativePath.includes("\\"))
+  if (!relativePath || relativePath.includes("\x00") || isAbsolute3(relativePath) || relativePath.includes("\\"))
     throw new KernelStoreSecurityError("project-relative path is invalid");
   const canonical = canonicalRoot2(root);
   const candidate = resolve4(canonical, relativePath);
@@ -4523,7 +4232,7 @@ function readSecureProjectBytes(root, relativePath) {
     const opened = fstatSync3(fd);
     if (opened.dev !== before.dev || opened.ino !== before.ino)
       throw new KernelStoreSecurityError(`source identity changed: ${relativePath}`);
-    const content = readFileSync5(fd);
+    const content = readFileSync4(fd);
     const after = lstatSync5(candidate.path);
     if (after.dev !== opened.dev || after.ino !== opened.ino)
       throw new KernelStoreSecurityError(`source identity changed: ${relativePath}`);
@@ -4561,7 +4270,7 @@ function clearStaleLock(lockPath) {
   let fd = null;
   try {
     fd = openSync4(lockPath, constants2.O_RDONLY | (constants2.O_NOFOLLOW ?? 0));
-    const raw = JSON.parse(readFileSync5(fd, "utf8"));
+    const raw = JSON.parse(readFileSync4(fd, "utf8"));
     stale = Number.isInteger(raw.pid) && Number(raw.pid) > 0 && !processIsAlive(Number(raw.pid));
   } catch {
     stale = Date.now() - Number(before.mtimeMs) > 30000;
@@ -4615,7 +4324,7 @@ function fsyncDirectory(path) {
 }
 function atomicCasWrite(root, relativePath, content, expectedRevision) {
   const candidate = safeCandidate(root, relativePath);
-  const parentRelative = relative2(candidate.root, dirname3(candidate.path));
+  const parentRelative = relative2(candidate.root, dirname2(candidate.path));
   ensureSecureDirectory(root, parentRelative);
   assertNoSymlinkSegments(candidate.root, candidate.path);
   return withExclusiveLock(`${candidate.path}.lock`, () => {
@@ -4632,7 +4341,7 @@ function atomicCasWrite(root, relativePath, content, expectedRevision) {
       fd = null;
       assertNoSymlinkSegments(candidate.root, candidate.path);
       renameSync2(tempPath, candidate.path);
-      fsyncDirectory(dirname3(candidate.path));
+      fsyncDirectory(dirname2(candidate.path));
     } finally {
       if (fd !== null)
         closeSync4(fd);
@@ -4681,38 +4390,6 @@ function workspaceStateFromRow(db, runId) {
     contract: "assurance_kernel/workspace/v1",
     current_working: run && run.state === "active" ? run.task_id : null
   };
-}
-function readCommittedTerminalResult(root, taskId, eventId, requestDigest) {
-  validateTaskId3(taskId);
-  const read = withKernelRead(root, (db) => {
-    const row = readOperationRow(db, terminalOperationId(taskId, eventId));
-    if (!row)
-      return null;
-    const parsed = JSON.parse(row.result_json);
-    if ((parsed.request_digest ?? null) !== (requestDigest ?? null))
-      throw new KernelStoreConflictError(`terminal operation for ${taskId} was committed for a different request; resubmit the exact request that settled it`);
-    return decodeOperationResult(row.result_json);
-  });
-  return read ?? null;
-}
-function readCommittedEnrollmentResult(root, taskId, eventId, requestDigest) {
-  validateTaskId3(taskId);
-  const read = withKernelRead(root, (db) => {
-    const row = readOperationRow(db, enrollmentOperationId(taskId, eventId));
-    if (!row)
-      return null;
-    const parsed = JSON.parse(row.result_json);
-    if ((parsed.request_digest ?? null) !== (requestDigest ?? null))
-      throw new KernelStoreConflictError(`enrollment operation for ${taskId} was committed for a different request; resubmit the exact request that enrolled it`);
-    const decoded = decodeOperationResult(row.result_json);
-    if (typeof parsed.claim_json !== "string")
-      throw new KernelStoreConflictError(`enrollment operation for ${taskId} has no committed claim`);
-    return {
-      ...decoded,
-      claim: parseBackendClaim(JSON.parse(parsed.claim_json))
-    };
-  });
-  return read ?? null;
 }
 function localRunId(root, taskId) {
   validateTaskId3(taskId);
@@ -4828,6 +4505,313 @@ function readSettledRunEvidence(root, taskId, runId) {
     if (runId !== undefined && run.run_id !== runId)
       return null;
     return parseAndValidateSettledRun(run);
+  });
+  return read ?? null;
+}
+// plugins/immune-brain/runtime/config/layered_config.ts
+import { execFileSync as execFileSync3 } from "node:child_process";
+import { existsSync as existsSync3, readFileSync as readFileSync5 } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname as dirname3, isAbsolute as isAbsolute4, join as join3 } from "node:path";
+
+// plugins/immune-brain/runtime/config/agent_roles.ts
+var isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+var text = (v) => typeof v === "string" && v.trim().length > 0;
+var AGENT_ROLES = ["executor", "reviewer", "planner", "triage"];
+var AGENT_HOSTS = ["claude-code", "pi", "antigravity"];
+var AGENT_EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+function parseAgentShorthand(value) {
+  let rest = value.trim(), effort;
+  const at = rest.lastIndexOf("@");
+  if (at > 0 && AGENT_EFFORTS.includes(rest.slice(at + 1))) {
+    effort = rest.slice(at + 1);
+    rest = rest.slice(0, at);
+  }
+  const colon = rest.indexOf(":");
+  const host = colon < 0 ? rest : rest.slice(0, colon), model = colon < 0 ? undefined : rest.slice(colon + 1);
+  if (!AGENT_HOSTS.includes(host) || model !== undefined && !text(model))
+    return null;
+  return { host, ...model ? { model } : {}, ...effort ? { effort } : {} };
+}
+function parseAgentObject(value) {
+  if (!isObject(value))
+    return "expected an object";
+  for (const key of Object.keys(value))
+    if (!["host", "model", "effort"].includes(key))
+      return `unknown key ${key}`;
+  if (!AGENT_HOSTS.includes(value.host))
+    return `expected host ${AGENT_HOSTS.join(", ")}`;
+  if (value.model !== undefined && !text(value.model))
+    return "expected a non-empty model";
+  if (value.effort !== undefined && !text(value.effort))
+    return "expected a non-empty effort";
+  return { host: value.host, ...value.model ? { model: value.model } : {}, ...value.effort ? { effort: value.effort } : {} };
+}
+function parseAgentValue(value, profiles) {
+  if (typeof value === "string") {
+    if (Object.hasOwn(profiles, value))
+      return { ok: true, profile: profiles[value] };
+    const parsed = parseAgentShorthand(value);
+    return parsed ? { ok: true, profile: parsed } : { ok: false, code: "unknown_profile", message: `${JSON.stringify(value)} is neither a profile name nor host:model@effort` };
+  }
+  const parsed = parseAgentObject(value);
+  return typeof parsed === "string" ? { ok: false, code: "config_invalid", message: parsed } : { ok: true, profile: parsed };
+}
+function resolveAgents(layers) {
+  const errors = [];
+  const err = (code, file, key_path, message) => errors.push({ code, file, key_path, message });
+  const section = (value, file, keys) => {
+    if (value === null || value === undefined)
+      return {};
+    if (!isObject(value)) {
+      err("config_invalid", file, "agents", "expected object");
+      return {};
+    }
+    for (const key of Object.keys(value))
+      if (!keys.includes(key))
+        err("config_invalid", file, `agents.${key}`, key === "profiles" ? "profiles are defined only in the user file" : "unknown key");
+    return value;
+  };
+  const withoutJudgingPresets = (value) => {
+    if (value === null || value === undefined || !isObject(value) || !isObject(value.presets))
+      return value;
+    const presets = value.presets;
+    const entries = Object.entries(presets);
+    const onlyJudging = entries.length > 0 && entries.every(([, preset]) => isObject(preset) && Object.keys(preset).every((key) => key === "roles") && isObject(preset.roles) && Object.keys(preset.roles).length > 0 && Object.keys(preset.roles).every((air) => air === "judging"));
+    if (!onlyJudging)
+      return value;
+    const stripped = { ...value };
+    delete stripped.presets;
+    return stripped;
+  };
+  const user = section(withoutJudgingPresets(layers.user), layers.files.user, ["profiles", ...AGENT_ROLES]);
+  const project = section(withoutJudgingPresets(layers.project), layers.files.project, AGENT_ROLES);
+  const profiles = {};
+  if (user.profiles !== undefined) {
+    if (!isObject(user.profiles))
+      err("config_invalid", layers.files.user, "agents.profiles", "expected object");
+    else
+      for (const [name, value] of Object.entries(user.profiles)) {
+        const parsed = parseAgentObject(value);
+        if (typeof parsed === "string")
+          err("config_invalid", layers.files.user, `agents.profiles.${name}`, parsed);
+        else
+          profiles[name] = parsed;
+      }
+  }
+  const roles = {};
+  for (const role of AGENT_ROLES) {
+    roles[role] = null;
+    for (const [layer, values, file] of [["project", project, layers.files.project], ["user", user, layers.files.user]]) {
+      if (values[role] === undefined)
+        continue;
+      const parsed = parseAgentValue(values[role], profiles);
+      if (!parsed.ok) {
+        err(parsed.code, file, `agents.${role}`, parsed.message);
+        continue;
+      }
+      roles[role] ??= { host: parsed.profile.host, model: parsed.profile.model ?? null, effort: parsed.profile.effort ?? null, source: layer };
+    }
+  }
+  return { agents: { valid: errors.length === 0, profiles: { value: profiles, source: user.profiles !== undefined ? "user" : "default" }, roles }, errors };
+}
+function agentRole(agents, role) {
+  return agents.roles[role] ?? null;
+}
+
+// plugins/immune-brain/runtime/config/layered_config.ts
+var object2 = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+var leaf = (value, source) => ({ value, source });
+var USER_CONFIG_CONTRACT = "immune_brain/user_config/v2";
+var PROJECT_CONFIG_CONTRACT = "immune_brain/project_config/v2";
+var RETIRED_TOP_LEVEL_KEYS = ["herdr", "loop", "decision_models", "batch", "session_providers"];
+var FILE_KEYS = ["contract", "agents", ...RETIRED_TOP_LEVEL_KEYS, "git_integration", "external_approval", "initiative_carrier", "review_verifier", "audit_export"];
+function defaultUserConfigPath() {
+  return join3(process.env.XDG_CONFIG_HOME && isAbsolute4(process.env.XDG_CONFIG_HOME) ? process.env.XDG_CONFIG_HOME : join3(homedir(), ".config"), "immune-brain/config.json");
+}
+function mainCheckoutRoot(root) {
+  try {
+    const common = execFileSync3("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return basename(common) === ".git" ? dirname3(common) : root;
+  } catch {
+    return root;
+  }
+}
+function projectConfigPath(root) {
+  return join3(mainCheckoutRoot(root), ".imm/config.json");
+}
+function resolveConfig(root, options = {}) {
+  const diagnostics = [];
+  const diag = (code, severity, file, key_path, message) => {
+    diagnostics.push({ code, severity, file, key_path, message: `${file}: ${key_path}: ${message}` });
+  };
+  const invalid = (file, key, message) => diag("config_invalid", "error", file, key, message);
+  const userPath = options.userConfigPath ?? defaultUserConfigPath();
+  const projectPath = options.projectConfigPath ?? projectConfigPath(root);
+  const read = (path, contract) => {
+    if (!existsSync3(path))
+      return null;
+    try {
+      const data = JSON.parse(readFileSync5(path, "utf8"));
+      if (!object2(data)) {
+        invalid(path, "$", "expected object");
+        return null;
+      }
+      if (data.contract !== contract) {
+        invalid(path, "contract", typeof data.contract === "string" && data.contract.endsWith("/v1") ? `${data.contract} is retired; run \`imm-kernel config migrate\` to rewrite it as ${contract}` : `expected ${contract}`);
+        return null;
+      }
+      for (const key of Object.keys(data))
+        if (!FILE_KEYS.includes(key))
+          invalid(path, key, "unknown key");
+      return data;
+    } catch {
+      invalid(path, "$", "unreadable or malformed JSON");
+      return null;
+    }
+  };
+  const user = read(userPath, USER_CONFIG_CONTRACT);
+  const project = read(projectPath, PROJECT_CONFIG_CONTRACT);
+  const layers = [["project", project, projectPath], ["user", user, userPath]];
+  const pick = (get, key, ok, message, fallback = null) => {
+    for (const [layer, o, file] of layers) {
+      const value = o ? get(o) : undefined;
+      if (value === undefined)
+        continue;
+      if (ok(value))
+        return leaf(value, layer);
+      invalid(file, key, message);
+    }
+    return leaf(fallback, "default");
+  };
+  const valid = (get, key, ok, message) => {
+    const out = [];
+    for (const [layer, o, file] of layers) {
+      const value = o ? get(o) : undefined;
+      if (value === undefined)
+        continue;
+      if (ok(value))
+        out.push({ value, source: layer });
+      else
+        invalid(file, key, message);
+    }
+    return out;
+  };
+  const oneOf = (values) => (v) => values.includes(v);
+  const agentLayers = resolveAgents({ user: user ? user.agents ?? null : null, project: project ? project.agents ?? null : null, files: { user: userPath, project: projectPath } });
+  for (const error of agentLayers.errors)
+    diag(error.code, "error", error.file, error.key_path, error.message);
+  const agents = agentLayers.agents;
+  for (const key of RETIRED_TOP_LEVEL_KEYS) {
+    for (const [, o, file] of layers)
+      if (o && Object.hasOwn(o, key))
+        diag("retired_key", "warning", file, key, `${key} is retired and ignored; remove it (imm-kernel config migrate --write deletes it)`);
+  }
+  const reviewVerifier = pick((o) => o.review_verifier, "review_verifier", oneOf(["off", "on"]), "expected off or on", "off");
+  const auditExport = pick((o) => o.audit_export, "audit_export", oneOf(["local", "git"]), "expected local or git", "local");
+  const carrier = pick((o) => o.initiative_carrier, "initiative_carrier", oneOf(["github", "local"]), "expected github or local");
+  const git = valid((o) => o.git_integration, "git_integration", oneOf(["manual", "auto"]), "expected manual or auto");
+  const gitBroken = diagnostics.find((d) => d.severity === "error" && ["git_integration", "$", "contract"].includes(d.key_path));
+  const gitIntegration = gitBroken ? { value: "manual", source: gitBroken.file === projectPath ? "project" : "user" } : git.find((g) => g.value === "manual") ?? git[0] ?? { value: "manual", source: "default" };
+  const external = valid((o) => o.external_approval, "external_approval", (v) => typeof v === "boolean", "expected true or false");
+  const externalBroken = diagnostics.find((d) => d.severity === "error" && ["external_approval", "$", "contract"].includes(d.key_path));
+  const externalApproval = externalBroken ? { value: false, source: externalBroken.file === projectPath ? "project" : "user" } : external.find((e) => e.value === false) ?? external[0] ?? { value: false, source: "default" };
+  return {
+    contract: "immune_brain/effective_config/v2",
+    files: { user: userPath, project: projectPath },
+    agents,
+    git_integration: leaf(gitIntegration.value, gitIntegration.source),
+    external_approval: { value: externalApproval.value === true, source: externalApproval.source },
+    initiative_carrier: carrier,
+    review_verifier: reviewVerifier,
+    audit_export: auditExport,
+    diagnostics
+  };
+}
+function readAuditExportMode(root) {
+  try {
+    return resolveConfig(root).audit_export.value === "git" ? "git" : "local";
+  } catch {
+    return "local";
+  }
+}
+
+// plugins/immune-brain/runtime/kernel/run_identity.ts
+import { createHash as createHash6, randomUUID as randomUUID2 } from "node:crypto";
+function mintRunId() {
+  return `run-${randomUUID2()}`;
+}
+function runIdentity(db, row) {
+  return { workspace_id: workspaceIdentity(db), task_id: row.task_id, run_id: row.run_id };
+}
+function assertRunBinding(identity, expected, operation) {
+  if (identity.run_id !== expected.run_id || identity.task_id !== expected.task_id)
+    throw new KernelStoreSecurityError(`${operation} is bound to run ${expected.run_id} (task ${expected.task_id}) but the store holds run ${identity.run_id} (task ${identity.task_id})`);
+}
+function enrollmentOperationId(taskId, eventId) {
+  return `enroll:${taskId}:${eventId}`;
+}
+function enrollmentRequestDigest(request) {
+  const canonical = JSON.stringify({
+    task_id: request.task_id,
+    intent_path: request.intent_path,
+    intent_revision: request.intent_revision,
+    intent_content_hash: request.intent_content_hash,
+    preparation_digest: request.preparation_digest,
+    enrollment_event_id: request.enrollment_event_id,
+    actor_id: request.actor_id,
+    confirmation_ref: request.confirmation_ref,
+    nonce: request.nonce
+  });
+  return `sha256:${createHash6("sha256").update(canonical).digest("hex")}`;
+}
+function drainOperationId(taskId, updatedAt) {
+  return `drain:${taskId}:${updatedAt}`;
+}
+function terminalRequestDigest(action) {
+  const canonical = JSON.stringify({
+    type: action.type,
+    event_id: action.event_id,
+    at: action.at,
+    actor_id: action.actor_id,
+    reason: typeof action.reason === "string" ? action.reason : null
+  });
+  return `sha256:${createHash6("sha256").update(canonical).digest("hex")}`;
+}
+function terminalOperationId(taskId, eventId) {
+  return `terminal:${taskId}:${eventId}`;
+}
+
+// plugins/immune-brain/runtime/kernel/storage_commit.ts
+function readCommittedTerminalResult(root, taskId, eventId, requestDigest) {
+  validateTaskId3(taskId);
+  const read = withKernelRead(root, (db) => {
+    const row = readOperationRow(db, terminalOperationId(taskId, eventId));
+    if (!row)
+      return null;
+    const parsed = JSON.parse(row.result_json);
+    if ((parsed.request_digest ?? null) !== (requestDigest ?? null))
+      throw new KernelStoreConflictError(`terminal operation for ${taskId} was committed for a different request; resubmit the exact request that settled it`);
+    return decodeOperationResult(row.result_json);
+  });
+  return read ?? null;
+}
+function readCommittedEnrollmentResult(root, taskId, eventId, requestDigest) {
+  validateTaskId3(taskId);
+  const read = withKernelRead(root, (db) => {
+    const row = readOperationRow(db, enrollmentOperationId(taskId, eventId));
+    if (!row)
+      return null;
+    const parsed = JSON.parse(row.result_json);
+    if ((parsed.request_digest ?? null) !== (requestDigest ?? null))
+      throw new KernelStoreConflictError(`enrollment operation for ${taskId} was committed for a different request; resubmit the exact request that enrolled it`);
+    const decoded = decodeOperationResult(row.result_json);
+    if (typeof parsed.claim_json !== "string")
+      throw new KernelStoreConflictError(`enrollment operation for ${taskId} has no committed claim`);
+    return {
+      ...decoded,
+      claim: parseBackendClaim(JSON.parse(parsed.claim_json))
+    };
   });
   return read ?? null;
 }
@@ -5276,6 +5260,10 @@ function conflictProjection(taskId, diagnostic) {
     revision: ""
   };
 }
+function retiredFileStoreDiagnostic(root, db = null, taskId = null) {
+  return retiredFileStoreConflict(root, db, taskId);
+}
+// plugins/immune-brain/runtime/kernel/storage_reconcile.ts
 function reconcileKernelAuthority(root, taskId) {
   validateTaskId3(taskId);
   const projected = withKernelRead(root, (db) => {
@@ -5329,9 +5317,6 @@ function reconcileKernelAuthority(root, taskId) {
     revision: ""
   };
 }
-function retiredFileStoreDiagnostic(root, db = null, taskId = null) {
-  return retiredFileStoreConflict(root, db, taskId);
-}
 function repairKernelAuthority(root, taskId, expectedProjectionRevision, _at = nowIso()) {
   validateTaskId3(taskId);
   return withKernelTransaction(root, (db) => {
@@ -5348,7 +5333,6 @@ function repairKernelAuthority(root, taskId, expectedProjectionRevision, _at = n
     throw new KernelStoreConflictError(`authority repair is not available while authority is ${projection.state}`);
   });
 }
-
 // plugins/immune-brain/runtime/kernel/backend_claim.ts
 var ALLOWED = [
   "contract",

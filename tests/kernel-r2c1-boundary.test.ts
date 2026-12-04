@@ -1,11 +1,22 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as kernel from "../plugins/immune-brain/runtime/kernel/index";
 import { runKernelCli } from "../plugins/immune-brain/runtime/v4_runtime";
 
 const REPO_ROOT = join(__dirname, "..");
 const NO_ENROLL_SUBCOMMAND = /\b(?:command|sub)\s*===\s*["']enroll["']/;
+
+// The imm-kernel command surface is the `commands/kernel.ts` facade plus its
+// `kernel_*.ts` split siblings; the surface assertions cover all of them.
+function kernelCommandSource(): string {
+	const dir = join(REPO_ROOT, "plugins/immune-brain/runtime/commands");
+	const files = [
+		"kernel.ts",
+		...readdirSync(dir).filter((name) => name.startsWith("kernel_") && name.endsWith(".ts")).sort(),
+	];
+	return files.map((name) => readFileSync(join(dir, name), "utf8")).join("\n");
+}
 
 describe("legacy API retirement", () => {
 	test("versioned mutation entry points are absent from the public index", () => {
@@ -62,10 +73,7 @@ describe("additive export surface", () => {
 
 describe("canonical command surface", () => {
 	test("imm-kernel subcommand set adds only bounded intent author/validate", () => {
-		const source = readFileSync(
-			join(REPO_ROOT, "plugins/immune-brain/runtime/commands/kernel.ts"),
-			"utf8",
-		);
+		const source = kernelCommandSource();
 		expect(source).not.toMatch(/task-action/);
 		expect(source).not.toMatch(/task-status/);
 		expect(source).not.toMatch(/task-record/);
@@ -85,10 +93,7 @@ describe("canonical command surface", () => {
 	});
 
 	test("canonical runtime manifest carries only the bounded intent surface", () => {
-		const source = readFileSync(
-			join(REPO_ROOT, "plugins/immune-brain/runtime/commands/kernel.ts"),
-			"utf8",
-		);
+		const source = kernelCommandSource();
 		expect(source).not.toMatch(/task-action/);
 		expect(source).not.toMatch(/task-status/);
 		expect(source).not.toMatch(/task-record/);

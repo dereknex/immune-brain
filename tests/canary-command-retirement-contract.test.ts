@@ -90,7 +90,16 @@ describe("Canary Slash Command retirement", () => {
 		expect(v4Runtime).toContain('sub === "tracker"');
 		expect(v4Runtime).toContain('sub === "stats"');
 
-		const kernelFiles = ["storage.ts", "application.ts", "canary_application.ts", "enrollment.ts", "reducer.ts"];
+		const kernelFiles = [
+			"storage.ts",
+			"storage_core.ts",
+			"storage_commit.ts",
+			"storage_reconcile.ts",
+			"application.ts",
+			"canary_application.ts",
+			"enrollment.ts",
+			"reducer.ts",
+		];
 		for (const f of kernelFiles) {
 			const src = readFileSync(join(ROOT, "plugins/immune-brain/runtime/kernel", f), "utf8");
 			expect(src).not.toMatch(/github_issue_tracker|\.\.\/session\/|audit_stats/);
