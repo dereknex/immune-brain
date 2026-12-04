@@ -34,7 +34,7 @@ describe("drive Kernel routing contract", () => {
 	});
 	test("descriptor validation never executes a descriptor before QA", () => {
 		const guide = read("plugins/immune-brain/USER_GUIDE.md");
-		const kernelCommand = read("plugins/immune-brain/runtime/commands/kernel.ts");
+		const kernelCommand = read("plugins/immune-brain/runtime/commands/kernel_command.ts");
 		expect(guide).toContain("只在后置 QA");
 		expect(kernelCommand).toContain("parseVerificationDescriptor(item.verification)");
 		expect(kernelCommand).not.toContain("descriptor_rehearsal");

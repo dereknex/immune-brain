@@ -44,7 +44,7 @@ describe("shared verification descriptor parser", () => {
 
 	test("kernel command surface imports the shared parser, not a local copy", () => {
 		const kernel = readFileSync(
-			join(REPO_ROOT, "plugins/immune-brain/runtime/commands/kernel.ts"),
+			join(REPO_ROOT, "plugins/immune-brain/runtime/commands/kernel_command.ts"),
 			"utf8",
 		);
 		expect(kernel).toContain(
