@@ -290,8 +290,8 @@ path.
 ## Scope
 
 - `docs/specs/unified-immune-brain-interaction-ui.spec.md`
-- `docs/specs/host-native-assurance-ui.spec.md`
-- `docs/specs/host-native-assurance-ux.spec.md`
+- `docs/specs/archive/host-native-assurance-ui.spec.md`
+- `docs/specs/archive/host-native-assurance-ux.spec.md`
 - `plugins/immune-brain/.pi-extension/pi-canary-interaction.ts`
 - `plugins/immune-brain/.pi-extension/imm-canary-enroll.ts`
 - `plugins/immune-brain/.pi-extension/imm-canary-work.ts`

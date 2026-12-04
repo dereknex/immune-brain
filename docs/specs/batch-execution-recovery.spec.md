@@ -166,8 +166,8 @@ Direct Planner entry; no upstream Brainstorm manifest exists for this proposal, 
 
 Canonical candidates:
 
-- [S0 TaskIntent](../plans/batch-execution-recovery-s0-renewal.intent.json)
-- [S1 TaskIntent](../plans/batch-execution-recovery-s1-executor-handoff.intent.json)
-- [S2 TaskIntent](../plans/batch-execution-recovery-s2-failure-recovery.intent.json)
+- [S0 TaskIntent](../plans/archive/batch-execution-recovery-s0-renewal.intent.json)
+- [S1 TaskIntent](../plans/archive/batch-execution-recovery-s1-executor-handoff.intent.json)
+- [S2 TaskIntent](../plans/archive/batch-execution-recovery-s2-failure-recovery.intent.json)
 
 All three bind this single active Spec. Author through the canonical `imm-kernel intent author` wrapper, stage only these four Planner-owned files, and require structural `valid: true` / `enrollment_ready: true` for every candidate before publishing the entire approved GitHub set once. GitHub is the Initiative carrier, not authority. Report its complete topology and stable order; stop before Enrollment for this plan-only request.

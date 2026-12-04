@@ -12,7 +12,7 @@ Under `Git integration: auto` the commits below still apply unchanged; under
 the default `manual` none of them is made outside batches.
 
 Accepted on 2026-10-13 by the repository owner (user decisions BR-4 and BR-5 in
-`docs/specs/run-only-gates.spec.md`), for Issue #231. It replaces the
+`docs/specs/archive/run-only-gates.spec.md`), for Issue #231. It replaces the
 fail-closed outcome of the TaskIntent `enrollment-dirty-scope-fail-closed`:
 the dirty-scope invariant stays, and the Host now satisfies it instead of
 handing it to the user. It narrows one BASELINE rule, that commit always needs

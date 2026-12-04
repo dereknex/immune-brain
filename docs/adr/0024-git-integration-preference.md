@@ -10,7 +10,7 @@ precondition parts of items 2-3 are superseded by
 handling is amended below (`Amendment: in-place terminal audit pair`).
 
 Accepted on 2026-10-16 by the repository owner (user decision U2 and delegated
-technical choice T3 in `docs/specs/content-delivery-authority.spec.md`), for
+technical choice T3 in `docs/specs/archive/content-delivery-authority.spec.md`), for
 Issue #257. It supersedes [ADR 0023](0023-silent-precondition-commit.md): the
 silent precondition commits that ADR introduced become the opt-in `auto`
 preference, and the default writes no runtime commit to the user's branch.

@@ -16,7 +16,7 @@ builders, the generated `sh` script and its exit file are gone; `LANE_DEFAULTS`
 value. A Host outside Herdr fails closed with `review_preparation_failed`
 (`code: review_transport_unavailable`) and one same-Host recovery action, and
 the QA attestation already earned is retained. Source:
-`docs/specs/retire-process-review-transport.spec.md` (BR-DEC-1, BR-OUT-1).
+`docs/specs/archive/retire-process-review-transport.spec.md` (BR-DEC-1, BR-OUT-1).
 
 **Amendment (#565, review in the task cwd):** the receipt is no longer
 out-of-tree. The packet (now a brief) and the receipt live in the session's
@@ -60,7 +60,7 @@ flags are removed so extension-registered model providers resolve; the Pi
 reviewer keeps only narrowed `--tools`. See ADR 0044's 2026-12-02 amendment.
 
 Accepted by the repository owner for Issue #386 through the decisions recorded
-in `docs/specs/review-cli-stage.spec.md` (BR-REQ-1..7, BR-DEC-1..6, BR-SCN-1/2).
+in `docs/specs/archive/review-cli-stage.spec.md` (BR-REQ-1..7, BR-DEC-1..6, BR-SCN-1/2).
 It records Slices S1-S3 of that Spec; Slice S4 retires what is left of the
 subagent Review path.
 

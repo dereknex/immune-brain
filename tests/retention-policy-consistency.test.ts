@@ -35,6 +35,9 @@ describe("retention policy consistency", () => {
     // the old doc had "Before moving or deleting a Plan or Spec, prove all of the following:"
     // new doc must define terminality via S1/S2 instead of that gate alone
     expect(retention).toContain("terminal");
+    // sidecar terminality reads the SQLite TaskRecord, not the retired .imm/tasks record
+    expect(retention).toContain(".imm/state/kernel.sqlite");
+    expect(retention).not.toContain(".imm/tasks/");
 
     // ADR Decision 1 is now a governance pointer, not durability-at-path alone
     expect(adr).toContain("planning-artifact-retention.md");
@@ -75,7 +78,9 @@ describe("retention policy consistency", () => {
     const archivedPlans = listFiles(join(plansDir, "archive"), ".md");
     expect(archivedPlans.length).toBeGreaterThanOrEqual(29);
     const specsArchive = listFiles(join(REPO_ROOT, "docs/specs/archive"), ".spec.md");
-    expect(specsArchive.length).toBeGreaterThanOrEqual(184);
+    expect(specsArchive.length).toBeGreaterThanOrEqual(378);
+    const archivedIntents = listFiles(join(plansDir, "archive"), ".intent.json");
+    expect(archivedIntents.length).toBeGreaterThanOrEqual(419);
 
     // migration plan exists at archive path and is exempt from rewrite
     expect(existsSync(join(REPO_ROOT, "docs/plans/archive/2026-06-29-001-feat-bun-typescript-runtime-migration-plan.md"))).toBe(true);

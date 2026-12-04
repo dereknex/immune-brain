@@ -17,7 +17,7 @@ out-of-tree JSON file is the receipt. `verification_ready` no longer carries a
 `verification_command`. A session that writes nothing keeps the reservation; a
 file that is not one strict JSON object releases it with no receipt
 (`verification_output_invalid`), which keeps every finding. Source:
-`docs/specs/retire-process-review-transport.spec.md` (BR-DEC-1, BR-OUT-1).
+`docs/specs/archive/retire-process-review-transport.spec.md` (BR-DEC-1, BR-OUT-1).
 
 ## Context
 

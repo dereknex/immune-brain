@@ -5,7 +5,7 @@ status: accepted
 # The Risk Floor Is Declared By The Project
 
 Accepted on 2026-10-13 by the repository owner (user decision U3 in
-`docs/specs/host-owned-environment.spec.md`), for Issue #225.
+`docs/specs/archive/host-owned-environment.spec.md`), for Issue #225.
 
 ## Context
 

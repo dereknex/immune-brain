@@ -89,7 +89,7 @@ No `BR-DEFER-*` or `BR-Q-*` items exist.
 
 ## Amendments to Settled Specs
 
-`docs/specs/single-task-delivery-path-identity.spec.md` and `docs/specs/tri-host-capability-alignment.spec.md` belong to settled work and remain unedited (`plugins/immune-brain/runtime/kernel/spec_binding.ts:84-106` binds at most one active Spec per TaskIntent). Where they disagree with the rows below, this Spec wins from the named Slice onward:
+`docs/specs/archive/single-task-delivery-path-identity.spec.md` and `docs/specs/tri-host-capability-alignment.spec.md` belong to settled work and remain unedited (`plugins/immune-brain/runtime/kernel/spec_binding.ts:84-106` binds at most one active Spec per TaskIntent). Where they disagree with the rows below, this Spec wins from the named Slice onward:
 
 | Settled clause | Amendment | From |
 | --- | --- | --- |

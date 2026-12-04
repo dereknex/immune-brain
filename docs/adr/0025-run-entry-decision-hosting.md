@@ -10,7 +10,7 @@ added are superseded by [ADR 0043](0043-loop-daemon-freeze-and-extraction.md). P
 confirmation.
 
 Accepted on 2026-10-17 by the repository owner (decisions Q1–Q14 in
-`docs/specs/run-entry-decision-hosting.spec.md`), for Initiative #264. It
+`docs/specs/archive/run-entry-decision-hosting.spec.md`), for Initiative #264. It
 amends [ADR 0005](0005-unattended-initiative-batch-run.md) §6,
 [ADR 0019](0019-explicit-run-entry-owns-enrollment.md) (the gate on entry) and
 [ADR 0024](0024-git-integration-preference.md), and replaces the `hooks.json`
