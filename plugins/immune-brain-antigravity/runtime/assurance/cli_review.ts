@@ -13,12 +13,13 @@
 // retire-process-review-transport D1, D2; Spec review-transport-herdr-core D1).
 
 import { execFileSync } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveConfig, type ReviewProfile } from "../config/layered_config";
 import { agentRole, type AgentsSection } from "../config/agent_roles";
+import { SESSION_RESULT_SLOTS_RELATIVE } from "../kernel/storage_paths";
 import { runtimeClaudePluginDir } from "../plugin_source_skew";
 import { allocateResultSlot, isStrictJsonObject, readSlotResult, releaseResultSlot, type ResultSlot } from "../session_result_slot";
 import {
@@ -220,16 +221,76 @@ function symbolicHead(root: string): string {
 	try { return git(root, ["symbolic-ref", "-q", "HEAD"]).trim(); } catch { return ""; }
 }
 
-function snapshotRef(operationId: string): string {
-	return `refs/immune-brain/review/${operationId.replace(/[^A-Za-z0-9._-]/g, "_")}`;
+const REVIEW_SNAPSHOT_REF_PREFIX = "refs/immune-brain/review";
+/** Live snapshot refs held by `CliReviewHost` reservations in this process; never reclaimed while active. */
+const activeSnapshotRefs = new Set<string>();
+
+function workspaceSnapshotSegment(root: string): string {
+	let canonical: string;
+	try { canonical = realpathSync(root); } catch { canonical = resolve(root); }
+	return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
+}
+
+export function snapshotRef(root: string, operationId: string): string {
+	return `${REVIEW_SNAPSHOT_REF_PREFIX}/${workspaceSnapshotSegment(root)}/${operationId.replace(/[^A-Za-z0-9._-]/g, "_")}`;
 }
 
 function pinSnapshot(root: string, operationId: string, tree: ReviewTreeState): void {
-	if (tree.snapshot && tree.snapshot !== tree.head) git(root, ["update-ref", snapshotRef(operationId), tree.snapshot]);
+	if (!tree.snapshot || tree.snapshot === tree.head) return;
+	const ref = snapshotRef(root, operationId);
+	activeSnapshotRefs.add(ref);
+	try {
+		git(root, ["update-ref", ref, tree.snapshot]);
+	} catch (error) {
+		activeSnapshotRefs.delete(ref);
+		throw error;
+	}
 }
 
 function unpinSnapshot(root: string, operationId: string): void {
-	try { git(root, ["update-ref", "-d", snapshotRef(operationId)]); } catch { /* No dirty snapshot was pinned. */ }
+	const ref = snapshotRef(root, operationId);
+	activeSnapshotRefs.delete(ref);
+	try { git(root, ["update-ref", "-d", ref]); } catch { /* No dirty snapshot was pinned. */ }
+}
+
+/**
+ * Reclaim orphaned `refs/immune-brain/review/*` snapshot pins left behind by a
+ * crashed or restarted process. Workspace-scoped refs outside `activeSnapshotRefs`
+ * cannot belong to any live in-memory `CliReviewHost` reservation for `root` and are
+ * compare-and-deleted; legacy flat refs are reclaimed only when they match a local
+ * slot in `root` or the repository has a single worktree.
+ */
+export function reclaimStaleReviewSnapshots(root: string): string[] {
+	const removed: string[] = [];
+	try {
+		const output = git(root, ["for-each-ref", "--format=%(refname) %(objectname)", `${REVIEW_SNAPSHOT_REF_PREFIX}/`]);
+		if (!output.trim()) return removed;
+		const scopedPrefix = `${REVIEW_SNAPSHOT_REF_PREFIX}/${workspaceSnapshotSegment(root)}/`;
+		let singleWorktree: boolean | null = null;
+		const isSingleWorktree = (): boolean => {
+			if (singleWorktree !== null) return singleWorktree;
+			const count = git(root, ["worktree", "list", "--porcelain"]).split("\n").filter((line) => line.startsWith("worktree ")).length;
+			singleWorktree = count <= 1;
+			return singleWorktree;
+		};
+		for (const line of output.split("\n").filter(Boolean)) {
+			const space = line.indexOf(" ");
+			if (space <= 0) continue;
+			const ref = line.slice(0, space);
+			const oid = line.slice(space + 1).trim();
+			if (!ref || !oid || activeSnapshotRefs.has(ref)) continue;
+			const rest = ref.slice(REVIEW_SNAPSHOT_REF_PREFIX.length + 1);
+			const isOwnScoped = ref.startsWith(scopedPrefix);
+			const isReclaimableLegacy = !rest.includes("/")
+				&& (existsSync(join(root, SESSION_RESULT_SLOTS_RELATIVE, `review-${rest}`)) || isSingleWorktree());
+			if (!isOwnScoped && !isReclaimableLegacy) continue;
+			try {
+				git(root, ["update-ref", "-d", ref, oid]);
+				removed.push(ref);
+			} catch { /* Another process deleted or updated the ref first. */ }
+		}
+	} catch { /* Non-fatal cleanup: missing git repo or transient git error cannot block assurance. */ }
+	return removed;
 }
 
 /** Puts tracked reviewer writes back. Untracked files are left alone (#453). */
@@ -242,7 +303,7 @@ function restoreReviewedTree(root: string, recorded: ReviewTreeState, paths: str
 	const top = git(root, ["rev-parse", "--show-toplevel"]).trim();
 	git(top, ["read-tree", recorded.indexCommit]);
 	git(top, ["restore", "--source", recorded.snapshot, "--worktree", "--", "."]);
-	const live = new Set(git(top, ["ls-tree", "-r", "--name-only", recorded.snapshot]).split("\n").filter(Boolean));
+	const live = new Set(git(top, ["ls-tree", "-r", "--name-only", "-z", recorded.snapshot]).split("\0").filter(Boolean));
 	// A reviewer that stages the implementer's untracked files (`git add -A`) lists them as
 	// changed; they were on disk before the review, so only the index entry is undone.
 	const preexisting = (path: string) => recorded.untracked.some((entry) => entry === path || (entry.endsWith("/") && path.startsWith(entry)));
@@ -256,10 +317,10 @@ function restoreReviewedTree(root: string, recorded: ReviewTreeState, paths: str
 function treeChanged(root: string, recorded: ReviewTreeState): string[] {
 	const current = reviewTreeIdentity(root);
 	if (current.head === recorded.head && current.index === recorded.index && current.worktree === recorded.worktree) return [];
-	const listed = (argv: string[]) => git(root, argv).split("\n").filter(Boolean);
+	const listed = (argv: string[]) => git(root, argv).split("\0").filter(Boolean);
 	return [...new Set([
-		...listed(["diff", "--name-only", recorded.head]),
-		...listed(["diff", "--cached", "--name-only", recorded.head]),
+		...listed(["diff", "--no-renames", "--name-only", "-z", recorded.head]),
+		...listed(["diff", "--no-renames", "--cached", "--name-only", "-z", recorded.head]),
 	])];
 }
 
@@ -558,6 +619,7 @@ export class CliReviewHost implements AssuranceHostPort {
 		// The transport comes first: without Herdr or herdr-core nothing can run, whatever is installed.
 		const transport = reviewTransport(this.env);
 		requireReviewBinary(profile);
+		reclaimStaleReviewSnapshots(root);
 		const tree = reviewTreeState(root);
 		pinSnapshot(root, request.operationId, tree);
 		try {
@@ -566,6 +628,10 @@ export class CliReviewHost implements AssuranceHostPort {
 			unpinSnapshot(root, request.operationId);
 			throw error;
 		}
+	}
+
+	reclaimStaleSnapshots(root: string): string[] {
+		return reclaimStaleReviewSnapshots(root);
 	}
 
 	private reserveReview(request: ReviewRequest, root: string, profile: ReviewProfile, transport: ReviewTransport, tree: ReviewTreeState): HostReviewReservation {
@@ -613,14 +679,19 @@ export class CliReviewHost implements AssuranceHostPort {
 		}
 		if (changed.length) {
 			let restored = false;
+			let restoreError: string | null = null;
 			try {
 				restoreReviewedTree(reservation.root, reservation.tree, changed);
 				restored = treeChanged(reservation.root, reservation.tree).length === 0;
-			} catch { /* Leave the manual recovery below. */ }
+				if (!restored) restoreError = "the working tree still differs after restore";
+			} catch (error) {
+				restoreError = error instanceof Error ? error.message : String(error);
+			}
 			if (restored) return { ok: false, release: true,
 				reason: `review_tree_changed: restored ${changed.join(", ")} to the reviewed tree. Call advance_assurance for a fresh review.` };
+			const detail = restoreError ? ` (${restoreError.split("\n")[0]!.slice(0, 200)})` : "";
 			return { ok: false, release: true,
-				reason: `review_tree_changed: ${changed.join(", ")}. Restore these paths to the reviewed state, then call advance_assurance.` };
+				reason: `review_tree_changed: ${changed.join(", ")}${detail}. Restore these paths to the reviewed state, then call advance_assurance.` };
 		}
 		const bytes = readSlotResult(reservation.slot);
 		if (bytes === null) {

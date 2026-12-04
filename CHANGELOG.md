@@ -13,6 +13,12 @@
 
 ### Patch Changes
 
+- [#611](https://github.com/dereknex/immune-brain/pull/611) [`9cf045f`](https://github.com/dereknex/immune-brain/commit/9cf045f1e78c569ed29917c0912c945c5e2411a1) Thanks [@dereknex](https://github.com/dereknex)! - Automatically restore tracked workspace changes made during a CLI Review (`Spec review-cli-stage` D6):
+
+  - **Reviewed-tree restore**: snapshot the reservation index and worktree via `git stash create`, and on `review_tree_changed` restore tracked paths (including reviewer commits) from the repository top (`git rev-parse --show-toplevel`) while releasing the round for a fresh review.
+  - **Preexisting file & branch safety**: keep preexisting untracked files on disk (removing only their index entry if staged by the reviewer), and leave restoration manual when no snapshot could be created or `HEAD` moved to another branch.
+  - **Contract docs**: update `docs/specs/review-cli-stage.spec.md` and `dist/drive.md` for automatic reviewed-tree restoration.
+
 - [#610](https://github.com/dereknex/immune-brain/pull/610) [`9f86339`](https://github.com/dereknex/immune-brain/commit/9f863395c87f6da449ef3be5eb61db705db4a41e) Thanks [@dereknex](https://github.com/dereknex)! - Refine `slim` instruction-minimization criteria (Steps 5–6) for modern context engineering:
 
   - **Append-only logs**: classify append-only session or memory logs as failing the four-part persistent-rule value gate unless they encode a hidden behavioral constraint.

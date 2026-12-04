@@ -15,7 +15,7 @@ import { ClaudeRuntime } from "../plugins/immune-brain/runtime/claude/kernel_por
 import { AntigravityRuntime } from "../plugins/immune-brain/runtime/antigravity/kernel_ports";
 import { PiRuntime } from "../plugins/immune-brain/.pi-extension/pi-host-runtime";
 import { runtimeClaudePluginDir } from "../plugins/immune-brain/runtime/plugin_source_skew";
-import { CLAUDE_REVIEW_SETTINGS, CliReviewHost, REVIEW_GIT_ALLOWED_TOOLS, SESSION_RESULT_ALLOWED_TOOL, resolveAuthorityReviewPromptPath, resolveReviewProfile, sessionHostArguments } from "../plugins/immune-brain/runtime/assurance/cli_review";
+import { CLAUDE_REVIEW_SETTINGS, CliReviewHost, REVIEW_GIT_ALLOWED_TOOLS, SESSION_RESULT_ALLOWED_TOOL, reclaimStaleReviewSnapshots, resolveAuthorityReviewPromptPath, resolveReviewProfile, sessionHostArguments, snapshotRef } from "../plugins/immune-brain/runtime/assurance/cli_review";
 import type { AssuranceHostPort, HostReviewReservation, ReviewRequest, ReviewSessionSpec, VerificationRequest } from "../plugins/immune-brain/runtime/assurance/host_port";
 import { submitMediatedReview } from "../plugins/immune-brain/runtime/assurance/review_mediation";
 import { digestOfReviewerBytes } from "../plugins/immune-brain/runtime/assurance/review_mediation";
@@ -578,8 +578,91 @@ describe("review tree guard", () => {
 
 		const settled = await submitMediatedReview(kernel.coordinator, ctx(root), TASK, undefined, () => kernel.cli.inspectReview(TASK));
 		expect((settled as { reason: string }).reason).toContain("Restore these paths");
+		expect((settled as { reason: string }).reason).toContain("HEAD names another branch");
 		expect(gitIn(root, ["rev-list", "--count", branch]).trim()).toBe("1");
 		expect(gitIn(root, ["rev-list", "--count", "reviewer-tmp"]).trim()).toBe("2");
+	});
+
+	test("non-ASCII and quoted paths restore accurately without core.quotePath corruption", async () => {
+		const root = reviewRepo();
+		gitIn(root, ["config", "core.quotePath", "true"]);
+		writeFileSync(join(root, "中文文件.txt"), "base\n");
+		writeFileSync(join(root, 'space "quoted".txt'), "base-q\n");
+		gitIn(root, ["add", "中文文件.txt", 'space "quoted".txt']);
+		gitIn(root, ["commit", "-qm", "unicode-and-quoted"]);
+		writeFileSync(join(root, "中文文件.txt"), "implementer-dirty\n");
+		writeFileSync(join(root, "未跟踪 中文.txt"), "preexisting-untracked\n");
+		const kernel = kernelFor(root);
+		onPath(fakeReviewer("exit 0"));
+		enterHerdr();
+		const ready = await kernel.coordinator.advance(TASK, ctx(root));
+
+		writeFileSync(join(root, "中文文件.txt"), "reviewer-edit\n");
+		writeFileSync(join(root, 'space "quoted".txt'), "reviewer-q\n");
+		writeFileSync(join(root, '审查新增 "quoted".txt'), "reviewer-added\n");
+		gitIn(root, ["add", "-A"]);
+		writeFileSync(reviewSessionOf(ready).output_path, JSON.stringify(passVerdict(kernel.snapshot)));
+
+		const settled = await submitMediatedReview(kernel.coordinator, ctx(root), TASK, undefined, () => kernel.cli.inspectReview(TASK));
+		expect(settled).toMatchObject({ state: "blocked" });
+		const reason = (settled as { reason: string }).reason;
+		expect(reason).toContain("review_tree_changed: restored ");
+		expect(reason).toContain("中文文件.txt");
+		expect(reason).toContain('审查新增 "quoted".txt');
+		expect(readFileSync(join(root, "中文文件.txt"), "utf8")).toBe("implementer-dirty\n");
+		expect(readFileSync(join(root, 'space "quoted".txt'), "utf8")).toBe("base-q\n");
+		expect(readFileSync(join(root, "未跟踪 中文.txt"), "utf8")).toBe("preexisting-untracked\n");
+		expect(gitIn(root, ["ls-files", "-z", "未跟踪 中文.txt"])).toBe("");
+		expect(existsSync(join(root, '审查新增 "quoted".txt'))).toBe(false);
+	});
+
+	test("missing reviewed-tree snapshot surfaces the failure cause in review_tree_changed", async () => {
+		const root = reviewRepo();
+		gitIn(root, ["checkout", "-qb", "side"]);
+		writeFileSync(join(root, "src.ts"), "export const value = 2;\n");
+		gitIn(root, ["commit", "-qam", "side"]);
+		gitIn(root, ["checkout", "-q", "main"]);
+		writeFileSync(join(root, "src.ts"), "export const value = 3;\n");
+		gitIn(root, ["commit", "-qam", "main"]);
+		try { gitIn(root, ["merge", "side"]); } catch { /* leave unmerged conflict so stash create fails */ }
+		const kernel = kernelFor(root);
+		onPath(fakeReviewer("exit 0"));
+		enterHerdr();
+		const ready = await kernel.coordinator.advance(TASK, ctx(root));
+		writeFileSync(join(root, "src.ts"), "export const value = 9;\n");
+		writeFileSync(reviewSessionOf(ready).output_path, JSON.stringify(passVerdict(kernel.snapshot)));
+
+		const settled = await submitMediatedReview(kernel.coordinator, ctx(root), TASK, undefined, () => kernel.cli.inspectReview(TASK));
+		expect(settled).toMatchObject({ state: "blocked" });
+		const reason = (settled as { reason: string }).reason;
+		expect(reason).toContain("no reviewed-tree snapshot");
+		expect(reason).toContain("Restore these paths");
+	});
+
+	test("reclaims orphaned review snapshot refs left by a crashed process without removing live reservations", () => {
+		const root = reviewRepo();
+		writeFileSync(join(root, "src.ts"), "export const value = 2;\n");
+		onPath(fakeReviewer("exit 0"));
+		enterHerdr();
+		const head = gitIn(root, ["rev-parse", "HEAD"]).trim();
+		const cli1 = new CliReviewHost(wrappedHost(false).host);
+		const liveReservation = cli1.prepareReview({ taskId: TASK, operationId: "live-op", root, snapshotPrompt: "brief", maxTurns: 4 });
+		const liveRef = snapshotRef(root, "live-op");
+		const crashedScopedRef = snapshotRef(root, "crashed-op");
+		const crashedLegacyRef = "refs/immune-brain/review/legacy-crashed-op";
+		gitIn(root, ["update-ref", crashedScopedRef, head]);
+		gitIn(root, ["update-ref", crashedLegacyRef, head]);
+		expect(gitIn(root, ["for-each-ref", "--format=%(refname)", "refs/immune-brain/review/"]).trim().split("\n").sort())
+			.toEqual([crashedScopedRef, crashedLegacyRef, liveRef].sort());
+
+		const cli2 = new CliReviewHost(wrappedHost(false).host);
+		const reclaimed = cli2.reclaimStaleSnapshots(root);
+		expect(reclaimed.sort()).toEqual([crashedScopedRef, crashedLegacyRef].sort());
+		expect(gitIn(root, ["for-each-ref", "--format=%(refname)", "refs/immune-brain/review/"]).trim()).toBe(liveRef);
+		expect(reclaimStaleReviewSnapshots(root)).toEqual([]);
+
+		cli1.releaseReview(liveReservation);
+		expect(gitIn(root, ["for-each-ref", "--format=%(refname)", "refs/immune-brain/review/"]).trim()).toBe("");
 	});
 
 	test("an untracked file alone settles normally", async () => {

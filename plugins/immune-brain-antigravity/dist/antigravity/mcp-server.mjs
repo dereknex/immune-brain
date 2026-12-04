@@ -881,6 +881,7 @@ function parseVerificationDescriptor(text) {
 }
 
 // plugins/immune-brain/runtime/kernel/storage_paths.ts
+import { spawnSync } from "node:child_process";
 import { createHash as createHash2 } from "node:crypto";
 import {
   constants as FS_CONSTANTS,
@@ -893,6 +894,7 @@ import {
   fstatSync
 } from "node:fs";
 import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 var STATE_RELATIVE = ".imm/state";
 var AUDIT_RELATIVE = ".imm/audit";
 var KERNEL_DB_RELATIVE = ".imm/state/kernel.sqlite";
@@ -901,7 +903,23 @@ var FILE_STORE_CLAIM_RELATIVE = ".imm/state/active-claim.json";
 var FILE_STORE_WORKSPACE_RELATIVE = ".imm/state/workspace.json";
 var FILE_STORE_TASKS_RELATIVE = ".imm/state/tasks";
 var FILE_STORE_TRANSACTIONS_RELATIVE = ".imm/state/transactions";
+var FILE_STORE_LOCKS_RELATIVE = ".imm/state/locks";
+var FILE_STORE_OBSERVATIONS_RELATIVE = ".imm/state/observations";
+var BATCH_STATE_RELATIVE = ".imm/state/batches";
+var LANE_SUPERVISOR_STATE_RELATIVE = ".imm/state/lane-supervisors";
 var SESSION_RESULT_SLOTS_RELATIVE = ".imm/state/sessions";
+var LOCAL_INTENTS_RELATIVE = ".imm/state/intents";
+var FILE_STORE_INERT_FILES = [
+  ".imm/state/journal.jsonl",
+  ".imm/state/locks/kernel-store.lock",
+  ".imm/state/enrollment-baseline.json",
+  ".imm/state/kernel.sqlite.importing",
+  ".imm/state/kernel.sqlite.importing-journal",
+  ".imm/state/kernel.sqlite.importing-wal",
+  ".imm/state/kernel.sqlite.importing-shm",
+  ".imm/state/migration-receipt.json",
+  ".imm/state/migration.lock"
+];
 function stateDatabasePath() {
   return KERNEL_DB_RELATIVE;
 }
@@ -949,6 +967,33 @@ function auditTaskRecordPath(taskId) {
 function auditTerminalProofPath(taskId) {
   return `${auditTaskDirPath(taskId)}/terminal-proof.json`;
 }
+var LEGACY_WORKSPACE_RELATIVE = ".imm/workspace.json";
+var LEGACY_TASKS_RELATIVE = ".imm/tasks";
+var LEGACY_MEMORY_RELATIVE = ".imm/memory";
+var LEGACY_TEMPLATES_RELATIVE = ".imm/templates";
+var LEGACY_JOURNAL_RELATIVE = ".imm/journal.jsonl";
+var LEGACY_AUTHORITY_RELATIVE = ".imm/authority";
+var LEGACY_KNOWN_FILES = {
+  ".imm/tasks/.workspace.lock": "lock",
+  ".imm/tasks/.journal.lock": "lock",
+  ".imm/tasks/.workspace-transaction.json": "old-marker",
+  ".imm/tasks/.workspace-transaction-v2.json": "old-marker",
+  ".imm/tasks/.enrollment-marker.json": "old-marker",
+  ".imm/tasks/.drain-transaction.json": "old-marker",
+  ".imm/tasks/.terminal-transaction.json": "old-marker",
+  ".imm/tasks/.authority-repair-transaction.json": "old-marker",
+  ".imm/tasks/.backend-claim.json": "claim",
+  ".imm/memory/current_iteration.json": "memory",
+  ".imm/memory/current_iteration_history.jsonl": "memory",
+  ".imm/memory/dispatch_telemetry.jsonl": "memory",
+  ".imm/memory/.current_iteration.authority_commit_receipts.jsonl": "memory",
+  ".imm/memory/.current_iteration.automatic_observations.jsonl": "memory",
+  ".imm/memory/.current_iteration.automatic_observations.lock": "memory",
+  ".imm/memory/MEMORY.md": "retired",
+  ".imm/templates/iteration-plan-template.md": "retired",
+  ".imm/templates/review-report-template.md": "retired"
+};
+var TASK_OWNER_FILE = /^([A-Za-z0-9][A-Za-z0-9._-]{0,127})\.(json|backend-claim\.json)$/;
 function entryStatus(root, relativePath) {
   const candidate = resolve(root, relativePath);
   let stat;
@@ -1013,6 +1058,425 @@ function inspectRetiredStateResidue(root) {
     owner = raw.current_working;
   }
   return { task_entries: entries, workspace_owner: owner };
+}
+function readJsonField(root, path, field) {
+  const content = readSmallFile(root, path);
+  if (content === null)
+    throw new Error(`${path} is unreadable`);
+  try {
+    return JSON.parse(content)[field];
+  } catch {
+    throw new Error(`${path} is not valid JSON`);
+  }
+}
+function inspectOldLayout(root) {
+  const facts = {
+    old_authority_present: false,
+    blocked_active: false,
+    pending_marker: null,
+    fail_reason: null
+  };
+  try {
+    for (const [path, kind] of Object.entries(LEGACY_KNOWN_FILES)) {
+      const status = entryStatus(root, path);
+      if (status === "absent")
+        continue;
+      if (status === "symlink" || status === "other")
+        throw new Error(`${path} is ${status}`);
+      if (status !== "file")
+        throw new Error(`${path} is not a regular file`);
+      facts.old_authority_present = true;
+      if (kind === "lock")
+        continue;
+      if (kind === "old-marker") {
+        facts.blocked_active = true;
+        continue;
+      }
+      if (kind === "claim") {
+        facts.blocked_active = true;
+        continue;
+      }
+      if (kind === "memory" && path === ".imm/memory/current_iteration.json") {
+        const runtimeStatus = readJsonField(root, path, "runtime_status");
+        if (typeof runtimeStatus === "string" && runtimeStatus !== "idle")
+          facts.blocked_active = true;
+      }
+    }
+    const tasksStatus = entryStatus(root, LEGACY_TASKS_RELATIVE);
+    if (tasksStatus === "symlink" || tasksStatus === "other")
+      throw new Error(`${LEGACY_TASKS_RELATIVE} is ${tasksStatus}`);
+    if (tasksStatus === "directory") {
+      facts.old_authority_present = true;
+      const entries = listEntries(root, LEGACY_TASKS_RELATIVE) ?? [];
+      for (const entry of entries) {
+        const full = `.imm/tasks/${entry}`;
+        if (full in LEGACY_KNOWN_FILES)
+          continue;
+        const matched = TASK_OWNER_FILE.exec(entry);
+        if (!matched)
+          throw new Error(`unknown file under .imm/tasks: ${entry}`);
+        if (entry.endsWith(".backend-claim.json"))
+          continue;
+        const lifecycle = readJsonField(root, `.imm/tasks/${entry}`, "lifecycle") ?? readJsonField(root, `.imm/tasks/${entry}`, "phase");
+        if (lifecycle !== "done" && lifecycle !== "stopped")
+          facts.blocked_active = true;
+      }
+    }
+    if (entryStatus(root, LEGACY_WORKSPACE_RELATIVE) !== "absent") {
+      const workspaceStatus = entryStatus(root, LEGACY_WORKSPACE_RELATIVE);
+      if (workspaceStatus === "symlink" || workspaceStatus === "other")
+        throw new Error(`${LEGACY_WORKSPACE_RELATIVE} is ${workspaceStatus}`);
+      if (workspaceStatus !== "file")
+        throw new Error(`${LEGACY_WORKSPACE_RELATIVE} is not a regular file`);
+      facts.old_authority_present = true;
+      const owner = readJsonField(root, LEGACY_WORKSPACE_RELATIVE, "current_working");
+      if (typeof owner === "string" && owner.length > 0)
+        facts.blocked_active = true;
+    }
+    for (const dir of [
+      LEGACY_MEMORY_RELATIVE,
+      LEGACY_TEMPLATES_RELATIVE,
+      LEGACY_AUTHORITY_RELATIVE
+    ]) {
+      const status = entryStatus(root, dir);
+      if (status === "absent")
+        continue;
+      if (status === "symlink" || status === "other")
+        throw new Error(`${dir} is ${status}`);
+      if (status !== "directory")
+        throw new Error(`${dir} is not a directory`);
+      facts.old_authority_present = true;
+      for (const entry of listEntries(root, dir) ?? []) {
+        const full = `${dir}/${entry}`;
+        const known = LEGACY_KNOWN_FILES[full];
+        if (known === undefined)
+          throw new Error(`unknown file under ${dir}: ${entry}`);
+      }
+    }
+    if (entryStatus(root, LEGACY_JOURNAL_RELATIVE) !== "absent") {
+      const journalStatus = entryStatus(root, LEGACY_JOURNAL_RELATIVE);
+      if (journalStatus === "symlink" || journalStatus === "other")
+        throw new Error(`${LEGACY_JOURNAL_RELATIVE} is ${journalStatus}`);
+      if (journalStatus !== "file")
+        throw new Error(`${LEGACY_JOURNAL_RELATIVE} is not a regular file`);
+      facts.old_authority_present = true;
+    }
+  } catch (error) {
+    facts.fail_reason = error instanceof Error ? error.message : String(error);
+  }
+  return facts;
+}
+var AFFECTED_GIT_PREFIXES = [
+  ".imm/audit/",
+  ".imm/tasks/",
+  ".imm/workspace.json",
+  ".imm/memory/",
+  ".imm/templates/",
+  ".imm/authority/",
+  ".imm/journal.jsonl"
+];
+function gitDirtyAffected(root) {
+  const tracked = spawnSync("git", ["-C", root, "diff", "--name-only", "-z", "HEAD", "--"], { encoding: "utf8" });
+  const untracked = spawnSync("git", ["-C", root, "ls-files", "--others", "--exclude-standard", "-z", "--"], { encoding: "utf8" });
+  if (tracked.status !== 0 || untracked.status !== 0)
+    return null;
+  const dirty = new Set;
+  for (const output of [tracked.stdout, untracked.stdout]) {
+    for (const path of output.split("\x00")) {
+      if (!path)
+        continue;
+      if (AFFECTED_GIT_PREFIXES.some((prefix) => path === prefix || path.startsWith(prefix)))
+        dirty.add(path);
+    }
+  }
+  return [...dirty].sort();
+}
+function pendingNewMarker(root) {
+  const entries = listEntries(root, FILE_STORE_TRANSACTIONS_RELATIVE);
+  if (!entries)
+    return null;
+  const first = entries.find((entry) => entry.endsWith(".json"));
+  return first ? `${FILE_STORE_TRANSACTIONS_RELATIVE}/${first}` : null;
+}
+function readStoreMeta(db, key) {
+  const row = db.prepare("SELECT value FROM store_meta WHERE key = ?").get(key);
+  return row && typeof row.value === "string" ? row.value : null;
+}
+function readKernelStoreFacts(root) {
+  const status = entryStatus(root, KERNEL_DB_RELATIVE);
+  if (status === "absent")
+    return { present: false, reason: null };
+  if (status !== "file")
+    return { present: true, reason: `${KERNEL_DB_RELATIVE} is ${status}` };
+  let db = null;
+  try {
+    db = new DatabaseSync(resolve(root, KERNEL_DB_RELATIVE), { readOnly: true });
+    const version = readStoreMeta(db, "schema_version");
+    if (version !== String(KERNEL_STORE_SCHEMA_VERSION))
+      return {
+        present: true,
+        reason: `kernel store schema version ${version ?? "missing"} is incompatible with this runtime (${KERNEL_STORE_SCHEMA_VERSION})`
+      };
+    const workspaceId = readStoreMeta(db, "workspace_id");
+    const binding = readStoreMeta(db, "workspace_binding");
+    if (!workspaceId || !binding)
+      return { present: true, reason: "kernel store identity metadata is missing" };
+    if (kernelStoreBindingDigest(realpathSync2(root), workspaceId) !== binding)
+      return {
+        present: true,
+        reason: "kernel store belongs to a different worktree; restore it into its binding worktree or run the supported rebinding"
+      };
+    return { present: true, reason: null };
+  } catch (error) {
+    return {
+      present: true,
+      reason: `kernel store is unreadable: ${error instanceof Error ? error.message : String(error)}`
+    };
+  } finally {
+    try {
+      db?.close();
+    } catch {}
+  }
+}
+var KERNEL_DB_ENTRIES = [
+  "kernel.sqlite",
+  "kernel.sqlite-wal",
+  "kernel.sqlite-shm",
+  "kernel.identity.json"
+];
+function inspectFileStoreLayout(root) {
+  const facts = {
+    present: false,
+    records_present: false,
+    blocked_active: false,
+    pending_marker: null,
+    fail_reason: null
+  };
+  try {
+    const stateStatus = entryStatus(root, STATE_RELATIVE);
+    if (stateStatus === "symlink" || stateStatus === "other")
+      throw new Error(`${STATE_RELATIVE} is ${stateStatus}`);
+    if (stateStatus !== "directory")
+      return facts;
+    const residue = inspectRetiredStateResidue(root);
+    for (const entry of listEntries(root, STATE_RELATIVE) ?? []) {
+      const full = `${STATE_RELATIVE}/${entry}`;
+      const status = entryStatus(root, full);
+      if (status === "symlink" || status === "other")
+        throw new Error(`${full} is ${status}`);
+      if (KERNEL_DB_ENTRIES.includes(entry)) {
+        if (status !== "file")
+          throw new Error(`${full} is not a regular file`);
+        continue;
+      }
+      if (status === "directory") {
+        if (![
+          FILE_STORE_TASKS_RELATIVE,
+          FILE_STORE_TRANSACTIONS_RELATIVE,
+          FILE_STORE_LOCKS_RELATIVE,
+          FILE_STORE_OBSERVATIONS_RELATIVE,
+          BATCH_STATE_RELATIVE,
+          LANE_SUPERVISOR_STATE_RELATIVE,
+          SESSION_RESULT_SLOTS_RELATIVE,
+          LOCAL_INTENTS_RELATIVE
+        ].includes(full))
+          throw new Error(`unknown directory under ${STATE_RELATIVE}: ${entry}`);
+        continue;
+      }
+      if (FILE_STORE_INERT_FILES.includes(full))
+        continue;
+      facts.present = true;
+      if (full === FILE_STORE_CLAIM_RELATIVE) {
+        facts.blocked_active = true;
+        continue;
+      }
+      if (full === FILE_STORE_WORKSPACE_RELATIVE) {
+        if (residue.workspace_owner !== null)
+          facts.blocked_active = true;
+        continue;
+      }
+      throw new Error(`unknown file under ${STATE_RELATIVE}: ${entry}`);
+    }
+    for (const entry of residue.task_entries) {
+      const full = `${FILE_STORE_TASKS_RELATIVE}/${entry}`;
+      const status = entryStatus(root, full);
+      if (status === "symlink" || status === "other")
+        throw new Error(`${full} is ${status}`);
+      if (status !== "file")
+        throw new Error(`${full} is not a regular file`);
+      if (!entry.endsWith(".json"))
+        throw new Error(`unknown file under ${FILE_STORE_TASKS_RELATIVE}: ${entry}`);
+      facts.present = true;
+      facts.records_present = true;
+      const lifecycle = readJsonField(root, full, "lifecycle") ?? readJsonField(root, full, "phase");
+      if (lifecycle !== "done" && lifecycle !== "stopped")
+        facts.blocked_active = true;
+    }
+    const marker = pendingNewMarker(root);
+    if (marker) {
+      facts.present = true;
+      facts.pending_marker = marker;
+    }
+  } catch (error) {
+    facts.fail_reason = error instanceof Error ? error.message : String(error);
+  }
+  return facts;
+}
+function inspectStorageLayout(root) {
+  const rootFailure = assertNewLayoutRootsSafe(root);
+  if (rootFailure) {
+    return {
+      contract: "assurance_kernel/storage_layout_inspection/v1",
+      layout: "invalid",
+      old_authority_present: false,
+      pending_marker: null,
+      dirty_affected_paths: [],
+      reason: rootFailure
+    };
+  }
+  const oldFacts = inspectOldLayout(root);
+  if (oldFacts.fail_reason) {
+    return {
+      contract: "assurance_kernel/storage_layout_inspection/v1",
+      layout: "invalid",
+      old_authority_present: oldFacts.old_authority_present,
+      pending_marker: null,
+      dirty_affected_paths: [],
+      reason: oldFacts.fail_reason
+    };
+  }
+  const fileFacts = inspectFileStoreLayout(root);
+  if (fileFacts.fail_reason) {
+    return {
+      contract: "assurance_kernel/storage_layout_inspection/v1",
+      layout: "invalid",
+      old_authority_present: fileFacts.present,
+      pending_marker: null,
+      dirty_affected_paths: [],
+      reason: fileFacts.fail_reason
+    };
+  }
+  const store = readKernelStoreFacts(root);
+  const auditPresent = entryStatus(root, AUDIT_RELATIVE) !== "absent";
+  const dirty = gitDirtyAffected(root);
+  const legacyAuthority = oldFacts.old_authority_present || fileFacts.present;
+  const storeConflictAuthority = oldFacts.old_authority_present || fileFacts.records_present || fileFacts.pending_marker !== null;
+  if (store.present) {
+    if (store.reason) {
+      return {
+        contract: "assurance_kernel/storage_layout_inspection/v1",
+        layout: "invalid",
+        old_authority_present: legacyAuthority,
+        pending_marker: null,
+        dirty_affected_paths: dirty ?? [],
+        reason: store.reason
+      };
+    }
+    if (storeConflictAuthority) {
+      return {
+        contract: "assurance_kernel/storage_layout_inspection/v1",
+        layout: "invalid",
+        old_authority_present: true,
+        pending_marker: fileFacts.pending_marker,
+        dirty_affected_paths: dirty ?? [],
+        reason: "both a SQLite authority store and retired file-store authority exist; import or remove the retired store with the supported migration before mutating"
+      };
+    }
+    return {
+      contract: "assurance_kernel/storage_layout_inspection/v1",
+      layout: "ready",
+      old_authority_present: false,
+      pending_marker: null,
+      dirty_affected_paths: [],
+      reason: null
+    };
+  }
+  if (fileFacts.pending_marker || oldFacts.pending_marker) {
+    return {
+      contract: "assurance_kernel/storage_layout_inspection/v1",
+      layout: "recovery_required",
+      old_authority_present: legacyAuthority,
+      pending_marker: fileFacts.pending_marker ?? oldFacts.pending_marker,
+      dirty_affected_paths: dirty ?? [],
+      reason: "a retired transaction marker exists; settle it with the runtime that wrote it before importing authority into SQLite"
+    };
+  }
+  if (fileFacts.blocked_active || oldFacts.blocked_active) {
+    return {
+      contract: "assurance_kernel/storage_layout_inspection/v1",
+      layout: "migration_blocked_active",
+      old_authority_present: true,
+      pending_marker: null,
+      dirty_affected_paths: dirty ?? [],
+      reason: "an active claim, nonterminal TaskRecord or non-null workspace owner exists in the retired file store; settle or stop it with the prior runtime first"
+    };
+  }
+  if (legacyAuthority) {
+    return {
+      contract: "assurance_kernel/storage_layout_inspection/v1",
+      layout: "migration_required",
+      old_authority_present: true,
+      pending_marker: null,
+      dirty_affected_paths: dirty ?? [],
+      reason: "an owner-free retired file store exists; it must be imported into the SQLite authority store by the supported migration"
+    };
+  }
+  if (dirty !== null && dirty.length > 0) {
+    return {
+      contract: "assurance_kernel/storage_layout_inspection/v1",
+      layout: "migration_uncommitted",
+      old_authority_present: false,
+      pending_marker: null,
+      dirty_affected_paths: dirty,
+      reason: "affected audit or retired legacy paths differ from HEAD; automatic migration preconditions are pending"
+    };
+  }
+  if (auditPresent && dirty === null) {
+    return {
+      contract: "assurance_kernel/storage_layout_inspection/v1",
+      layout: "invalid",
+      old_authority_present: false,
+      pending_marker: null,
+      dirty_affected_paths: [],
+      reason: "audit evidence exists but the Git workspace is unavailable; committed state cannot be verified"
+    };
+  }
+  return {
+    contract: "assurance_kernel/storage_layout_inspection/v1",
+    layout: "ready",
+    old_authority_present: false,
+    pending_marker: null,
+    dirty_affected_paths: [],
+    reason: null
+  };
+}
+function assertNewLayoutRootsSafe(root) {
+  for (const relative of [STATE_RELATIVE, AUDIT_RELATIVE]) {
+    const path = resolve(root, relative);
+    let stat;
+    try {
+      stat = lstatSync2(path);
+    } catch (error) {
+      const code = error.code;
+      if (code === "ENOENT" || code === "ENOTDIR")
+        continue;
+      return `${relative} is unreadable`;
+    }
+    if (stat.isSymbolicLink())
+      return `${relative} is a symlink`;
+    let cursor = resolve(root);
+    for (const segment of relative.split("/")) {
+      cursor = resolve(cursor, segment);
+      try {
+        const parentStat = lstatSync2(cursor);
+        if (parentStat.isSymbolicLink())
+          return `${relative} traverses a symlink parent`;
+      } catch {
+        continue;
+      }
+    }
+  }
+  return null;
 }
 
 // plugins/immune-brain/runtime/no_touch.ts
@@ -1401,7 +1865,7 @@ import { join as join4, resolve as resolve4 } from "node:path";
 
 // plugins/immune-brain/runtime/kernel/sqlite_store.ts
 import { randomUUID as randomUUID2 } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawnSync as spawnSync2 } from "node:child_process";
 import {
   constants,
   closeSync as closeSync3,
@@ -1418,7 +1882,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { dirname as dirname2, isAbsolute as isAbsolute3, relative, resolve as resolve3, sep as sep2 } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync as DatabaseSync2 } from "node:sqlite";
 var DEFAULT_BUSY_TIMEOUT_MS = 5000;
 
 class KernelStoreSecurityError extends Error {
@@ -1568,7 +2032,7 @@ function workspaceBinding(root, workspaceId) {
   return kernelStoreBindingDigest(root, workspaceId);
 }
 function gitCommonDir(root) {
-  const result = spawnSync("git", ["-C", root, "rev-parse", "--git-common-dir"], {
+  const result = spawnSync2("git", ["-C", root, "rev-parse", "--git-common-dir"], {
     encoding: "utf8"
   });
   if (result.status !== 0)
@@ -1669,7 +2133,7 @@ function openKernelStore(root, options = {}) {
 function openStoreFile(canonical, path, options = {}) {
   let db;
   try {
-    db = new DatabaseSync(path, options.readOnly ? { readOnly: true } : {});
+    db = new DatabaseSync2(path, options.readOnly ? { readOnly: true } : {});
   } catch (error) {
     throw new KernelStoreSecurityError(`kernel store could not be opened at ${KERNEL_DB_RELATIVE}: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -5715,7 +6179,7 @@ import { existsSync as existsSync7 } from "node:fs";
 import { join as join10, resolve as resolve9 } from "node:path";
 
 // plugins/immune-brain/runtime/workspace_scope.ts
-import { spawnSync as spawnSync2 } from "node:child_process";
+import { spawnSync as spawnSync3 } from "node:child_process";
 import { createHash as createHash9 } from "node:crypto";
 import {
   existsSync as existsSync4,
@@ -5730,7 +6194,7 @@ import { dirname as dirname4, join as join6, resolve as resolve7 } from "node:pa
 function git(root, args) {
   const diff = args[0] === "diff";
   const command = diff ? ["diff", "--exit-code", ...args.slice(1)] : args;
-  const result = spawnSync2("git", ["--no-optional-locks", "-c", "diff.autoRefreshIndex=false", "-C", root, ...command], {
+  const result = spawnSync3("git", ["--no-optional-locks", "-c", "diff.autoRefreshIndex=false", "-C", root, ...command], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"]
   });
@@ -5904,7 +6368,7 @@ var gitTaskSnapshotTestHook;
 function gitBytes(root, args, env) {
   const diff = args[0] === "diff";
   const command = diff ? ["diff", "--exit-code", ...args.slice(1)] : args;
-  const result = spawnSync2("git", ["--no-optional-locks", "-c", "diff.autoRefreshIndex=false", "-C", root, ...command], {
+  const result = spawnSync3("git", ["--no-optional-locks", "-c", "diff.autoRefreshIndex=false", "-C", root, ...command], {
     encoding: null,
     stdio: ["ignore", "pipe", "pipe"],
     maxBuffer: 8 * 1024 * 1024,
@@ -6393,7 +6857,7 @@ function inScopeTrackedDrift(projectRoot, tree, scopeHint, deliveryPaths = []) {
       regular.push(path);
   }
   if (regular.length) {
-    const hashed = spawnSync2("git", ["--no-optional-locks", "-C", root, "hash-object", "--stdin-paths"], {
+    const hashed = spawnSync3("git", ["--no-optional-locks", "-C", root, "hash-object", "--stdin-paths"], {
       input: `${regular.join(`
 `)}
 `,
@@ -7702,6 +8166,17 @@ function reviewRefTaskSegment(taskId) {
     return taskId;
   return `_${Buffer.from(taskId, "utf8").toString("base64url")}`;
 }
+function taskIdFromReviewRefSegment(segment) {
+  if (!segment.startsWith("_")) {
+    if (reviewRefTaskSegment(segment) !== segment)
+      throw new Error("review ref task segment has invalid identity");
+    return segment;
+  }
+  const taskId = Buffer.from(segment.slice(1), "base64url").toString("utf8");
+  if (reviewRefTaskSegment(taskId) !== segment)
+    throw new Error("review ref task segment has invalid identity");
+  return taskId;
+}
 function workspaceRefSegment(root) {
   return createHash14("sha256").update(realpathSync8(root)).digest("hex").slice(0, 16);
 }
@@ -7803,6 +8278,41 @@ function captureReviewFacts(root, input) {
     outside_routine_allowlist: [],
     outcomes: Object.fromEntries(Object.entries(input.outcomes).map(([id, outcome]) => [id, { ...outcome }]))
   };
+}
+function listReviewRefs(root) {
+  const output = gitEvidence(root, ["for-each-ref", "--format=%(refname) %(objectname)", `${REVIEW_REF_NAMESPACE}/${workspaceRefSegment(root)}/`]);
+  const refs = [];
+  for (const line of output.split(`
+`).filter(Boolean)) {
+    const [ref, commit] = line.split(" ");
+    const parts = ref?.slice(REVIEW_REF_NAMESPACE.length + 1).split("/") ?? [];
+    const segment = parts.length >= 4 ? parts[parts.length - 2] : parts[0] ?? "";
+    let taskId;
+    try {
+      taskId = taskIdFromReviewRefSegment(segment ?? "");
+    } catch {
+      continue;
+    }
+    if (!ref || !commit || !taskId)
+      continue;
+    refs.push({ ref, commit, taskId });
+  }
+  return refs;
+}
+function reconcileReviewRefs(root, liveTaskIds) {
+  const removed = [];
+  const failed = [];
+  for (const entry of listReviewRefs(root)) {
+    if (liveTaskIds.has(entry.taskId))
+      continue;
+    try {
+      gitEvidence(root, ["update-ref", "-d", entry.ref, entry.commit]);
+      removed.push(entry.ref);
+    } catch {
+      failed.push(entry.ref);
+    }
+  }
+  return { removed, failed };
 }
 function createReviewPacketWriter(root) {
   let directory = null;
@@ -8138,7 +8648,7 @@ function createVerdictAuthority(options, registry = createMutationAuthorityRegis
 
 // plugins/immune-brain/runtime/plugin_source_skew.ts
 import { createHash as createHash15 } from "node:crypto";
-import { execFileSync as execFileSync7, spawnSync as spawnSync3 } from "node:child_process";
+import { execFileSync as execFileSync7, spawnSync as spawnSync4 } from "node:child_process";
 import { existsSync as existsSync8, readFileSync as readFileSync12, realpathSync as realpathSync9, statSync as statSync4 } from "node:fs";
 import { dirname as dirname7, join as join12, sep as sep5 } from "node:path";
 
@@ -11544,7 +12054,7 @@ class AntigravityReviewHost {
 }
 
 // plugins/immune-brain/runtime/antigravity/lane_guard.ts
-import { existsSync as existsSync12, lstatSync as lstatSync16, readdirSync as readdirSync9, realpathSync as realpathSync16 } from "node:fs";
+import { existsSync as existsSync12, lstatSync as lstatSync16, readdirSync as readdirSync9, realpathSync as realpathSync17 } from "node:fs";
 import { randomUUID as randomUUID10 } from "node:crypto";
 import { homedir as homedir3, tmpdir as tmpdir7 } from "node:os";
 import { join as join24 } from "node:path";
@@ -13786,7 +14296,7 @@ async function applyRunContinuationEvent(host, root, session, event) {
 }
 
 // plugins/immune-brain/runtime/host-core/runtime.ts
-import { readFileSync as readFileSync18, realpathSync as realpathSync14, writeFileSync as writeFileSync9 } from "node:fs";
+import { readFileSync as readFileSync18, realpathSync as realpathSync15, writeFileSync as writeFileSync9 } from "node:fs";
 import { execFileSync as execFileSync14 } from "node:child_process";
 import { join as join22 } from "node:path";
 
@@ -13836,12 +14346,12 @@ function createEnrollmentAuthorityRegistry() {
 
 // plugins/immune-brain/runtime/kernel/pi_canary_prepare.ts
 import { createHash as createHash21 } from "node:crypto";
-import { spawnSync as spawnSync4 } from "node:child_process";
+import { spawnSync as spawnSync5 } from "node:child_process";
 import { resolve as resolve15 } from "node:path";
 var SOURCE_PATH = stateDatabasePath();
 var GIT_OBJECT_ID3 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 function readGitHead(root) {
-  const result = spawnSync4("git", ["-C", root, "rev-parse", "--verify", "HEAD^{commit}"], {
+  const result = spawnSync5("git", ["-C", root, "rev-parse", "--verify", "HEAD^{commit}"], {
     encoding: "utf8"
   });
   const head = typeof result.stdout === "string" ? result.stdout.trim() : "";
@@ -14187,13 +14697,13 @@ function enrollCanaryTask(root, input, registry) {
   });
 }
 // plugins/immune-brain/runtime/assurance/workflow_autocommit.ts
-import { execFileSync as execFileSync9, spawnSync as spawnSync5 } from "node:child_process";
+import { execFileSync as execFileSync9, spawnSync as spawnSync6 } from "node:child_process";
 import { accessSync as accessSync2, chmodSync, constants as constants7, lstatSync as lstatSync14, mkdirSync as mkdirSync6, mkdtempSync as mkdtempSync2, readdirSync as readdirSync7, realpathSync as realpathSync12, rmSync as rmSync8, writeFileSync as writeFileSync6 } from "node:fs";
 import { isAbsolute as isAbsolute9, join as join18, resolve as resolve16 } from "node:path";
 import { tmpdir as tmpdir4 } from "node:os";
 function identityEnv(root) {
   const configured = (key) => {
-    const result = spawnSync5("git", ["config", "--get", key], { cwd: root, encoding: "utf8" });
+    const result = spawnSync6("git", ["config", "--get", key], { cwd: root, encoding: "utf8" });
     if (result.status !== 0 && result.status !== 1)
       throw new Error(`Cannot read Git identity: ${key}`);
     return result.stdout?.trim() ?? "";
@@ -15088,7 +15598,7 @@ function restoreStagedIntent(root, snapshot) {
 
 // plugins/immune-brain/runtime/assurance/cli_review.ts
 import { execFileSync as execFileSync13 } from "node:child_process";
-import { accessSync as accessSync3, constants as constants8, existsSync as existsSync11, readFileSync as readFileSync17, rmSync as rmSync10, writeFileSync as writeFileSync8 } from "node:fs";
+import { accessSync as accessSync3, constants as constants8, existsSync as existsSync11, readFileSync as readFileSync17, realpathSync as realpathSync14, rmSync as rmSync10, writeFileSync as writeFileSync8 } from "node:fs";
 import { createHash as createHash24 } from "node:crypto";
 import { delimiter as delimiter2, dirname as dirname11, join as join21, resolve as resolve18 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
@@ -15223,17 +15733,76 @@ function symbolicHead(root) {
     return "";
   }
 }
-function snapshotRef(operationId) {
-  return `refs/immune-brain/review/${operationId.replace(/[^A-Za-z0-9._-]/g, "_")}`;
+var REVIEW_SNAPSHOT_REF_PREFIX = "refs/immune-brain/review";
+var activeSnapshotRefs = new Set;
+function workspaceSnapshotSegment(root) {
+  let canonical;
+  try {
+    canonical = realpathSync14(root);
+  } catch {
+    canonical = resolve18(root);
+  }
+  return createHash24("sha256").update(canonical).digest("hex").slice(0, 16);
+}
+function snapshotRef(root, operationId) {
+  return `${REVIEW_SNAPSHOT_REF_PREFIX}/${workspaceSnapshotSegment(root)}/${operationId.replace(/[^A-Za-z0-9._-]/g, "_")}`;
 }
 function pinSnapshot(root, operationId, tree) {
-  if (tree.snapshot && tree.snapshot !== tree.head)
-    git4(root, ["update-ref", snapshotRef(operationId), tree.snapshot]);
+  if (!tree.snapshot || tree.snapshot === tree.head)
+    return;
+  const ref = snapshotRef(root, operationId);
+  activeSnapshotRefs.add(ref);
+  try {
+    git4(root, ["update-ref", ref, tree.snapshot]);
+  } catch (error) {
+    activeSnapshotRefs.delete(ref);
+    throw error;
+  }
 }
 function unpinSnapshot(root, operationId) {
+  const ref = snapshotRef(root, operationId);
+  activeSnapshotRefs.delete(ref);
   try {
-    git4(root, ["update-ref", "-d", snapshotRef(operationId)]);
+    git4(root, ["update-ref", "-d", ref]);
   } catch {}
+}
+function reclaimStaleReviewSnapshots(root) {
+  const removed = [];
+  try {
+    const output = git4(root, ["for-each-ref", "--format=%(refname) %(objectname)", `${REVIEW_SNAPSHOT_REF_PREFIX}/`]);
+    if (!output.trim())
+      return removed;
+    const scopedPrefix = `${REVIEW_SNAPSHOT_REF_PREFIX}/${workspaceSnapshotSegment(root)}/`;
+    let singleWorktree = null;
+    const isSingleWorktree = () => {
+      if (singleWorktree !== null)
+        return singleWorktree;
+      const count = git4(root, ["worktree", "list", "--porcelain"]).split(`
+`).filter((line) => line.startsWith("worktree ")).length;
+      singleWorktree = count <= 1;
+      return singleWorktree;
+    };
+    for (const line of output.split(`
+`).filter(Boolean)) {
+      const space = line.indexOf(" ");
+      if (space <= 0)
+        continue;
+      const ref = line.slice(0, space);
+      const oid = line.slice(space + 1).trim();
+      if (!ref || !oid || activeSnapshotRefs.has(ref))
+        continue;
+      const rest = ref.slice(REVIEW_SNAPSHOT_REF_PREFIX.length + 1);
+      const isOwnScoped = ref.startsWith(scopedPrefix);
+      const isReclaimableLegacy = !rest.includes("/") && (existsSync11(join21(root, SESSION_RESULT_SLOTS_RELATIVE, `review-${rest}`)) || isSingleWorktree());
+      if (!isOwnScoped && !isReclaimableLegacy)
+        continue;
+      try {
+        git4(root, ["update-ref", "-d", ref, oid]);
+        removed.push(ref);
+      } catch {}
+    }
+  } catch {}
+  return removed;
 }
 function restoreReviewedTree(root, recorded, paths) {
   if (!recorded.snapshot)
@@ -15243,8 +15812,7 @@ function restoreReviewedTree(root, recorded, paths) {
   const top = git4(root, ["rev-parse", "--show-toplevel"]).trim();
   git4(top, ["read-tree", recorded.indexCommit]);
   git4(top, ["restore", "--source", recorded.snapshot, "--worktree", "--", "."]);
-  const live = new Set(git4(top, ["ls-tree", "-r", "--name-only", recorded.snapshot]).split(`
-`).filter(Boolean));
+  const live = new Set(git4(top, ["ls-tree", "-r", "--name-only", "-z", recorded.snapshot]).split("\x00").filter(Boolean));
   const preexisting = (path) => recorded.untracked.some((entry) => entry === path || entry.endsWith("/") && path.startsWith(entry));
   for (const path of paths) {
     if (live.has(path) || preexisting(path) || path.startsWith("/") || path.split("/").includes(".."))
@@ -15258,11 +15826,10 @@ function treeChanged(root, recorded) {
   const current = reviewTreeIdentity(root);
   if (current.head === recorded.head && current.index === recorded.index && current.worktree === recorded.worktree)
     return [];
-  const listed = (argv) => git4(root, argv).split(`
-`).filter(Boolean);
+  const listed = (argv) => git4(root, argv).split("\x00").filter(Boolean);
   return [...new Set([
-    ...listed(["diff", "--name-only", recorded.head]),
-    ...listed(["diff", "--cached", "--name-only", recorded.head])
+    ...listed(["diff", "--no-renames", "--name-only", "-z", recorded.head]),
+    ...listed(["diff", "--no-renames", "--cached", "--name-only", "-z", recorded.head])
   ])];
 }
 function shellQuote(value) {
@@ -15458,6 +16025,7 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
     }
     const transport = reviewTransport(this.env);
     requireReviewBinary(profile);
+    reclaimStaleReviewSnapshots(root);
     const tree = reviewTreeState(root);
     pinSnapshot(root, request.operationId, tree);
     try {
@@ -15466,6 +16034,9 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
       unpinSnapshot(root, request.operationId);
       throw error;
     }
+  }
+  reclaimStaleSnapshots(root) {
+    return reclaimStaleReviewSnapshots(root);
   }
   reserveReview(request, root, profile, transport, tree) {
     const slotId = `review-${request.operationId}`;
@@ -15512,20 +16083,27 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
     }
     if (changed.length) {
       let restored = false;
+      let restoreError = null;
       try {
         restoreReviewedTree(reservation.root, reservation.tree, changed);
         restored = treeChanged(reservation.root, reservation.tree).length === 0;
-      } catch {}
+        if (!restored)
+          restoreError = "the working tree still differs after restore";
+      } catch (error) {
+        restoreError = error instanceof Error ? error.message : String(error);
+      }
       if (restored)
         return {
           ok: false,
           release: true,
           reason: `review_tree_changed: restored ${changed.join(", ")} to the reviewed tree. Call advance_assurance for a fresh review.`
         };
+      const detail = restoreError ? ` (${restoreError.split(`
+`)[0].slice(0, 200)})` : "";
       return {
         ok: false,
         release: true,
-        reason: `review_tree_changed: ${changed.join(", ")}. Restore these paths to the reviewed state, then call advance_assurance.`
+        reason: `review_tree_changed: ${changed.join(", ")}${detail}. Restore these paths to the reviewed state, then call advance_assurance.`
       };
     }
     const bytes = readSlotResult(reservation.slot);
@@ -15770,6 +16348,17 @@ class HostRuntime {
   async shutdown() {
     this.serialInitiative = null;
     await this.coordinator.onSessionShutdown();
+    this.reconcileWorkspaceReviewRefs();
+  }
+  reconcileWorkspaceReviewRefs() {
+    try {
+      this.reviewHost.reclaimStaleSnapshots(this.cwd);
+      if (inspectStorageLayout(this.cwd).layout === "ready") {
+        const claim = readBackendClaim(this.cwd);
+        const live = claim ? new Set([claim.task_id]) : new Set;
+        reconcileReviewRefs(this.cwd, live);
+      }
+    } catch {}
   }
   serialInitiativeState() {
     const session = this.serialInitiative;
@@ -15951,7 +16540,7 @@ class HostRuntime {
     const now = new Date().toISOString();
     if (meta.initiativeSlug) {
       const slug = normalizeInitiativeSlug(meta.initiativeSlug);
-      const workspace = realpathSync14(this.cwd);
+      const workspace = realpathSync15(this.cwd);
       let existing = this.serialInitiative;
       if (existing && (existing.halted || existing.cursor >= existing.queue.length)) {
         this.serialInitiative = null;
@@ -16094,16 +16683,19 @@ Git base: ${preparation.git_base_head} (implemented in this workspace)`
     return { ...await this.status(taskId), state: "enrolled", task_id: taskId };
   }
   async advance(taskId, signal, _meta) {
+    this.reconcileWorkspaceReviewRefs();
     const serialAuthorized = this.isSerialAuthorizedSlice(taskId);
     const settled = withSettleCommit(this.cwd, taskId, await this.withTerminalTracker(taskId, await this.coordinator.advance(taskId, { cwd: this.cwd }, signal)), { signal, sequentialInitiativeAuthorized: serialAuthorized });
     return this.observeSerialSliceResult(taskId, settled);
   }
   async submitReview(taskId, verdictInput, meta) {
+    this.reconcileWorkspaceReviewRefs();
     const serialAuthorized = this.isSerialAuthorizedSlice(taskId);
     const settled = withSettleCommit(this.cwd, taskId, await this.withTerminalTracker(taskId, await submitHostReview(this.reviewHost, this.coordinator, { cwd: this.cwd }, taskId, verdictInput)), { signal: meta?.signal, sequentialInitiativeAuthorized: serialAuthorized });
     return this.observeSerialSliceResult(taskId, settled);
   }
   async submitVerification(taskId, result, meta) {
+    this.reconcileWorkspaceReviewRefs();
     const serialAuthorized = this.isSerialAuthorizedSlice(taskId);
     const settled = withSettleCommit(this.cwd, taskId, await this.withTerminalTracker(taskId, await this.coordinator.submitVerification(taskId, { cwd: this.cwd }, result)), { signal: meta?.signal, sequentialInitiativeAuthorized: serialAuthorized });
     return this.observeSerialSliceResult(taskId, settled);
@@ -16164,7 +16756,7 @@ Git base: ${preparation.git_base_head} (implemented in this workspace)`
     }
     const firstSlice = plan.queue[0];
     const firstNow = new Date().toISOString();
-    const workspace = realpathSync14(this.cwd);
+    const workspace = realpathSync15(this.cwd);
     let firstPreflight;
     try {
       firstPreflight = this.preflightSliceEnrollment(firstSlice.task_id, firstNow);
@@ -16314,6 +16906,7 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
       return result;
     if (!settledKernelResult(result))
       return result;
+    this.reconcileWorkspaceReviewRefs();
     try {
       const projection = await this.status(taskId);
       const tracker = await projectTerminalTrackerState({
@@ -16893,7 +17486,7 @@ function matchesMcpAllowRule(allowRules, servers, tool) {
 }
 
 // plugins/immune-brain/runtime/antigravity/run_continuation.ts
-import { closeSync as closeSync8, fstatSync as fstatSync7, openSync as openSync8, readSync as readSync4, realpathSync as realpathSync15 } from "node:fs";
+import { closeSync as closeSync8, fstatSync as fstatSync7, openSync as openSync8, readSync as readSync4, realpathSync as realpathSync16 } from "node:fs";
 import { tmpdir as tmpdir6 } from "node:os";
 var IMMUNE_BRAIN_DIRECT_TOOL = /^(?:mcp__.*immune-brain.*__|immune-brain__)?(\w+)$/;
 var IMMUNE_BRAIN_SERVERS = new Set(["immune-brain", "immune-brain_immune-brain"]);
@@ -17023,7 +17616,7 @@ async function antigravityRunContinuationPreToolUse(payload, root = tmpdir6()) {
     return null;
   let workspace;
   try {
-    workspace = realpathSync15(payload.workspacePaths?.[0] ?? process.cwd());
+    workspace = realpathSync16(payload.workspacePaths?.[0] ?? process.cwd());
   } catch {
     workspace = payload.workspacePaths?.[0] ?? process.cwd();
   }
@@ -17061,7 +17654,7 @@ async function antigravityRunContinuationPostToolUse(payload, root = tmpdir6()) 
     return;
   let workspace;
   try {
-    workspace = realpathSync15(payload.workspacePaths?.[0] ?? process.cwd());
+    workspace = realpathSync16(payload.workspacePaths?.[0] ?? process.cwd());
   } catch {
     workspace = payload.workspacePaths?.[0] ?? process.cwd();
   }
@@ -17084,7 +17677,7 @@ async function antigravityRunContinuationHook(payload, root = tmpdir6()) {
     return {};
   let workspace;
   try {
-    workspace = realpathSync15(payload.workspacePaths?.[0] ?? process.cwd());
+    workspace = realpathSync16(payload.workspacePaths?.[0] ?? process.cwd());
   } catch {
     workspace = payload.workspacePaths?.[0] ?? process.cwd();
   }
@@ -17322,7 +17915,7 @@ function recordPhaseEntryPrompt(conversationId, prompt, cwd, locations = {}) {
   let workspace = null;
   if (entry === "run") {
     try {
-      workspace = realpathSync16(cwd);
+      workspace = realpathSync17(cwd);
     } catch {}
   }
   const line = phaseEntryLogLine(entry, workspace ? { token: randomUUID10(), workspace } : undefined);
@@ -17414,7 +18007,7 @@ async function consumeNativeConfirmation(input, root = tmpdir7()) {
   let currentWorkspace = null;
   try {
     if (input.workspace)
-      currentWorkspace = realpathSync16(input.workspace);
+      currentWorkspace = realpathSync17(input.workspace);
   } catch {}
   if (!currentWorkspace || grant.workspace !== currentWorkspace) {
     throw new NativeAuthorityError("workspace_changed", "workspace changed after PreToolUse native confirmation");
@@ -17500,7 +18093,7 @@ function evaluatePreToolUseSync(payload, locations = {}) {
     let workspace;
     if (declared !== undefined) {
       try {
-        workspace = realpathSync16(declared);
+        workspace = realpathSync17(declared);
       } catch {
         workspace = null;
       }
@@ -17575,7 +18168,7 @@ async function prepareEnrollConfirmation(conversationId, sync, locations) {
   }
   let workspaceRealpath;
   try {
-    workspaceRealpath = realpathSync16(cwd);
+    workspaceRealpath = realpathSync17(cwd);
   } catch {
     return { decision: "allow" };
   }
@@ -17641,7 +18234,7 @@ async function prepareTaskAuthorityConfirmation(conversationId, sync, locations)
     return { decision: "allow" };
   let workspaceRealpath;
   try {
-    workspaceRealpath = realpathSync16(cwd);
+    workspaceRealpath = realpathSync17(cwd);
   } catch {
     return { decision: "allow" };
   }

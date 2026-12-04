@@ -76,7 +76,9 @@ import { currentReviewContractHash } from "../role_prompt_bridge";
 import { LITERAL_USER_ACTOR_ID, canonicalActorId } from "../kernel/actor_identity";
 import { projectTaskStatus, projectTerminalTrackerState, TRACKER_PROJECTION_FAILURE } from "../assurance/coordinator";
 import { runGithubTrackerOperation } from "../github_issue_tracker";
-import { readTaskTombstone } from "../kernel/backend_claim";
+import { readBackendClaim, readTaskTombstone } from "../kernel/backend_claim";
+import { inspectStorageLayout } from "../kernel/storage_paths";
+import { reconcileReviewRefs } from "../assurance/review_evidence";
 import {
 	captureStagedIntent,
 	restoreStagedIntent as restoreStagedIntentShared,
@@ -535,6 +537,18 @@ export class HostRuntime {
 	async shutdown(): Promise<void> {
 		this.serialInitiative = null;
 		await this.coordinator.onSessionShutdown();
+		this.reconcileWorkspaceReviewRefs();
+	}
+
+	private reconcileWorkspaceReviewRefs(): void {
+		try {
+			this.reviewHost.reclaimStaleSnapshots(this.cwd);
+			if (inspectStorageLayout(this.cwd).layout === "ready") {
+				const claim = readBackendClaim(this.cwd);
+				const live = claim ? new Set([claim.task_id]) : new Set<string>();
+				reconcileReviewRefs(this.cwd, live);
+			}
+		} catch { /* Ref cleanup is transport maintenance and never blocks authority operations. */ }
 	}
 
 	/** Read-only view of the active in-memory serial Initiative session, or null. */
@@ -902,6 +916,7 @@ export class HostRuntime {
 	}
 
 	async advance(taskId: string, signal?: AbortSignal, _meta?: ToolMeta) {
+		this.reconcileWorkspaceReviewRefs();
 		const serialAuthorized = this.isSerialAuthorizedSlice(taskId);
 		const settled = withSettleCommit(
 			this.cwd,
@@ -913,6 +928,7 @@ export class HostRuntime {
 	}
 
 	async submitReview(taskId: string, verdictInput: unknown, meta?: ToolMeta) {
+		this.reconcileWorkspaceReviewRefs();
 		const serialAuthorized = this.isSerialAuthorizedSlice(taskId);
 		const settled = withSettleCommit(
 			this.cwd,
@@ -927,6 +943,7 @@ export class HostRuntime {
 	}
 
 	async submitVerification(taskId: string, result: string | undefined, meta?: ToolMeta) {
+		this.reconcileWorkspaceReviewRefs();
 		const serialAuthorized = this.isSerialAuthorizedSlice(taskId);
 		const settled = withSettleCommit(
 			this.cwd,
@@ -1187,6 +1204,7 @@ export class HostRuntime {
 	private async withTerminalTracker<T>(taskId: string, result: T): Promise<T> {
 		if (result === null || typeof result !== "object") return result;
 		if (!settledKernelResult(result)) return result;
+		this.reconcileWorkspaceReviewRefs();
 		try {
 			// An observation after the commit, not an authority binding: it reads
 			// through the same status the Tool returns.
