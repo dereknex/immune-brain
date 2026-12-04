@@ -1,0 +1,50 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "hotspot-noise-reduction-s1-release-only-mirror",
+  "owner": "user",
+  "goal": "Stop per-PR Antigravity mirror churn per D1 of docs/specs/hotspot-noise-reduction.spec.md: remove the per-PR build-antigravity-plugin.ts --check step from .github/workflows/ci.yml while keeping it in verify:release and changeset:version, make buildAntigravityPlugin refresh the antigravity-plugin-artifact outputs in docs/agents/derived-files.json, move mirror-byte tests onto canonical sources, and document release-only mirror refresh with @next as the pre-release path.",
+  "acceptance": [
+    {
+      "id": "S1-AC1",
+      "assertion": "Source U-2, CL-1; meets D1.1 and SCN-1 in docs/specs/hotspot-noise-reduction.spec.md. Agreed seam: tests/antigravity-host-package.test.ts. Done looks like: the derived-files/CI pin asserts .github/workflows/ci.yml does not contain \"build-antigravity-plugin.ts --check\" while package.json verify:release still contains \"bun scripts/build-antigravity-plugin.ts --check\" and changeset:version still runs \"bun scripts/build-antigravity-plugin.ts\". Negative: re-adding the step to ci.yml, or dropping it from verify:release, fails the test.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun test tests/antigravity-host-package.test.ts -t \\\"derived|CI|ci.yml|verify:release\\\" && ! grep -q \\\"build-antigravity-plugin.ts --check\\\" .github/workflows/ci.yml && grep -q \\\"build-antigravity-plugin.ts --check\\\" package.json\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 300000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S1-AC2",
+      "assertion": "Source U-2, CL-1; meets D1.3 and SCN-1 in docs/specs/hotspot-noise-reduction.spec.md. Agreed seams: tests/ceremony-trim-contract.test.ts, tests/technical-design-conformance-contract.test.ts, tests/pi-subagent-dispatch-observability-contract.test.ts, tests/layering-rules-contract.test.ts, tests/claude-host-package.test.ts. Done looks like: none of these tests reads byte content from plugins/immune-brain-antigravity/dist/ or plugins/immune-brain-antigravity/runtime/ to compare with a canonical source; they assert the canonical sources instead, so a canonical-only change with an unchanged mirror passes them. Negative: a canonical contract regression (for example removing the pinned phrase from plugins/immune-brain/dist/draw-up.md) still fails the corresponding test.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun test tests/ceremony-trim-contract.test.ts tests/technical-design-conformance-contract.test.ts tests/pi-subagent-dispatch-observability-contract.test.ts tests/layering-rules-contract.test.ts tests/claude-host-package.test.ts && ! grep -nE \\\"immune-brain-antigravity/(dist|runtime)/\\\" tests/ceremony-trim-contract.test.ts tests/technical-design-conformance-contract.test.ts tests/pi-subagent-dispatch-observability-contract.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 300000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S1-AC3",
+      "assertion": "Source U-2, CL-1; meets D1.2 in docs/specs/hotspot-noise-reduction.spec.md. Agreed seam: the \"generated-output check on a fixture tree\" block in tests/antigravity-host-package.test.ts. Done looks like: after adding a new runtime source file to the fixture tree, buildAntigravityPlugin regenerates the artifact and rewrites only the antigravity-plugin-artifact outputs in docs/agents/derived-files.json so checkAntigravityPlugin passes. Negative: the other derived-files entries stay byte-identical, and checkAntigravityPlugin on the fixture still throws when outputs are edited by hand to omit a generated file.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun test tests/antigravity-host-package.test.ts -t \\\"fixture\\\"\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 300000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S1-AC4",
+      "assertion": "Source U-2, CL-1; meets D1.4-D1.5 in docs/specs/hotspot-noise-reduction.spec.md. Done looks like: typecheck passes, the synced dist copy of docs/reference/layering-rules.md matches its source, and README.md, docs/README.zh-CN.md and plugins/immune-brain-antigravity/README.md no longer offer a main checkout as the Antigravity pre-release install path.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun run typecheck && bun scripts/sync-dist-docs.ts --check && ! grep -n \\\"check out \\\\`main\\\\` or install\\\" README.md plugins/immune-brain-antigravity/README.md && ! grep -n \\\"可检出 \\\\`main\\\\`\\\" docs/README.zh-CN.md\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 300000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    ".changeset/hotspot-noise-reduction-s1.md",
+    ".github/workflows/ci.yml",
+    "CONTEXT.md",
+    "README.md",
+    "docs/README.zh-CN.md",
+    "docs/agents/derived-files.json",
+    "docs/plans/hotspot-noise-reduction-s1-release-only-mirror.intent.json",
+    "docs/reference/layering-rules.md",
+    "docs/specs/hotspot-noise-reduction.spec.md",
+    "plugins/immune-brain-antigravity/README.md",
+    "plugins/immune-brain/dist/docs/reference/layering-rules.md",
+    "scripts/build-antigravity-plugin.ts",
+    "tests/antigravity-host-package.test.ts",
+    "tests/ceremony-trim-contract.test.ts",
+    "tests/claude-host-package.test.ts",
+    "tests/layering-rules-contract.test.ts",
+    "tests/pi-subagent-dispatch-observability-contract.test.ts",
+    "tests/technical-design-conformance-contract.test.ts"
+  ],
+  "risk": "critical",
+  "revision": 1
+}
