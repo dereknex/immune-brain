@@ -79,6 +79,38 @@ function digest(dir: string): Record<string, string> {
 	return Object.fromEntries(files(dir).map((file) => [file, createHash("sha256").update(readFileSync(join(dir, file))).digest("hex")]));
 }
 
+/**
+ * A scratch repository holding the shared sources, the derived-files
+ * declaration and the canonical Antigravity inputs, with no generated `dist/`.
+ */
+function sourceFixture(label: string): string {
+	const root = scratchDir(label);
+	cpSync(resolve(ROOT, "package.json"), join(root, "package.json"));
+	mkdirSync(join(root, "docs/agents"), { recursive: true });
+	cpSync(resolve(ROOT, "docs/agents/derived-files.json"), join(root, "docs/agents/derived-files.json"));
+	cpSync(resolve(ROOT, "plugins/immune-brain"), join(root, "plugins/immune-brain"), {
+		recursive: true,
+		filter: (source) => !/plugins\/immune-brain\/(dist\/claude|tests|\.plugin-eval)/.test(source),
+	});
+	cpSync(ARTIFACT, join(root, ANTIGRAVITY_ROOT), { recursive: true });
+	rmSync(join(root, ANTIGRAVITY_ROOT, "dist"), { recursive: true, force: true });
+	return root;
+}
+
+let freshRoot: string | undefined;
+/**
+ * A fresh generate of the current shared sources. The committed mirror is
+ * refreshed only by release commits and may lag between releases, so
+ * assertions about what the generator ships read this tree instead.
+ */
+function freshArtifact(): string {
+	if (!freshRoot) {
+		freshRoot = sourceFixture("fresh");
+		buildAntigravityPlugin(freshRoot);
+	}
+	return join(freshRoot, ANTIGRAVITY_ROOT);
+}
+
 function frontmatter(path: string): { head: string; body: string } {
 	const match = /^---\n([\s\S]*?)\n---\n\n([\s\S]*)$/.exec(readFileSync(path, "utf8"));
 	if (!match) throw new Error(`no frontmatter: ${path}`);
@@ -108,12 +140,13 @@ describe("Antigravity artifact boundary (AC1)", () => {
 		const manifest = JSON.parse(readFileSync(join(ARTIFACT, ".antigravity-plugin/plugin.json"), "utf8"));
 		const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
 		expect(manifest).toMatchObject({ name: "immune-brain", version: pkg.version });
-		expect(readdirSync(join(ARTIFACT, "agents")).sort()).toEqual(ROLES.map((role) => `${role}.md`));
-		expect(readdirSync(join(ARTIFACT, "skills")).filter((name) => existsSync(join(ARTIFACT, "skills", name, "SKILL.md"))).sort()).toEqual(SKILLS);
+		const fresh = freshArtifact();
+		expect(readdirSync(join(fresh, "agents")).sort()).toEqual(ROLES.map((role) => `${role}.md`));
+		expect(readdirSync(join(fresh, "skills")).filter((name) => existsSync(join(fresh, "skills", name, "SKILL.md"))).sort()).toEqual(SKILLS);
 		for (const retired of ["plugin.json", "mcp_config.json", "hooks.json", "dist/antigravity"]) {
 			expect(existsSync(join(ROOT, "plugins/immune-brain", retired))).toBe(false);
 		}
-	});
+	}, 120_000);
 
 	it("ships native read-only role definitions that keep the shared prompt bodies", () => {
 		const sharedBodies = [
@@ -122,7 +155,7 @@ describe("Antigravity artifact boundary (AC1)", () => {
 		].map((definition) => /^---\n[\s\S]*?\n---\n\n([\s\S]*)$/.exec(definition)![1]);
 		const nativeBodies: string[] = [];
 		for (const role of ROLES) {
-			const { head, body } = frontmatter(join(ARTIFACT, "agents", `${role}.md`));
+			const { head, body } = frontmatter(join(freshArtifact(), "agents", `${role}.md`));
 			expect(head).toContain(`name: ${role}`);
 			expect(head).toContain("tools:\n" + NATIVE_READONLY_TOOLS.map((tool) => `  - ${tool}`).join("\n"));
 			expect(head).not.toMatch(/^tools: \S/m);
@@ -130,7 +163,7 @@ describe("Antigravity artifact boundary (AC1)", () => {
 			nativeBodies.push(body);
 		}
 		expect(nativeBodies.sort()).toEqual(sharedBodies.sort());
-	});
+	}, 120_000);
 
 	it("discloses that native reviewer/verifier Git and packet-hash access is not certified", () => {
 		const readme = readFileSync(join(ARTIFACT, "README.md"), "utf8").replace(/\s+/g, " ");
@@ -558,7 +591,7 @@ describe("Antigravity distribution, version and generated outputs (AC4)", () => 
 		expect(() => stampPluginManifest(root)).toThrow(`Missing ${ANTIGRAVITY_ROOT}/.antigravity-plugin/plugin.json`);
 	});
 
-	it("declares the owned inventory as derived outputs and runs the check from CI and release", () => {
+	it("declares the owned inventory as derived outputs and runs the check only at release", () => {
 		const derived = JSON.parse(readFileSync(join(ROOT, "docs/agents/derived-files.json"), "utf8"));
 		const entry = derived.entries.find((candidate: { id: string }) => candidate.id === "antigravity-plugin-artifact");
 		const canonical = new Set<string>(CANONICAL_FILES);
@@ -566,8 +599,11 @@ describe("Antigravity distribution, version and generated outputs (AC4)", () => 
 		expect([...entry.outputs].sort()).toEqual(owned);
 		expect(entry.generate.argv).toEqual(["scripts/build-antigravity-plugin.ts"]);
 		expect(entry.check.argv).toEqual(["scripts/build-antigravity-plugin.ts", "--check"]);
-		expect(readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8")).toContain("bun scripts/build-antigravity-plugin.ts --check");
-		expect(JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).scripts["verify:release"]).toContain("bun scripts/build-antigravity-plugin.ts --check");
+		// Release-only mirror refresh: ordinary PRs neither check nor regenerate the mirror.
+		expect(readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8")).not.toContain("build-antigravity-plugin.ts --check");
+		const scripts = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).scripts;
+		expect(scripts["verify:release"]).toContain("bun scripts/build-antigravity-plugin.ts --check");
+		expect(scripts["changeset:version"]).toContain("bun scripts/build-antigravity-plugin.ts");
 	});
 
 	describe("generated-output check on a fixture tree", () => {
@@ -575,16 +611,7 @@ describe("Antigravity distribution, version and generated outputs (AC4)", () => 
 		const tempBundles = (): string[] => readdirSync(tmpdir()).filter((name) => name.startsWith("antigravity-bundle-"));
 
 		beforeAll(() => {
-			fixture = scratchDir("fixture");
-			cpSync(resolve(ROOT, "package.json"), join(fixture, "package.json"));
-			mkdirSync(join(fixture, "docs/agents"), { recursive: true });
-			cpSync(resolve(ROOT, "docs/agents/derived-files.json"), join(fixture, "docs/agents/derived-files.json"));
-			cpSync(resolve(ROOT, "plugins/immune-brain"), join(fixture, "plugins/immune-brain"), {
-				recursive: true,
-				filter: (source) => !/plugins\/immune-brain\/(dist\/claude|tests|\.plugin-eval)/.test(source),
-			});
-			cpSync(ARTIFACT, join(fixture, ANTIGRAVITY_ROOT), { recursive: true });
-			rmSync(join(fixture, ANTIGRAVITY_ROOT, "dist"), { recursive: true, force: true });
+			fixture = sourceFixture("fixture");
 		}, 60_000);
 
 		it("builds identical owned bytes on repeat and then passes the read-only check", () => {
@@ -592,7 +619,6 @@ describe("Antigravity distribution, version and generated outputs (AC4)", () => 
 			const first = digest(join(fixture, ANTIGRAVITY_ROOT));
 			buildAntigravityPlugin(fixture);
 			expect(digest(join(fixture, ANTIGRAVITY_ROOT))).toEqual(first);
-			expect(first).toEqual(digest(ARTIFACT));
 
 			const before = digest(fixture);
 			const bundlesBefore = tempBundles();
@@ -640,27 +666,46 @@ describe("Antigravity distribution, version and generated outputs (AC4)", () => 
 			checkAntigravityPlugin(fixture);
 		}, 120_000);
 
-		it("fails the check when a new shared bin wrapper is generated but not declared as a derived output", () => {
-			const sharedBin = join(fixture, "plugins/immune-brain/bin/imm-probe");
+		it("declares a newly generated runtime file on generate and keeps every other derived entry byte-stable", () => {
+			const runtimeFile = join(fixture, "plugins/immune-brain/runtime/kernel/zz_declaration_probe.ts");
 			const declaration = join(fixture, "docs/agents/derived-files.json");
 			const original = readFileSync(declaration, "utf8");
-			const output = `${ANTIGRAVITY_ROOT}/bin/imm-probe`;
+			const output = `${ANTIGRAVITY_ROOT}/runtime/kernel/zz_declaration_probe.ts`;
 			try {
-				writeFileSync(sharedBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+				writeFileSync(runtimeFile, "export const DECLARATION_PROBE = 1;\n");
 				buildAntigravityPlugin(fixture);
-				expect(() => checkAntigravityPlugin(fixture)).toThrow(`undeclared generated output: ${output}`);
-
-				const value = JSON.parse(original);
-				const entry = value.entries.find((candidate: { id: string }) => candidate.id === "antigravity-plugin-artifact");
-				entry.outputs = [...entry.outputs, output].sort();
-				writeFileSync(declaration, JSON.stringify(value));
+				const refreshed = readFileSync(declaration, "utf8");
+				const entry = JSON.parse(refreshed).entries.find((candidate: { id: string }) => candidate.id === "antigravity-plugin-artifact");
+				expect(entry.outputs).toContain(output);
+				expect(entry.outputs).toEqual([...entry.outputs].sort());
 				checkAntigravityPlugin(fixture);
 
-				rmSync(sharedBin);
+				// Bound: the refreshed file is the original bytes with only this entry's outputs replaced.
+				expect(`${JSON.stringify(JSON.parse(original), null, 2)}\n`).toBe(original);
+				const expected = JSON.parse(original);
+				expected.entries.find((candidate: { id: string }) => candidate.id === "antigravity-plugin-artifact").outputs = entry.outputs;
+				expect(refreshed).toBe(`${JSON.stringify(expected, null, 2)}\n`);
+
+				// Negative: a hand edit that drops a generated file still fails the read-only check.
+				const value = JSON.parse(refreshed);
+				const declared = value.entries.find((candidate: { id: string }) => candidate.id === "antigravity-plugin-artifact");
+				declared.outputs = declared.outputs.filter((path: string) => path !== output);
+				writeFileSync(declaration, JSON.stringify(value, null, 2) + "\n");
+				expect(() => checkAntigravityPlugin(fixture)).toThrow(`undeclared generated output: ${output}`);
+
+				// Negative: a declared path the generator no longer produces fails the check until the next generate.
+				declared.outputs = [...declared.outputs, output, `${ANTIGRAVITY_ROOT}/bin/imm-never-generated`].sort();
+				writeFileSync(declaration, JSON.stringify(value, null, 2) + "\n");
+				expect(() => checkAntigravityPlugin(fixture)).toThrow(`declared output not generated: ${ANTIGRAVITY_ROOT}/bin/imm-never-generated`);
+
+				rmSync(runtimeFile);
 				buildAntigravityPlugin(fixture);
-				expect(() => checkAntigravityPlugin(fixture)).toThrow(`declared output not generated: ${output}`);
+				const dropped = JSON.parse(readFileSync(declaration, "utf8")).entries.find((candidate: { id: string }) => candidate.id === "antigravity-plugin-artifact");
+				expect(dropped.outputs).not.toContain(output);
+				expect(dropped.outputs).not.toContain(`${ANTIGRAVITY_ROOT}/bin/imm-never-generated`);
+				checkAntigravityPlugin(fixture);
 			} finally {
-				rmSync(sharedBin, { force: true });
+				rmSync(runtimeFile, { force: true });
 				writeFileSync(declaration, original);
 				buildAntigravityPlugin(fixture);
 			}
@@ -688,9 +733,10 @@ describe("Antigravity distribution, version and generated outputs (AC4)", () => 
 describe("authority-review prompt", () => {
 	it("ships byte-equal to the shared plugin role prompt", () => {
 		const shared = resolve(ROOT, "plugins/immune-brain/runtime/prompts/authority-review.md");
-		expect(readFileSync(join(ARTIFACT, "dist/role-prompts/authority-review.md"), "utf8")).toBe(readFileSync(shared, "utf8"));
-		expect(readFileSync(join(ARTIFACT, "runtime/prompts/authority-review.md"), "utf8")).toBe(readFileSync(shared, "utf8"));
-	});
+		const fresh = freshArtifact();
+		expect(readFileSync(join(fresh, "dist/role-prompts/authority-review.md"), "utf8")).toBe(readFileSync(shared, "utf8"));
+		expect(readFileSync(join(fresh, "runtime/prompts/authority-review.md"), "utf8")).toBe(readFileSync(shared, "utf8"));
+	}, 120_000);
 });
 
 // Spec review-cli-stage D11 / v12-foreground-simplification-s4: the Antigravity package
@@ -704,18 +750,21 @@ describe("retired reviewer agent", () => {
 	];
 
 	it("ships the authority-review role prompt and only the shipped agent definitions", () => {
-		expect(existsSync(join(ARTIFACT, "skills/authority-review/SKILL.md"))).toBe(false);
-		expect(existsSync(join(ARTIFACT, "dist/role-prompts/authority-review.md"))).toBe(true);
-		expect(existsSync(join(ARTIFACT, "agents/immune-brain-review-verifier.md"))).toBe(true);
-		expect(readdirSync(join(ARTIFACT, "agents")).sort()).toEqual(SHIPPED_AGENTS);
-	});
+		const fresh = freshArtifact();
+		expect(existsSync(join(fresh, "skills/authority-review/SKILL.md"))).toBe(false);
+		expect(existsSync(join(fresh, "dist/role-prompts/authority-review.md"))).toBe(true);
+		expect(existsSync(join(fresh, "agents/immune-brain-review-verifier.md"))).toBe(true);
+		expect(readdirSync(join(fresh, "agents")).sort()).toEqual(SHIPPED_AGENTS);
+	}, 120_000);
 
 	it("derived-files lists the packaged authority-review prompt and only the shipped agent definitions", () => {
-		const derived = JSON.parse(readFileSync(join(ROOT, "docs/agents/derived-files.json"), "utf8")) as { entries: Array<{ outputs: string[] }> };
+		freshArtifact();
+		// The generate that refreshes the mirror also refreshes its declared outputs.
+		const derived = JSON.parse(readFileSync(join(freshRoot!, "docs/agents/derived-files.json"), "utf8")) as { entries: Array<{ outputs: string[] }> };
 		const outputs = derived.entries.flatMap((entry) => entry.outputs);
 		expect(outputs).toContain("plugins/immune-brain-antigravity/dist/role-prompts/authority-review.md");
 		expect(outputs).toContain("plugins/immune-brain-antigravity/runtime/prompts/authority-review.md");
 		expect(outputs.filter((path) => path.includes("/agents/")).sort())
 			.toEqual(SHIPPED_AGENTS.map((name) => `plugins/immune-brain-antigravity/agents/${name}`));
-	});
+	}, 120_000);
 });
