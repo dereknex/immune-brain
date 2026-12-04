@@ -678,7 +678,7 @@ describe("host-neutral assurance coordinator", () => {
 		expect(Object.hasOwn(request, "evidencePath")).toBe(false);
 		expect(Object.hasOwn(request, "writePacket")).toBe(false);
 		expect(Object.hasOwn(request, "prompt")).toBe(false);
-		const call = /host\.prepareReview\(\{[\s\S]*?\}\);/.exec(readFileSync(resolve(__dirname, "../plugins/immune-brain/runtime/assurance/coordinator.ts"), "utf8"));
+		const call = /host\.prepareReview\(\{[\s\S]*?\}\);/.exec(readdirSync(resolve(__dirname, "../plugins/immune-brain/runtime/assurance")).filter((name) => /^coordinator(_\w+)?\.ts$/.test(name)).sort().map((name) => readFileSync(resolve(__dirname, "../plugins/immune-brain/runtime/assurance", name), "utf8")).join("\n"));
 		expect(call).not.toBeNull();
 		expect(call![0]).not.toContain("prompt:");
 	});
