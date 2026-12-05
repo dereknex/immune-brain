@@ -462,7 +462,10 @@ test("projects GitHub terminal state only from an exact claimless tombstone", ()
 
 test("host hooks never project active state and publish terminal projection only from fresh claimless evidence", () => {
 	const root = resolve(import.meta.dir, "..");
-	const work = readFileSync(resolve(root, "plugins/immune-brain/.pi-extension/imm-canary-work.ts"), "utf8");
+	// imm-canary-work.ts is a facade over its -core and -support siblings.
+	const work = ["imm-canary-work.ts", "imm-canary-work-core.ts", "imm-canary-work-support.ts"]
+		.map((name) => readFileSync(resolve(root, "plugins/immune-brain/.pi-extension", name), "utf8"))
+		.join("\n");
 	const runtime = readFileSync(resolve(root, "plugins/immune-brain/runtime/host-core/runtime.ts"), "utf8");
 	// Durable absence guards: the retired mark-active projection is fully deleted
 	// from every Pi adapter source that owns tracker glue.

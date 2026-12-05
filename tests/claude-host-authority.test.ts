@@ -338,7 +338,9 @@ describe("claude host authority", () => {
 
 	test("production runtime exposes no direct-decision authority seam", () => {
 		const source = [
-			readFileSync(join(process.cwd(), "plugins/immune-brain/runtime/host-core/runtime.ts"), "utf8"),
+			// host-core/runtime.ts is a facade; its split siblings hold the gate code.
+			...["runtime.ts", "runtime_base.ts", "runtime_support.ts"].map((name) =>
+				readFileSync(join(process.cwd(), "plugins/immune-brain/runtime/host-core", name), "utf8")),
 			readFileSync(join(process.cwd(), "plugins/immune-brain/runtime/claude/mcp_server.ts"), "utf8"),
 		].join("\n");
 		expect(source).not.toContain("configured-test-decision");

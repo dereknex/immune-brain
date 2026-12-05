@@ -137,6 +137,9 @@ describe("prompt dedupe contract", () => {
     expect(existsSync(resolve(REPO_ROOT, "docs/reports/decision-eval"))).toBe(false)
     expect(existsSync(resolve(REPO_ROOT, "plugins/immune-brain/runtime/session/provider_registry.ts"))).toBe(false)
     expect(readFileSync(resolve(REPO_ROOT, "plugins/immune-brain/runtime/assurance/qa.ts"), "utf8")).not.toContain('delivery?: "materialized"')
-    expect(readFileSync(resolve(REPO_ROOT, "plugins/immune-brain/runtime/kernel/storage.ts"), "utf8")).not.toContain("convergePendingRelocations")
+    // kernel/storage.ts is a facade over its storage_* split modules.
+    for (const name of ["storage.ts", "storage_core.ts", "storage_commit.ts", "storage_reconcile.ts"]) {
+      expect(readFileSync(resolve(REPO_ROOT, "plugins/immune-brain/runtime/kernel", name), "utf8")).not.toContain("convergePendingRelocations")
+    }
   })
 })

@@ -136,4 +136,4 @@ S4 lands before S5 because both edit the parked-resume block in `batch_lanes.ts`
 
 ## Out of scope
 
-The separately planned U2 follow-up acceptance-run Initiative and its four carried-over items (`docs/specs/branch-boundary-r2.spec.md`, Follow-up acceptance run); loading Lane-branch runtimes (C8 answer); Claude review dispatch binding, which C2 did not observe; push, PR and release.
+The separately planned U2 follow-up acceptance-run Initiative and its four carried-over items (`docs/specs/archive/branch-boundary-r2.spec.md`, Follow-up acceptance run); loading Lane-branch runtimes (C8 answer); Claude review dispatch binding, which C2 did not observe; push, PR and release.

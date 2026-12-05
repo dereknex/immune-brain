@@ -2,7 +2,7 @@
 
 **Status**: Retired — unattended batch/lane subsystem retired (ADR 0043 / v12); kept in place to preserve historical links.
 **Task**: `2026-08-15-018-reconcile-v4-plan-control-plane`
-**Roadmap**: `docs/specs/host-native-lightweight-workflow-roadmap.spec.md`, Phase 5 R4
+**Roadmap**: `docs/specs/archive/host-native-lightweight-workflow-roadmap.spec.md`, Phase 5 R4
 **Output Language**: English prose; preserve CLI commands, paths, schema keys, contract names, and code identifiers literally.
 **Design risk**: High - this changes a shipped public CLI, its JSON projections, npm package contents, and the Planner authority handoff contract across runtime, package, and agent instruction boundaries.
 **Diagram decision**: required
@@ -262,7 +262,7 @@ Focused verification must include:
 In scope:
 
 - `docs/specs/reconcile-v4-plan-control-plane.spec.md`
-- `docs/specs/host-native-lightweight-workflow-roadmap.spec.md`
+- `docs/specs/archive/host-native-lightweight-workflow-roadmap.spec.md`
 - `CONTEXT.md`
 - `package.json`
 - `plugins/immune-brain/runtime/v4_runtime.ts`

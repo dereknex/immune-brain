@@ -614,7 +614,7 @@ export function setAfterTaskTransactionWriteForTest(
 	setStoreFaultForTest(hook);
 }
 
-export let auditExportFaultForTest: (() => void) | null = null;
+let auditExportFaultForTest: (() => void) | null = null;
 
 /** Test-only seam: fail the terminal audit export after settlement commits. */
 export function setAuditExportFaultForTest(hook: (() => void) | null): void {

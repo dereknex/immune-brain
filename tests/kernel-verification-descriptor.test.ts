@@ -5,7 +5,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -43,13 +43,16 @@ describe("shared verification descriptor parser", () => {
 	});
 
 	test("kernel command surface imports the shared parser, not a local copy", () => {
-		const kernel = readFileSync(
-			join(REPO_ROOT, "plugins/immune-brain/runtime/commands/kernel_command.ts"),
-			"utf8",
-		);
-		expect(kernel).toContain(
+		// commands/kernel.ts is a facade; check it and every kernel_* split module.
+		const dir = join(REPO_ROOT, "plugins/immune-brain/runtime/commands");
+		const sources = ["kernel.ts", ...readdirSync(dir).filter((name) => name.startsWith("kernel_") && name.endsWith(".ts")).sort()]
+			.map((name) => readFileSync(join(dir, name), "utf8"));
+		expect(sources.join("\n")).toContain(
 			'from "../verification_descriptor"',
 		);
+		for (const source of sources) {
+			expect(source).not.toContain("export function parseVerificationDescriptor");
+		}
 	});
 
 	test("runtime and extension resolve to the same module identity", async () => {
