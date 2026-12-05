@@ -150,6 +150,7 @@ internal executor 执行，
 职责：
 - 提炼经验写入 `docs/solutions/`
 - 为下一次任务减少重复设计和重复试错
+- 同一失败在闭合证据中至少出现两次、且能被确定性检查（`test`、`lint`、`type`、`schema`、`hook`、`runtime guard`）捕获时，返回 `enforcement_candidate`（`mechanism`、`proposed_location`、`failure_evidence`），不再新写指令文字或 `docs/solutions/` 条目；只提议检查，不自己写。单次失败、只能靠判断的经验和普通完成的任务不返回该字段。`drive` 只在完成报告里把它列为建议的后续检查，不据此派发、登记或起草任务，也不推迟结算。
 
 *   **特色**：自动进行庞杂执行日志与 focus delta 的“脱水归档”（Dehydrate），提炼极简架构决策记录（ADR）。
 *   **优势**：根治长会话的 context 膨胀与垃圾堆积；通过结构化标签和 explicit reuse 标记实现知识高阶沉淀与智力复利。

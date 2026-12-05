@@ -41,6 +41,18 @@ describe("ci.yml e2e job", () => {
 		expect(installRun).toContain(".pi.pinned");
 	});
 
+	test("builds the release-only Antigravity mirror before packing for Host journeys", () => {
+		const hostBump = Bun.YAML.parse(
+			readFileSync(resolve(ROOT, ".github/workflows/e2e-host-bump.yml"), "utf8"),
+		) as typeof workflow;
+		for (const job of [workflow.jobs.e2e, hostBump.jobs.bump]) {
+			const commands = runs(job).flatMap((run) => run.trim().split("\n"));
+			const build = commands.indexOf("bun scripts/build-antigravity-plugin.ts");
+			expect(build).toBeGreaterThanOrEqual(0);
+			expect(build).toBeLessThan(commands.indexOf("bun run e2e"));
+		}
+	});
+
 	test("verify keeps excluding the journeys: the default suite never collects tests/e2e", () => {
 		expect(runs(workflow.jobs.verify).some((run) => run.includes("bun test"))).toBe(true);
 		expect(readFileSync(resolve(ROOT, "bunfig.toml"), "utf8")).toContain('pathIgnorePatterns = ["tests/e2e/**"]');

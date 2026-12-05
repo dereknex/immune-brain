@@ -126,6 +126,7 @@ describe("slim contract", () => {
       "REWRITE",
       "POINTER",
       "KEEP",
+      "ENFORCEABLE_CANDIDATE",
       "BLOCKED",
       "BLOCKED_ACTIVE_SCOPE",
       "UNVERIFIED",
@@ -133,6 +134,44 @@ describe("slim contract", () => {
     ]) {
       expect(contract).toContain(category);
     }
+  });
+
+  test("reports enforceable candidates as retained follow-up work", () => {
+    expect(contract).toContain(
+      "could enforce the rule and no current repository mechanism does",
+    );
+    for (const mechanism of ["type check", "test", "runtime guard"])
+      expect(contract).toContain(mechanism);
+    expect(contract).toContain("Its text is retained unchanged");
+    expect(contract).toContain(
+      "names the proposed mechanism kind and the existing repository location that would own the check",
+    );
+    expect(contract).toContain("`Enforceable candidates` section lists every `ENFORCEABLE_CANDIDATE` entry");
+  });
+
+  test("enforceable candidates never mutate or create checks", () => {
+    expect(contract).toContain(
+      "`ENFORCEABLE_CANDIDATE` entry is never a mutation entry: in the same run it is not removed, rewritten, or moved to a pointer",
+    );
+    expect(contract).toContain(
+      "does not create, modify, or install any check, test, lint, hook, or CI configuration for it",
+    );
+    expect(contract).toContain("business-test semantics");
+    expect(contract).toContain("continuous validation");
+    expect(contract).toContain("no CI");
+  });
+
+  test("enforceable candidates exclude enforced rules and judgment rules and keep guardrails", () => {
+    expect(contract).toContain(
+      "Only the retained instruction owner can be `ENFORCEABLE_CANDIDATE`",
+    );
+    expect(contract).toContain(
+      "apply the already-enforced rule above, including its exception for a non-discoverable recovery action",
+    );
+    expect(contract).toContain(
+      "A judgment rule with no nameable deterministic mechanism is not a candidate",
+    );
+    expect(contract).toContain("A hard guardrail that is a candidate stays retained");
   });
 
   test("keeps uncertain rules and blocks unresolved conflicts", () => {
@@ -212,6 +251,7 @@ describe("slim contract", () => {
     expect(contract).toContain("Rewritten");
     expect(contract).toContain("Moved to pointer");
     expect(contract).toContain("Kept");
+    expect(contract).toContain("Enforceable candidates");
     expect(contract).toContain("Blocked");
     expect(contract).toContain("Unverified");
     expect(contract).toContain("Verification");
