@@ -138,11 +138,11 @@ describe("slim contract", () => {
 
   test("reports enforceable candidates as retained follow-up work", () => {
     expect(contract).toContain(
-      "could enforce but that no current repository mechanism enforces is `ENFORCEABLE_CANDIDATE`",
+      "could enforce the rule and no current repository mechanism does",
     );
     for (const mechanism of ["type check", "test", "runtime guard"])
       expect(contract).toContain(mechanism);
-    expect(contract).toContain("its text is retained unchanged");
+    expect(contract).toContain("Its text is retained unchanged");
     expect(contract).toContain(
       "names the proposed mechanism kind and the existing repository location that would own the check",
     );
@@ -163,12 +163,15 @@ describe("slim contract", () => {
 
   test("enforceable candidates exclude enforced rules and judgment rules and keep guardrails", () => {
     expect(contract).toContain(
-      "A rule already enforced by a current mechanism stays `REMOVE` instead of becoming a candidate",
+      "Only the retained instruction owner can be `ENFORCEABLE_CANDIDATE`",
     );
     expect(contract).toContain(
-      "a judgment rule with no nameable deterministic mechanism is not a candidate",
+      "apply the already-enforced rule above, including its exception for a non-discoverable recovery action",
     );
-    expect(contract).toContain("a hard guardrail that is a candidate stays retained");
+    expect(contract).toContain(
+      "A judgment rule with no nameable deterministic mechanism is not a candidate",
+    );
+    expect(contract).toContain("A hard guardrail that is a candidate stays retained");
   });
 
   test("keeps uncertain rules and blocks unresolved conflicts", () => {

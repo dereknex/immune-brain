@@ -91,19 +91,20 @@ commit.
    and error interfaces that every host reading the target file loads—are
    `REMOVE` unless the agent still needs a non-discoverable
    recovery action, in which case use the shortest `REWRITE` or `POINTER`.
-   A rule that a named deterministic mechanism (formatter, linter, type check,
-   schema, test, Git hook, or runtime guard) could enforce but that no current
-   repository mechanism enforces is `ENFORCEABLE_CANDIDATE`: its text is
+   Apply the earlier ownership decision before classifying an enforcement
+   candidate. Only the retained instruction owner can be `ENFORCEABLE_CANDIDATE`.
+   Use that classification when a named deterministic mechanism (formatter,
+   linter, type check, schema, test, Git hook, or runtime guard) could enforce
+   the rule and no current repository mechanism does. Its text is
    retained unchanged, and its manifest entry names the proposed mechanism kind
    and the existing repository location that would own the check. An
    `ENFORCEABLE_CANDIDATE` entry is never a mutation entry: in the same run it
    is not removed, rewritten, or moved to a pointer, and this Skill does not
    create, modify, or install any check, test, lint, hook, or CI configuration
-   for it. The check is separate Managed work; once it lands, a later run
-   removes the prose under the already-enforced rule above. A rule already
-   enforced by a current mechanism stays `REMOVE` instead of becoming a
-   candidate; a judgment rule with no nameable deterministic mechanism is not a
-   candidate; a hard guardrail that is a candidate stays retained.
+   for it. The check is separate Managed work. Once it lands, apply the
+   already-enforced rule above, including its exception for a non-discoverable
+   recovery action. A judgment rule with no nameable deterministic mechanism
+   is not a candidate. A hard guardrail that is a candidate stays retained.
    Rigid blanket behavioral or style bans that are non-safety workarounds,
    are not explicit user requirements, and have manifest evidence of a concrete
    conflict with legitimate task requests are `REWRITE` into brief judgment

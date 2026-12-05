@@ -73,7 +73,9 @@ jobs:
         id: e2e
         if: steps.bump.outputs.changed == 'true'
         continue-on-error: true
-        run: bun run e2e
+        run: |
+          bun scripts/build-antigravity-plugin.ts
+          bun run e2e
 
       - name: Open or refresh the bump pull request
         if: steps.bump.outputs.changed == 'true'
