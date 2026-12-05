@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { readPersistedSerialInitiative, serialInitiativeStatePath, writePersistedSerialInitiative } from "../plugins/immune-brain/runtime/host-core/runtime_base";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonicalIntentHash } from "../plugins/immune-brain/runtime/kernel/intent";
@@ -353,6 +355,88 @@ describe("serial Initiative topological order and queue planning (V12-S3-A1, V12
 				reason: "critical",
 			});
 			expect(plan.plan_digest).toMatch(/^sha256:[a-f0-9]{64}$/);
+		});
+	});
+
+	it("persists and rehydrates serial Initiative state fail-closed across workspace/hash/critical/symlink checks (S5-AC2)", () => {
+		withRoot(null, (root) => {
+			const queue = [
+				{
+					task_id: "local-a",
+					slice_id: "S1",
+					blocked_by: [],
+					risk: "material" as const,
+					intent_path: "docs/plans/local-a.intent.json",
+					intent_revision: 1,
+					intent_content_hash: "sha256:aaa",
+				},
+				{
+					task_id: "local-b",
+					slice_id: "S2",
+					blocked_by: ["local-a"],
+					risk: "routine" as const,
+					intent_path: "docs/plans/local-b.intent.json",
+					intent_revision: 1,
+					intent_content_hash: "sha256:bbb",
+				},
+			];
+			const digest = `sha256:${createHash("sha256").update(JSON.stringify({
+				initiative_id: "serial-persist",
+				carrier: "local",
+				queue: queue.map(({ task_id, slice_id, intent_path, intent_revision, intent_content_hash, risk }) => ({
+					task_id, slice_id, intent_path, intent_revision, intent_content_hash, risk,
+				})),
+			})).digest("hex")}`;
+			const session = {
+				initiative_id: "serial-persist",
+				carrier: "local" as const,
+				workspace: realpathSync(root),
+				request_id: "req-1",
+				plan_digest: digest,
+				queue,
+				ordered: [],
+				halted_at: null,
+				cursor: 1,
+				completed: [{ task_id: "local-a", slice_id: "S1", commit: "deadbeef", paths: ["a.ts"] }],
+				halted: null,
+			};
+			writePersistedSerialInitiative(root, session);
+			expect(readPersistedSerialInitiative(root)).toMatchObject({
+				initiative_id: "serial-persist",
+				cursor: 1,
+				completed: [{ task_id: "local-a", slice_id: "S1", commit: "deadbeef" }],
+			});
+
+			// Rejects workspace mismatch.
+			const target = serialInitiativeStatePath(root);
+			const saved = JSON.parse(readFileSync(target, "utf8"));
+			writeFileSync(target, JSON.stringify({ ...saved, workspace: "/tmp/other-workspace" }));
+			expect(readPersistedSerialInitiative(root)).toBeNull();
+
+			// Rejects tampered intent_content_hash (plan_digest mismatch).
+			writeFileSync(target, JSON.stringify({
+				...saved,
+				queue: [queue[0], { ...queue[1], intent_content_hash: "sha256:tampered" }],
+			}));
+			expect(readPersistedSerialInitiative(root)).toBeNull();
+
+			// Rejects critical risk smuggled into queue.
+			writeFileSync(target, JSON.stringify({
+				...saved,
+				queue: [{ ...queue[0], risk: "critical" }, queue[1]],
+			}));
+			expect(readPersistedSerialInitiative(root)).toBeNull();
+
+			// Rejects symlinked persistence file.
+			rmSync(target, { force: true });
+			const outside = join(tmpdir(), `serial-outside-${Date.now()}.json`);
+			writeFileSync(outside, JSON.stringify(saved));
+			symlinkSync(outside, target);
+			try {
+				expect(readPersistedSerialInitiative(root)).toBeNull();
+			} finally {
+				rmSync(outside, { force: true });
+			}
 		});
 	});
 });

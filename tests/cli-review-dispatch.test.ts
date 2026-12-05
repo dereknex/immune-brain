@@ -24,6 +24,10 @@ import type { ReviewFacts } from "../plugins/immune-brain/runtime/assurance/revi
 import type { VerdictAuthority } from "../plugins/immune-brain/runtime/assurance/verdict_authority";
 import { writeTestReviewPacket } from "./helpers/review-packet-fixture";
 import { FAKE_HERDR_CORE_DIR } from "./helpers/fake-herdr-core";
+import { captureReviewFacts } from "../plugins/immune-brain/runtime/assurance/review_evidence";
+import { captureGitTaskRevisionSnapshot } from "../plugins/immune-brain/runtime/workspace_scope";
+import { createHash } from "node:crypto";
+import { buildReviewBrief } from "../plugins/immune-brain/runtime/assurance/coordinator";
 
 setDefaultTimeout(120_000);
 
@@ -1391,5 +1395,103 @@ describe("explicit session launch arguments", () => {
 		const exitedObs = cliExited.inspectVerification(vExited as never) as { reason?: string };
 		expect(exitedObs.reason).toContain("verification_session_aborted");
 		expect(exitedObs.reason).not.toContain("session_idle_without_result");
+	});
+
+	test("captureReviewFacts separates derived-files.json & linguist-generated outputs into derived_paths while keeping undeclared files in source_paths (S5-AC1)", () => {
+		const setupRepo = (withRiskFloor: boolean) => {
+			const root = scratchDir(withRiskFloor ? "derived-rf" : "derived-norf");
+			const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+			git("init", "-q");
+			git("config", "user.name", "test");
+			git("config", "user.email", "test@example.com");
+			mkdirSync(join(root, "docs/agents"), { recursive: true });
+			mkdirSync(join(root, "dist"), { recursive: true });
+			mkdirSync(join(root, "gen"), { recursive: true });
+			mkdirSync(join(root, "src"), { recursive: true });
+			if (withRiskFloor) {
+				mkdirSync(join(root, ".imm"), { recursive: true });
+				writeFileSync(join(root, ".imm/risk-floor.json"), `${JSON.stringify({ contract: "assurance_kernel/risk_floor/v1" })}\n`);
+			}
+			writeFileSync(
+				join(root, "docs/agents/derived-files.json"),
+				`${JSON.stringify({
+					contract: "immune_brain/derived_files/v1",
+					entries: [{
+						id: "bundle",
+						sources: ["src/**"],
+						outputs: ["dist/bundle.mjs"],
+						generate: { executable: "bun", argv: ["scripts/build.ts"] },
+						check: { executable: "bun", argv: ["scripts/build.ts", "--check"] },
+					}],
+				}, null, 2)}\n`,
+			);
+			writeFileSync(join(root, ".gitattributes"), "gen/** linguist-generated=true\n");
+			writeFileSync(join(root, "src/app.ts"), "export const v = 1;\n");
+			writeFileSync(join(root, "dist/bundle.mjs"), "// v1\n");
+			writeFileSync(join(root, "dist/undeclared.min.js"), "// u1\n");
+			writeFileSync(join(root, "gen/attr-only.txt"), "g1\n");
+			git("add", "-A");
+			git("commit", "-qm", "base");
+			const baseHead = git("rev-parse", "HEAD");
+
+			writeFileSync(join(root, "src/app.ts"), "export const v = 2;\n");
+			writeFileSync(join(root, "dist/bundle.mjs"), "// v2\n");
+			writeFileSync(join(root, "dist/undeclared.min.js"), "// u2\n");
+			writeFileSync(join(root, "gen/attr-only.txt"), "g2\n");
+			git("add", "-A");
+			const scope = ["dist/bundle.mjs", "dist/undeclared.min.js", "gen/attr-only.txt", "src/app.ts"];
+			const snap = captureGitTaskRevisionSnapshot(root, scope, baseHead, "derived-task");
+			const diffHash = `sha256:${createHash("sha256").update(JSON.stringify(snap)).digest("hex")}`;
+			const facts = captureReviewFacts(root, {
+				taskId: "derived-task",
+				baseHead,
+				scopeHint: scope,
+				expectedDiffHash: diffHash,
+				outcomes: { A1: { status: "passed", summary: "ok" } },
+			});
+			const brief = buildReviewBrief(
+				{
+					contract: "assurance_kernel/assurance_snapshot/v2",
+					task_id: "derived-task",
+					run_id: "run-1",
+					role: "review",
+					record_revision: "rec-1",
+					workspace_revision: "ws-1",
+					intent_revision: 1,
+					intent_content_hash: "sha256:intent",
+					diff_hash: diffHash,
+					lifecycle: "active",
+					artifact_state: "frozen",
+					risk: "material",
+					fresh_acceptance_ids: ["A1"],
+					missing_acceptance_ids: [],
+					stale_attestation_ids: [],
+					acceptance: [{ id: "A1", assertion: "bundle updated", verification: "{}" }],
+					dirty_files: facts.changed_paths,
+					review_revision: {
+						contract: "assurance_kernel/review_revision_identity/v2",
+						base_head: baseHead,
+						review_commit: facts.revision.review_commit,
+					},
+					root,
+				},
+				facts,
+			);
+			return { facts, brief };
+		};
+
+		const withFloor = setupRepo(true);
+		expect(withFloor.facts.risk_floor_present).toBe(true);
+		expect(withFloor.facts.declared_derived_paths).toEqual(["dist/bundle.mjs"]);
+		expect(withFloor.facts.derived_paths).toEqual(["dist/bundle.mjs", "gen/attr-only.txt"]);
+		expect(withFloor.facts.source_paths).toEqual(["dist/undeclared.min.js", "src/app.ts"]);
+		expect(withFloor.brief).toContain("Risk floor declaration (.imm/risk-floor.json): present.");
+		expect(withFloor.brief).toContain('Derived paths (2): ["dist/bundle.mjs","gen/attr-only.txt"].');
+		expect(withFloor.brief).toContain('Source paths (2): ["dist/undeclared.min.js","src/app.ts"].');
+		expect(withFloor.brief).toContain("declared derived-bundle proof");
+
+		const withoutFloor = setupRepo(false);
+		expect(withoutFloor.facts.risk_floor_present).toBe(false);
+		expect(withoutFloor.brief).toContain("Risk floor declaration (.imm/risk-floor.json): absent.");
 	});
 });

@@ -140,11 +140,12 @@ export class HostRuntime extends HostRuntimeBase {
 		if (meta.initiativeSlug) {
 			const slug = normalizeInitiativeSlug(meta.initiativeSlug);
 			const workspace = realpathSync(this.cwd);
-			let existing = this.serialInitiative;
+			let existing = this.ensureSerialInitiativeLoaded();
 			if (existing && (existing.halted || existing.cursor >= existing.queue.length)) {
 				// A finished or halted session authorizes nothing more: drop it, so this call
 				// re-plans the Initiative and opens a fresh upfront confirmation gate.
 				this.serialInitiative = null;
+				this.persistSerialInitiative();
 				existing = null;
 			}
 			if (existing && (existing.initiative_id !== slug || existing.workspace !== workspace)) {
@@ -166,6 +167,7 @@ export class HostRuntime extends HostRuntimeBase {
 						task_id: taskId,
 						detail: `critical Slice ${expected.slice_id} (${taskId}) requires explicit human confirmation`,
 					};
+					this.persistSerialInitiative();
 					throw new EnrollmentRehearsalError([`critical_slice_requires_human: ${existing.halted.detail}`]);
 				}
 				if (preflight.preparation.intent!.content_hash !== expected.intent_content_hash) {
@@ -174,6 +176,7 @@ export class HostRuntime extends HostRuntimeBase {
 						task_id: taskId,
 						detail: `TaskIntent for ${taskId} changed after upfront serial Initiative confirmation`,
 					};
+					this.persistSerialInitiative();
 					throw new EnrollmentRehearsalError([existing.halted.detail]);
 				}
 				if (this.previewing) return null as never;
@@ -246,8 +249,10 @@ export class HostRuntime extends HostRuntimeBase {
 			};
 			try {
 				await this.commitSliceEnrollment(taskId, preflight, gate.confirmation_ref, now, meta.signal);
+				this.persistSerialInitiative();
 			} catch (error) {
 				this.serialInitiative = null;
+				this.persistSerialInitiative();
 				throw error;
 			}
 			return {
@@ -342,7 +347,7 @@ export class HostRuntime extends HostRuntimeBase {
 		callbacks: SerialInitiativeCallbacks,
 	): Promise<SerialInitiativeRunResult> {
 		const slug = normalizeInitiativeSlug(initiativeId);
-		const live = this.serialInitiative;
+		const live = this.ensureSerialInitiativeLoaded();
 		if (live && !live.halted && live.cursor < live.queue.length) {
 			throw new EnrollmentRehearsalError([
 				`serial_initiative_conflict: active serial session owns ${live.initiative_id}; halt or finish it before starting ${slug}`,
@@ -444,6 +449,7 @@ export class HostRuntime extends HostRuntimeBase {
 			halted: null,
 		};
 		this.serialInitiative = session;
+		this.persistSerialInitiative();
 
 		try {
 			for (let index = 0; index < plan.queue.length; index += 1) {
@@ -561,7 +567,10 @@ export class HostRuntime extends HostRuntimeBase {
 				remaining: [],
 			};
 		} finally {
-			if (this.serialInitiative === session) this.serialInitiative = null;
+			if (this.serialInitiative === session) {
+				this.serialInitiative = null;
+				this.persistSerialInitiative();
+			}
 		}
 	}
 
@@ -826,8 +835,10 @@ export class HostRuntime extends HostRuntimeBase {
 		// Pi Host does after its own settlement. It runs once the mutation's own
 		// try/catch has closed, so observation can never roll the staged intent back
 		// or turn a committed mutation into an exception.
+		this.ensureSerialInitiativeLoaded();
 		if (op === "stop" && this.serialInitiative && this.serialInitiative.queue[this.serialInitiative.cursor]?.task_id === taskId) {
 			this.serialInitiative.halted = { reason: "stopped", task_id: taskId, detail: stopReason(extra.reason) };
+			this.persistSerialInitiative();
 		}
 		return this.withTerminalTracker(taskId, committed);
 	}
@@ -851,7 +862,7 @@ export class HostRuntime extends HostRuntimeBase {
 	async resolveInitiativeFirstTaskId(initiativeSlug: string): Promise<string> {
 		const slug = normalizeInitiativeSlug(initiativeSlug);
 		const workspace = realpathSync(this.cwd);
-		let existing = this.serialInitiative;
+		let existing = this.ensureSerialInitiativeLoaded();
 		if (existing && (existing.halted || existing.cursor >= existing.queue.length)) {
 			existing = null;
 		}

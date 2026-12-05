@@ -1,9 +1,11 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync, existsSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { canonicalIntentHash, parseTaskIntentV1 } from "../plugins/immune-brain/runtime/kernel/intent";
+import { createHash } from "node:crypto";
+import { writePersistedSerialInitiative } from "../plugins/immune-brain/runtime/host-core/runtime_base";
 import * as coordinator from "../plugins/immune-brain/runtime/assurance/coordinator";
 import { NO_PHASE_ENTRY } from "../plugins/immune-brain/runtime/assurance/phase_entry";
 import { consumePhaseAdmission, phaseEntryGateHookOutput, readPhaseEntryState, recordPhaseEntryPrompt } from "../plugins/immune-brain/runtime/claude/lane_guard";
@@ -318,6 +320,86 @@ describe("Claude run continuation", () => {
 			expect(await h.stop()).toBeNull();
 			writeFileSync(verifyOut, "{\"contract\":\"v1\"}\n");
 			expect(JSON.parse((await h.stop())!).reason).toContain("submit_verification");
+		} finally {
+			projection.mockRestore();
+			h.dispose();
+		}
+	});
+
+	test("Stop advances across non-critical persisted serial Initiative slices without revoking entry and halts on halt/critical/workspace mismatch (S5-AC2)", async () => {
+		const h = fixture();
+		const projection = spyOn(coordinator, "projectTaskStatus");
+		try {
+			await h.enter();
+			const live = await coordinator.projectTaskStatus(h.root, "slice-a");
+			const queue = [
+				{
+					task_id: "slice-a",
+					slice_id: "S1",
+					blocked_by: [],
+					risk: "material" as const,
+					intent_path: "docs/plans/slice-a.intent.json",
+					intent_revision: 1,
+					intent_content_hash: live.projection.intent_content_hash,
+				},
+				{
+					task_id: "slice-b",
+					slice_id: "S2",
+					blocked_by: ["slice-a"],
+					risk: "material" as const,
+					intent_path: "docs/plans/slice-b.intent.json",
+					intent_revision: 1,
+					intent_content_hash: "sha256:nextslice",
+				},
+			];
+			const planDigest = `sha256:${createHash("sha256").update(JSON.stringify({
+				initiative_id: "cont-init",
+				carrier: "local",
+				queue: queue.map(({ task_id, slice_id, intent_path, intent_revision, intent_content_hash, risk }) => ({
+					task_id, slice_id, intent_path, intent_revision, intent_content_hash, risk,
+				})),
+			})).digest("hex")}`;
+			writePersistedSerialInitiative(h.root, {
+				initiative_id: "cont-init",
+				carrier: "local",
+				workspace: realpathSync(h.root),
+				request_id: "req-cont",
+				plan_digest: planDigest,
+				queue,
+				ordered: [],
+				halted_at: null,
+				cursor: 1,
+				completed: [{ task_id: "slice-a", slice_id: "S1", commit: "abc", paths: ["value.txt"] }],
+				halted: null,
+			});
+
+			projection.mockResolvedValue({ ...live, claim: null, projection: { ...live.projection, lifecycle: "done", completion_ready: true } });
+			const tokenBefore = readPhaseEntryState("hook-session", h.root)?.token;
+			expect(tokenBefore).toBeTruthy();
+			const stopReply = JSON.parse((await h.stop())!);
+			expect(stopReply.decision).toBe("block");
+			expect(stopReply.reason).toContain("slice-b");
+			expect(readPhaseEntryState("hook-session", h.root)).toMatchObject({ run_live: true, token: tokenBefore });
+
+			// Halted serial session revokes the entry token on settled Stop instead of continuing.
+			projection.mockResolvedValue(live);
+			await h.enter();
+			projection.mockResolvedValue({ ...live, claim: null, projection: { ...live.projection, lifecycle: "done", completion_ready: true } });
+			writePersistedSerialInitiative(h.root, {
+				initiative_id: "cont-init",
+				carrier: "local",
+				workspace: realpathSync(h.root),
+				request_id: "req-cont",
+				plan_digest: planDigest,
+				queue,
+				ordered: [],
+				halted_at: null,
+				cursor: 1,
+				completed: [{ task_id: "slice-a", slice_id: "S1", commit: "abc", paths: ["value.txt"] }],
+				halted: { reason: "stopped", task_id: "slice-b", detail: "halted" },
+			});
+			expect(await h.stop()).toBeNull();
+			expect(readPhaseEntryState("hook-session", h.root)).toEqual(NO_PHASE_ENTRY);
 		} finally {
 			projection.mockRestore();
 			h.dispose();

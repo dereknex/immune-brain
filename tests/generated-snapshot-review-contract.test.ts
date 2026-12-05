@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { buildReviewPrompt, type SnapshotDescriptor } from "../plugins/immune-brain/runtime/assurance/coordinator";
+import { buildReviewBrief, buildReviewPrompt, type SnapshotDescriptor } from "../plugins/immune-brain/runtime/assurance/coordinator";
 import { STATIC_REVIEW_RULES } from "../plugins/immune-brain/runtime/role_prompt_bridge";
 import { REVIEW_GIT_ALLOWED_TOOLS } from "../plugins/immune-brain/runtime/assurance/cli_review";
 import { reviewerDefinitionDrift } from "../scripts/build-claude-plugin";
@@ -125,5 +125,32 @@ describe("generated snapshot Review coverage contract", () => {
 		expect(reviewerDefinitionDrift(root)).toBeNull();
 		expect(read("plugins/immune-brain/dist/drive.md")).toContain("role-prompts/code-review.md#generated-snapshot-proof");
 		expect(read("plugins/immune-brain/dist/drive.md")).toContain("role-prompts/code-review.md#whole-file-deletion-and-declared-derived-bundle-proof");
+	});
+
+	test("briefs and authority-review contract separate source_paths vs derived_paths and state risk_floor_present (S5-AC1)", () => {
+		const brief = buildReviewBrief(
+			{
+				...snapshot,
+				dirty_files: ["dist/bundle.mjs", "dist/undeclared.min.js", "gen/out.txt", "src/app.ts"],
+			},
+			{
+				source_paths: ["dist/undeclared.min.js", "src/app.ts"],
+				derived_paths: ["dist/bundle.mjs", "gen/out.txt"],
+				declared_derived_paths: ["dist/bundle.mjs"],
+				risk_floor_present: false,
+				beyond_estimate: [],
+				outside_routine_allowlist: [],
+				outcomes: { A1: { status: "passed", summary: "ok" } },
+			},
+		);
+		expect(brief).toContain("Risk floor declaration (.imm/risk-floor.json): absent.");
+		expect(brief).toContain('Source paths (2): ["dist/undeclared.min.js","src/app.ts"].');
+		expect(brief).toContain('Derived paths (2): ["dist/bundle.mjs","gen/out.txt"].');
+		expect(brief).toContain('Declared derived-bundle proof eligible outputs (1, backed by docs/agents/derived-files.json): ["dist/bundle.mjs"]');
+		const claude = read("plugins/immune-brain/runtime/prompts/authority-review.md");
+		for (const prompt of [role, claude]) {
+			expect(prompt).toContain("When the brief separates `source_paths` and `derived_paths`");
+			expect(prompt).toContain("when the brief states `.imm/risk-floor.json` is absent");
+		}
 	});
 });
