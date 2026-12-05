@@ -225,7 +225,7 @@ async function antigravityListing(packageDir: string) {
 	const root = join(packageDir, ANTIGRAVITY);
 	const config = JSON.parse(readFileSync(join(root, "mcp_config.json"), "utf8")).mcpServers["immune-brain"] as { command: string; args: string[] };
 	const resolveRoot = (text: string) => text.replaceAll("${PLUGIN_ROOT}", root);
-	const server = Bun.spawn([config.command, ...config.args.map(resolveRoot)], { cwd: root, stdin: "pipe", stdout: "pipe", stderr: "pipe", env: { ...baseEnv(), PLUGIN_ROOT: root } });
+	const server = Bun.spawn([resolveRoot(config.command), ...config.args.map(resolveRoot)], { cwd: root, stdin: "pipe", stdout: "pipe", stderr: "pipe", env: { ...baseEnv(), PLUGIN_ROOT: root } });
 	const send = (message: unknown) => {
 		server.stdin.write(JSON.stringify(message) + "\n");
 		server.stdin.flush();

@@ -11,7 +11,7 @@ describe("published goal-driven run contract", () => {
  it("routes only Child entries and enrolls them in place while retaining native authority boundaries", () => {
   const loader = flat("skills/drive/SKILL.md");
   const loop = flat("dist/drive.md");
-  expect(loader).toContain("`status` first");
+  expect(loader).toContain("the Host's `status` Kernel tool first");
   // retire-unattended-batch D2: a Parent Issue no longer selects a batch.
   expect(loader).toContain("A Parent Issue is not a `drive` target");
   expect(loader).toContain("A Child Issue selects only its TaskIntent");

@@ -246,10 +246,10 @@ describe("risk-tiered Technical Design conformance contract", () => {
     ]) {
       const drawUpPath = resolve(REPO_ROOT, drawUpRel)
       const text = readFileSync(drawUpPath, "utf-8")
-      expect(text).toContain("[docs/reference/planning-quality-gate.md](docs/reference/planning-quality-gate.md)")
+      expect(text).toContain("[./docs/reference/planning-quality-gate.md](./docs/reference/planning-quality-gate.md)")
       expect(text).toContain("`64`")
       expect(text).toContain("`512` UTF-8 bytes")
-      const resolved = resolve(dirname(drawUpPath), "docs/reference/planning-quality-gate.md")
+      const resolved = resolve(dirname(drawUpPath), "./docs/reference/planning-quality-gate.md")
       expect(readFileSync(resolved, "utf-8")).toBe(QUALITY_GATE)
     }
   })

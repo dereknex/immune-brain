@@ -41,7 +41,14 @@ describe("host runtime cutover", () => {
 		expect(wrappers.length).toBeGreaterThan(0);
 		for (const w of wrappers) {
 			const content = readFileSync(resolve(BIN_DIR, w), "utf-8");
-			expect(content).toContain("exec bun");
+			if (w === "imm-node") {
+				expect(content).toContain("find_node");
+				expect(content).toContain('exec "$NODE_BIN"');
+				expect(content).not.toContain("runtime/v4_runtime.ts");
+				expect(content).not.toMatch(/\bpython3\b/);
+				continue;
+			}
+			expect(content).toMatch(/exec (?:"\$BUN_BIN"|bun)\s/);
 			expect(content).toContain("runtime/v4_runtime.ts");
 			expect(content).not.toMatch(/\bpython3\b/);
 		}
