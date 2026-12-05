@@ -1,0 +1,43 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "cross-host-ergonomics-s1-packaged-paths-and-cli",
+  "owner": "user",
+  "goal": "Implement D1 (S1, U-1, U-6, CL-2) of docs/specs/cross-host-ergonomics.spec.md: replace repo-root paths and Pi-only tool names in packaged skills/dist/prompts with install-safe relative paths and add a packaged link/leak guard; add --from <file>, TTY/empty stdin fail-fast, root/subcommand --help with language-neutral examples, and authoring-time owner/revision defaults to imm-kernel intent author.",
+  "acceptance": [
+    {
+      "id": "S1-AC1",
+      "assertion": "Source U-6, CL-2; meets D1.1 and D1.2 in docs/specs/cross-host-ergonomics.spec.md. Agreed seams: tests/skill-dist-consistency.test.ts and tests/dist-docs-sync-contract.test.ts. Positive: all packaged skill/dist/prompt relative links resolve inside the packaged plugin root without plugins/immune-brain/ repo-root paths or Pi-only imm_kernel_canary in shared skills, and sync-dist-docs --check passes. Negative: injecting plugins/immune-brain/skills/fix-pr/scripts/imm-pr-diag, a broken ./docs/ link, or imm_kernel_canary in skills/drive/SKILL.md fails the consistency guard.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/skill-dist-consistency.test.ts\",\n      \"tests/dist-docs-sync-contract.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S1-AC2",
+      "assertion": "Source U-1, CL-2; meets D1.3 and D1.4 in docs/specs/cross-host-ergonomics.spec.md. Agreed seam: tests/kernel-intent-authoring.test.ts. Positive: imm-kernel --help and intent author --help exit 0 with language-neutral <test-runner> example; --from <file> authors normalized JSON with default owner=user and revision=1; dist/draw-up.md and dist/drive.md show --from/heredoc examples. Negative: combining --from and --stdin, missing --from file, payload exceeding INTENT_MAX_BYTES, symlink escaping root, TTY/empty stdin fail fast, and parseTaskIntentV1 still rejects missing owner or revision.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/kernel-intent-authoring.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S1-AC3",
+      "assertion": "Source U-1, U-6, CL-2; meets D1 in docs/specs/cross-host-ergonomics.spec.md. Positive: TypeScript compilation, bundled docs sync check, and Claude MCP bundle check pass after edits.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun run typecheck && bun scripts/sync-dist-docs.ts --check && bun scripts/build-claude-plugin.ts --check\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 300000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    ".changeset/cross-host-ergonomics-s1.md",
+    "docs/plans/cross-host-ergonomics-s1-packaged-paths-and-cli.intent.json",
+    "docs/specs/cross-host-ergonomics.spec.md",
+    "plugins/immune-brain/dist/claude/mcp-server.mjs",
+    "plugins/immune-brain/dist/draw-up.md",
+    "plugins/immune-brain/dist/drive.md",
+    "plugins/immune-brain/dist/fix-pr.md",
+    "plugins/immune-brain/dist/role-prompts/fix-pr.md",
+    "plugins/immune-brain/runtime/commands/kernel_core.ts",
+    "plugins/immune-brain/runtime/commands/kernel_intent_author.ts",
+    "plugins/immune-brain/runtime/prompts/fix-pr.md",
+    "plugins/immune-brain/runtime/v4_runtime.ts",
+    "plugins/immune-brain/skills/drive/SKILL.md",
+    "tests/dist-docs-sync-contract.test.ts",
+    "tests/kernel-intent-authoring.test.ts",
+    "tests/skill-dist-consistency.test.ts"
+  ],
+  "risk": "material",
+  "revision": 1
+}

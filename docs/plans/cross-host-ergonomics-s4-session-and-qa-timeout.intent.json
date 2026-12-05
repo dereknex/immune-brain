@@ -1,0 +1,42 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "cross-host-ergonomics-s4-session-and-qa-timeout",
+  "owner": "user",
+  "goal": "Implement D4 (S4, U-4, U-9, CL-2) of docs/specs/cross-host-ergonomics.spec.md: make herdr_provider wait for idle readiness before sending entry prompts, bound hc interrupt timeout in herdr_core_provider stopSession before hc kill, report session_idle_without_result in cli_review without blind auto-resend, raise shorthand QA timeout default to 180_000ms, and classify QA timeout separately from nonzero_exit.",
+  "acceptance": [
+    {
+      "id": "S4-AC1",
+      "assertion": "Source U-4, CL-2; meets D4.1, D4.2, and D4.3 in docs/specs/cross-host-ergonomics.spec.md. Agreed seams: tests/supervised-session-herdr.test.ts, tests/supervised-session-herdr-core.test.ts, and tests/cli-review-dispatch.test.ts. Positive: herdr_provider polls until idle before submitting entry, herdr_core_provider stopSession reaches hc kill when hc interrupt times out, and cli_review returns session_idle_without_result with bounded output tail when idle with no receipt. Negative: herdr blocked state leaves entry_submitted: false without typing entry, and session await never auto-resends prompts.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/supervised-session-herdr.test.ts\",\n      \"tests/supervised-session-herdr-core.test.ts\",\n      \"tests/cli-review-dispatch.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S4-AC2",
+      "assertion": "Source U-9, CL-2; meets D4.4 in docs/specs/cross-host-ergonomics.spec.md. Agreed seams: tests/shared-deterministic-qa.test.ts and tests/kernel-intent-v2.test.ts. Positive: VERIFICATION_SHORTHAND_DEFAULTS.timeout_ms equals 180000 while explicit v2 descriptors keep their declared timeout_ms. Negative: a timed-out QA command reports structured failure_kind: timeout and timeout recovery guidance distinct from nonzero_exit and output_limit.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/shared-deterministic-qa.test.ts\",\n      \"tests/kernel-intent-v2.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S4-AC3",
+      "assertion": "Source U-4, U-9, CL-2; meets D4 in docs/specs/cross-host-ergonomics.spec.md. Positive: TypeScript compilation and Claude MCP bundle check pass.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun run typecheck && bun scripts/build-claude-plugin.ts --check\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 300000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    ".changeset/cross-host-ergonomics-s4.md",
+    "docs/plans/cross-host-ergonomics-s4-session-and-qa-timeout.intent.json",
+    "docs/specs/cross-host-ergonomics.spec.md",
+    "plugins/immune-brain/dist/claude/mcp-server.mjs",
+    "plugins/immune-brain/runtime/assurance/cli_review.ts",
+    "plugins/immune-brain/runtime/assurance/coordinator_support.ts",
+    "plugins/immune-brain/runtime/assurance/qa.ts",
+    "plugins/immune-brain/runtime/session/herdr_core_provider.ts",
+    "plugins/immune-brain/runtime/session/herdr_provider.ts",
+    "plugins/immune-brain/runtime/verification_descriptor.ts",
+    "tests/cli-review-dispatch.test.ts",
+    "tests/kernel-intent-v2.test.ts",
+    "tests/shared-deterministic-qa.test.ts",
+    "tests/supervised-session-herdr-core.test.ts",
+    "tests/supervised-session-herdr.test.ts"
+  ],
+  "risk": "material",
+  "revision": 1
+}

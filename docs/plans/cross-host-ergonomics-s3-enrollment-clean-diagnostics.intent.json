@@ -1,0 +1,44 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "cross-host-ergonomics-s3-enrollment-clean-diagnostics",
+  "owner": "user",
+  "goal": "Implement D3 (S3, U-2, U-3, U-9, CL-2, CL-3) of docs/specs/cross-host-ergonomics.spec.md: classify Enrollment workspace dirt into staged_outside_task vs unstaged_in_scope with exact recovery hints; add generic upstream-ahead advisory via @{u}/origin/HEAD and pre-gate waiting output; pre-project risk_floor presence in status; add language-neutral qa-baseline.json guidance in draw-up.md and add sync-dist-docs --check to docs/agents/qa-baseline.json.",
+  "acceptance": [
+    {
+      "id": "S3-AC1",
+      "assertion": "Source U-2, CL-3; meets D3.1 in docs/specs/cross-host-ergonomics.spec.md. Agreed seams: tests/enrollment-dirty-scope.test.ts and tests/kernel-enrollment-authority.test.ts. Positive: out-of-scope unstaged drafts under docs/plans/ and docs/specs/ pass Enrollment per ADR 0044. Negative: pre-staged sibling docs/plans/*.intent.json or unrelated docs/specs/*.spec.md fails with staged_outside_task and git reset recovery command, while in-scope unstaged dirt fails with unstaged_in_scope.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/enrollment-dirty-scope.test.ts\",\n      \"tests/kernel-enrollment-authority.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S3-AC2",
+      "assertion": "Source U-3, U-9, CL-3; meets D3.2 and D3.3 in docs/specs/cross-host-ergonomics.spec.md. Agreed seams: tests/enrollment-git-base.test.ts, tests/risk-tier-floor.test.ts, and tests/dual-host-assurance-conformance.test.ts. Positive: local commits ahead of @{u} or origin/HEAD surface an advisory notice in Enrollment gate, pre-gate waiting notice is emitted before blocking, status exposes risk_floor.present cleanly, and docs/agents/qa-baseline.json validates with sync-dist-docs --check. Negative: a repo with no remote or no .imm/risk-floor.json emits zero errors and zero ahead notice.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/enrollment-git-base.test.ts\",\n      \"tests/risk-tier-floor.test.ts\",\n      \"tests/dual-host-assurance-conformance.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 300000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S3-AC3",
+      "assertion": "Source U-2, U-3, U-9, CL-3; meets D3 in docs/specs/cross-host-ergonomics.spec.md. Positive: TypeScript compilation, Claude MCP bundle check, and bundled docs sync check pass.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun run typecheck && bun scripts/build-claude-plugin.ts --check && bun scripts/sync-dist-docs.ts --check\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 300000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    ".changeset/cross-host-ergonomics-s3.md",
+    "docs/agents/qa-baseline.json",
+    "docs/plans/cross-host-ergonomics-s3-enrollment-clean-diagnostics.intent.json",
+    "docs/specs/cross-host-ergonomics.spec.md",
+    "plugins/immune-brain/.pi-extension/imm-canary-work.ts",
+    "plugins/immune-brain/dist/claude/mcp-server.mjs",
+    "plugins/immune-brain/dist/draw-up.md",
+    "plugins/immune-brain/runtime/assurance/enrollment_git_base.ts",
+    "plugins/immune-brain/runtime/host-core/mcp_runtime.ts",
+    "plugins/immune-brain/runtime/host-core/runtime.ts",
+    "plugins/immune-brain/runtime/kernel/enrollment.ts",
+    "plugins/immune-brain/runtime/workspace_scope.ts",
+    "tests/dual-host-assurance-conformance.test.ts",
+    "tests/enrollment-dirty-scope.test.ts",
+    "tests/enrollment-git-base.test.ts",
+    "tests/kernel-enrollment-authority.test.ts",
+    "tests/risk-tier-floor.test.ts"
+  ],
+  "risk": "critical",
+  "revision": 1
+}

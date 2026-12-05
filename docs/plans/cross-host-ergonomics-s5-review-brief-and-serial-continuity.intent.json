@@ -1,0 +1,43 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "cross-host-ergonomics-s5-review-brief-and-serial-continuity",
+  "owner": "user",
+  "goal": "Implement D5 (S5, U-8, CL-2) of docs/specs/cross-host-ergonomics.spec.md: group Review brief changed_paths into source_paths vs derived_paths from docs/agents/derived-files.json and .gitattributes linguist-generated=true with risk_floor_present and declared derived-bundle proof guidance; persist upfront-confirmed serialInitiative state under .imm/state/serial-initiative.json so HostRuntime reloads and MCP reconnects advance to the next ready non-critical Slice.",
+  "acceptance": [
+    {
+      "id": "S5-AC1",
+      "assertion": "Source U-8, CL-2; meets D5.1 in docs/specs/cross-host-ergonomics.spec.md. Agreed seams: tests/generated-snapshot-review-contract.test.ts and tests/cli-review-dispatch.test.ts. Positive: ReviewFacts and Review brief separate outputs matching docs/agents/derived-files.json or .gitattributes linguist-generated=true into derived_paths, carry risk_floor_present, and point Reviewers to declared derived-bundle proof. Negative: undeclared generated-looking paths remain in source_paths.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/generated-snapshot-review-contract.test.ts\",\n      \"tests/cli-review-dispatch.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S5-AC2",
+      "assertion": "Source U-8, CL-2; meets D5.2 in docs/specs/cross-host-ergonomics.spec.md. Agreed seams: tests/local-initiative.test.ts, tests/dual-host-assurance-conformance.test.ts, and tests/claude-run-continuation.test.ts. Positive: upfront-confirmed serialInitiative state persists to .imm/state/serial-initiative.json and advances to the next ready non-critical Slice across HostRuntime reinstantiation. Negative: rehydration halts fail-closed on a critical Slice, intent_content_hash mismatch, workspace mismatch, or explicit stop.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/local-initiative.test.ts\",\n      \"tests/dual-host-assurance-conformance.test.ts\",\n      \"tests/claude-run-continuation.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 300000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S5-AC3",
+      "assertion": "Source U-8, CL-2; meets D5 in docs/specs/cross-host-ergonomics.spec.md. Positive: TypeScript compilation, Claude MCP bundle check, and bundled docs sync check pass.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun run typecheck && bun scripts/build-claude-plugin.ts --check && bun scripts/sync-dist-docs.ts --check\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 300000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    ".changeset/cross-host-ergonomics-s5.md",
+    "docs/plans/cross-host-ergonomics-s5-review-brief-and-serial-continuity.intent.json",
+    "docs/specs/cross-host-ergonomics.spec.md",
+    "plugins/immune-brain/dist/claude/mcp-server.mjs",
+    "plugins/immune-brain/dist/role-prompts/authority-review.md",
+    "plugins/immune-brain/runtime/assurance/cli_review.ts",
+    "plugins/immune-brain/runtime/assurance/review_evidence.ts",
+    "plugins/immune-brain/runtime/host-core/run_continuation_session.ts",
+    "plugins/immune-brain/runtime/host-core/runtime.ts",
+    "plugins/immune-brain/runtime/host-core/runtime_base.ts",
+    "plugins/immune-brain/runtime/prompts/authority-review.md",
+    "tests/claude-run-continuation.test.ts",
+    "tests/cli-review-dispatch.test.ts",
+    "tests/dual-host-assurance-conformance.test.ts",
+    "tests/generated-snapshot-review-contract.test.ts",
+    "tests/local-initiative.test.ts"
+  ],
+  "risk": "material",
+  "revision": 1
+}
