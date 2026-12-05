@@ -433,6 +433,10 @@ The internal Compounder is optional: only closed work with structured evidence
 of a reusable Learning may route to it. Routine completion creates no Learning.
 It cannot approve successors or delay terminal settlement. A projection with
 `recommended_authority: user` must not dispatch successor work automatically.
+When the Compounder returns an `enforcement_candidate`, the Parent reports it
+in the completion report as a suggested follow-up check, naming its
+`mechanism` and `proposed_location`. It is advice only: never dispatch, enroll,
+or author a TaskIntent from it, and it does not delay settlement.
 
 The Host may attach an opted-in GitHub projection after settlement. Only a fresh claimless
 `done`/`stopped` projection plus its exact terminal tombstone projects

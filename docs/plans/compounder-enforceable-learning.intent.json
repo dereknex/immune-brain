@@ -1,0 +1,28 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "compounder-enforceable-learning",
+  "owner": "user",
+  "goal": "When a closed task's reusable Learning is a recurring failure that a deterministic check could catch, make the internal Compounder return it as a proposed check instead of new instruction prose or a `docs/solutions/` entry, and make `drive` surface that proposal in its completion report.",
+  "acceptance": [
+    {
+      "id": "CELA-A1",
+      "assertion": "`plugins/immune-brain/runtime/prompts/compounder.md` and its byte-identical `dist/role-prompts/compounder.md` copy add an optional `enforcement_candidate` output object with `mechanism` (one of test, lint, type, schema, hook, runtime guard), `proposed_location`, and `failure_evidence`. It is returned only when closure evidence shows the same failure at least twice, either within the closed task's evidence or matching an existing `docs/solutions/` entry; for that Learning the Compounder writes no new agent-instruction prose and no new `docs/solutions/` entry. `plugins/immune-brain/dist/drive.md` states that the Parent reports a returned `enforcement_candidate` as a suggested follow-up check in the completion report, without creating a TaskIntent or delaying settlement, and the Compounder section of `docs/reference/workflow-and-subagents.md` describes the same output. The `dist/role-prompts/compounder.md` copy matches its runtime source.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun test tests/compounder-enforcement-contract.test.ts tests/baseline-packaging-contract.test.ts && bun scripts/sync-dist-docs.ts --check\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "CELA-A2",
+      "assertion": "A single-occurrence failure, a judgment-only Learning with no nameable deterministic mechanism, and routine closed work produce no `enforcement_candidate`. The Compounder still never modifies implementation files, tests, lint or CI configuration, agent instruction files, Plan/Spec authority, task state, QA results, or terminal settlement, and the existing `reconsider_if` and rejected-decision rules are unchanged. `drive` never dispatches, enrolls, or authors work from an `enforcement_candidate`. `tests/compounder-enforcement-contract.test.ts` pins each negative.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/compounder-enforcement-contract.test.ts\",\n      \"tests/brainstorm-decision-probing-contract.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 120000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    ".changeset/compounder-enforceable-learning.md",
+    "docs/reference/workflow-and-subagents.md",
+    "plugins/immune-brain/dist/drive.md",
+    "plugins/immune-brain/dist/role-prompts/compounder.md",
+    "plugins/immune-brain/runtime/prompts/compounder.md",
+    "tests/compounder-enforcement-contract.test.ts"
+  ],
+  "risk": "material",
+  "revision": 1
+}

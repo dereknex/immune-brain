@@ -26,7 +26,7 @@ Immune-Brain 是一套 Skill-explicit Managed 工作流，支持 Pi、本地交�
 
 ### `slim`
 
-独立整理 tracked `AGENTS.md`、`CLAUDE.md`、`GEMINI.md` 中的最小必要上下文。它盘点当前仓库根级和嵌套文件，按四项价值门槛分类，输出精确 manifest，用户显式批准后才删除冗余、改写规则或改为指向已有权威文档的指针。无法确认价值的规则保留为 `UNVERIFIED`；无法确定的冲突标记 `BLOCKED`。它不创建参考文档，不安装或校验项目级契约，不修改用户级全局文件，也不进入 Managed Path。`prune-docs` 仍只处理有证据的 stale 内容；两个 Skill 不互相调用。
+独立整理 tracked `AGENTS.md`、`CLAUDE.md`、`GEMINI.md` 中的最小必要上下文。它盘点当前仓库根级和嵌套文件，按四项价值门槛分类，输出精确 manifest，用户显式批准后才删除冗余、改写规则或改为指向已有权威文档的指针。无法确认价值的规则保留为 `UNVERIFIED`；可由 lint、类型检查、测试或 hook 强制但尚无检查的规则标为 `ENFORCEABLE_CANDIDATE`，原文保留，并在报告的 `Enforceable candidates` 一节列出建议的检查方式与归属位置，由后续 Managed 任务落实检查后再删除原文；无法确定的冲突标记 `BLOCKED`。它不创建参考文档，不安装或校验项目级契约，不修改用户级全局文件，也不进入 Managed Path。`prune-docs` 仍只处理有证据的 stale 内容；两个 Skill 不互相调用。
 
 ### `prune-tests`
 
