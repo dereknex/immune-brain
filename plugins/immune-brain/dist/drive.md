@@ -70,7 +70,7 @@ existing `docs/plans/<task-id>.intent.json` or
 `.imm/state/intents/<task-id>.intent.json` candidate matches, and the goal is
 clear and single-task: author a Spec-less local TaskIntent at
 `.imm/state/intents/<task-id>.intent.json` using
-`imm-kernel intent author --local --stdin --json` (no `docs/specs/`, no
+`imm-kernel intent author --local --from <file> --json` (or `--stdin <<'EOF'`; no `docs/specs/`, no
 `docs/plans/`, and no Git tracking required; `acceptance[i].verification`
 accepts canonical `verification_descriptor/v2` JSON, `argv` arrays, or
 shell-metacharacter-free command strings). Validate it with
@@ -123,7 +123,7 @@ the Host's own `Explore` agent. The agent definition, not prompt text, bounds
 that role's tools. On Pi the agent configuration belongs to the Pi user and the
 read-only boundary remains prompt text; the Pi dispatch rules are unchanged.
 
-Before a child dispatch, read the [Subagent Dispatch Protocol](docs/reference/subagent-dispatch-protocol.md#authorization-authority).
+Before a child dispatch, read the [Subagent Dispatch Protocol](./docs/reference/subagent-dispatch-protocol.md#authorization-authority).
 Never load an internal role as a public Skill or spawn another loop process;
 The standalone `fix-pr`
 is a host-native repair entry, never dispatched as the Loop role. Internal

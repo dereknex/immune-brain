@@ -22,7 +22,7 @@ stop any repair that would overwrite it.
 
 ### Script-First Diagnosis
 
-After target discovery, run `plugins/immune-brain/skills/fix-pr/scripts/imm-pr-diag <PR>` to
+After target discovery, run `../../skills/fix-pr/scripts/imm-pr-diag <PR>` (resolved relative to this packaged prompt, or `scripts/imm-pr-diag <PR>` inside the `fix-pr` skill directory) to
 collect a structured JSON snapshot of CI checks, review feedbacks, and merge
 conflicts. Use this snapshot as the single source of truth for blocker
 classification. If the script is unavailable, fall back to manual `gh pr view`

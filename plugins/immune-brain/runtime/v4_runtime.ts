@@ -50,15 +50,31 @@ async function runKernelCli(args: string[], root: string): Promise<{
 	// status --json, and the explicit audit command. All other kernel
 	// subcommands (readiness, journal, migrate) are retired.
 	const sub = args[0] ?? "";
+	const tail = args.slice(1);
+	const asksHelp = tail.includes("--help") || tail.includes("-h");
+	if (!sub || sub === "--help" || sub === "-h" || sub === "help") {
+		return {
+			stdout: `${rootHelp()}\n`,
+			stderr: "",
+			returncode: 0,
+		};
+	}
 	// The canonical author shape is discoverable before any error probing: a
-	// caller who does not know the destination/stdin contract reads it here
+	// caller who does not know the destination/stdin/file contract reads it here
 	// instead of discovering it through a failed call.
-	if (sub === "intent" && (args[1] === "--help" || args[1] === "help" || args[1] === undefined))
+	if (sub === "intent" && (args[1] === "--help" || args[1] === "-h" || args[1] === "help" || args[1] === undefined || asksHelp))
 		return {
 			stdout: `${intentAuthorHelp()}\n`,
 			stderr: "",
 			returncode: 0,
 		};
+	if (asksHelp && subcommandHelp(sub) !== null) {
+		return {
+			stdout: `${subcommandHelp(sub)}\n`,
+			stderr: "",
+			returncode: 0,
+		};
+	}
 	// The explicit claimless storage-layout migration is reachable here: a
 	// worktree still on the retired file store has no other entry point, and
 	// every mutating subcommand stays fail-closed behind it.
@@ -149,20 +165,92 @@ async function runCli(command: string, args: string[], root: string): Promise<{
 	};
 }
 
+const SUBCOMMAND_HELP: Record<string, string> = {
+	status: [
+		"imm-kernel status --json",
+		"  Read-only TaskRecord and workspace claim projection.",
+	].join("\n"),
+	inspect: [
+		"imm-kernel inspect [--task <task-id> [--run <run-id>]] --json",
+		"  Read-only Inspect Projection over layout, claim, assurance, and audit evidence.",
+	].join("\n"),
+	"routing-status": [
+		"imm-kernel routing-status --json",
+		"  Read-only Git-owned managed-task routing policy projection.",
+	].join("\n"),
+	session: [
+		"imm-kernel session <probe|create|run|send|await|observe|read|attach|stop|close|reconcile> [options]",
+		"  Supervised Session Port CLI. Run `imm-kernel session probe --provider herdr` to check availability.",
+	].join("\n"),
+	tracker: [
+		"imm-kernel tracker <publish-initiative|...> [--stdin --json]",
+		"  Opt-in one-way GitHub Issue projection.",
+	].join("\n"),
+	stats: [
+		"imm-kernel stats [--json]",
+		"  Read settled audit and SQLite terminal metrics.",
+	].join("\n"),
+	config: [
+		"imm-kernel config --json",
+		"imm-kernel config migrate [--write]",
+		"  Inspect resolved Immune-Brain configuration or migrate legacy config.",
+	].join("\n"),
+	migrate: [
+		"imm-kernel migrate --storage-layout [--retire-legacy-batches]",
+		"  Explicit claimless storage-layout migration to SQLite.",
+	].join("\n"),
+	approve: [
+		"imm-kernel approve <task-id> --json",
+		"  Opt-in external approval seam (requires external_approval: true).",
+	].join("\n"),
+	audit: [
+		"imm-kernel audit --legacy",
+		"  Explicit read-only legacy v3 audit projection.",
+	].join("\n"),
+};
+
+export function subcommandHelp(sub: string): string | null {
+	return SUBCOMMAND_HELP[sub] ?? null;
+}
+
+export function rootHelp(): string {
+	return [
+		"imm-kernel <command> [options]",
+		"",
+		"Commands:",
+		"  intent author|validate|overlap   Author, validate, or check scope overlap of TaskIntent drafts",
+		"  status --json                    Read-only Kernel status projection",
+		"  inspect [--task <id>] --json     Read-only Inspect Projection",
+		"  routing-status --json            Read-only routing policy status",
+		"  session <verb>                   Supervised Session Port operations",
+		"  tracker <verb>                   One-way GitHub Issue tracker operations",
+		"  stats [--json]                   Terminal task metrics",
+		"  config [--json|migrate]          Inspect or migrate effective configuration",
+		"  migrate --storage-layout         Migrate retired storage layout to SQLite",
+		"  approve <task-id> --json         Opt-in external approval",
+		"  audit --legacy                   Read-only legacy v3 audit projection",
+		"",
+		"Run `imm-kernel <command> --help` for subcommand details and schemas.",
+	].join("\n");
+}
+
 /**
- * The canonical TaskIntent author contract, printed by `imm-kernel intent` and
- * `imm-kernel intent --help`. It states destination, stdin, and the strict v2
- * descriptor shape before a caller has to discover them by failing a call.
+ * The canonical TaskIntent author contract, printed by `imm-kernel intent`,
+ * `imm-kernel intent --help`, and `imm-kernel intent author --help`.
  */
 export function intentAuthorHelp(): string {
 	return [
+		"imm-kernel intent author [<destination>] [--local] (--from <file> | --stdin) --json",
 		"imm-kernel intent author [<destination>] [--local] --stdin --json",
 		"  destination: docs/plans/<task-id>.intent.json, or .imm/state/intents/<task-id>.intent.json with --local (created exclusively; never overwritten)",
-		"  stdin:       the complete candidate TaskIntent JSON on file descriptor 0",
+		"  --from:      path to a file containing the complete candidate TaskIntent JSON",
+		"  --stdin:     the complete candidate TaskIntent JSON on file descriptor 0 (heredoc <<'EOF'; interactive TTY or empty stdin fails fast)",
+		"  defaults:    authoring supplies owner=\"user\" and revision=1 when omitted; strict validate/parse still requires them in persisted files",
 		"               acceptance[i].verification accepts canonical verification_descriptor/v2 JSON, argv string arrays, or metacharacter-free command strings",
 		"  stdout:      { contract, path, task_id, content_hash, revision, git_tracked, enrollment_ready, ... }",
 		"",
 		"imm-kernel intent validate <path> --json",
+		"imm-kernel intent overlap <path> <path>... [--blocked-by <task-id>=<task-id>,...] --json",
 		"",
 		"Candidate shape (assurance_kernel/task_intent/v1):",
 		JSON.stringify(
@@ -180,7 +268,7 @@ export function intentAuthorHelp(): string {
 						assertion: "<observable invariant>",
 						verification: JSON.stringify({
 							contract: "assurance_kernel/verification_descriptor/v2",
-							command: { executable: "bun", argv: ["test", "tests/<focused>.test.ts"], cwd: ".", timeout_ms: 180000, max_output_bytes: 196608 },
+							command: { executable: "<test-runner>", argv: ["<focused-test-target>"], cwd: ".", timeout_ms: 180000, max_output_bytes: 196608 },
 							environment: { prepare: null, writable_paths: [] },
 						}),
 					},
@@ -189,6 +277,10 @@ export function intentAuthorHelp(): string {
 			null,
 			2,
 		),
+		"",
+		"Examples:",
+		"  imm-kernel intent author docs/plans/<task-id>.intent.json --from /tmp/draft.intent.json --json",
+		"  imm-kernel intent author --local --stdin --json <<'EOF'",
 		"",
 		"Unknown fields are rejected; the descriptor parser is strict v2 and never infers a runner.",
 		"A v1 descriptor is historical-only and needs an explicit Intent revision before execution.",

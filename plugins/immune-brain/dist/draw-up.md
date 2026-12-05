@@ -215,9 +215,9 @@ remain the authority subject.
 The Planner never writes the `docs/plans/<task-id>.intent.json` artifact
 directly and never overwrites an existing TaskIntent. Under an active
 `kernel_task_intent` policy it supplies one complete candidate to the canonical
-`imm-kernel intent author <path> --stdin --json` command, which owns strict
+`imm-kernel intent author <path> --from <file> --json` (or `--stdin <<'EOF'`) command, which owns strict
 parsing, verification-descriptor canonicalization, path binding, and exclusive
-file creation; then it validates the created artifact with
+file creation (`owner` defaults to `"user"` and `revision` defaults to `1` during authoring); then it validates the created artifact with
 `imm-kernel intent validate <path> --json`. Revisions of an enrolled intent
 continue through Kernel `revise_intent` authority and are not a Planner
 overwrite path.
@@ -661,12 +661,12 @@ operation that may have partially succeeded is inspected before it is retried fo
 only its unfinished part. Telemetry and tool-call counts are observational: they
 never justify dropping evidence the question requires, and they are not comparable
 to another session's numbers unless the inputs and environment match.
-- **Planning Quality Gate**: For elevated-risk complex work, verify contract surfaces, compatibility, interruption recovery, rollback, verification strength, and requirement traceability in the Spec. A Medium/High risk Spec also runs the advisory false-compromise check in [docs/reference/planning-quality-gate.md](docs/reference/planning-quality-gate.md) before it is finalized. Simple TaskIntent-only work verifies those properties on the Intent. Do not invoke retired Plan mutation or State Ledger synchronization.
+- **Planning Quality Gate**: For elevated-risk complex work, verify contract surfaces, compatibility, interruption recovery, rollback, verification strength, and requirement traceability in the Spec. A Medium/High risk Spec also runs the advisory false-compromise check in [./docs/reference/planning-quality-gate.md](./docs/reference/planning-quality-gate.md) before it is finalized. Simple TaskIntent-only work verifies those properties on the Intent. Do not invoke retired Plan mutation or State Ledger synchronization.
 - **Parallel Probes**: Optional read-only probes must have bounded non-overlapping scopes, expected evidence, and no file or authority writes. They are advisory discovery, not persisted Step annotations. Probe failure falls back to inline investigation with a recorded reason.
 
 ## Research Dispatch
 
-Follow [`docs/reference/subagent-dispatch-protocol.md`](docs/reference/subagent-dispatch-protocol.md) for the full dispatch lifecycle. This section defines planner-specific optional research dispatch.
+Follow [`./docs/reference/subagent-dispatch-protocol.md`](./docs/reference/subagent-dispatch-protocol.md) for the full dispatch lifecycle. This section defines planner-specific optional research dispatch.
 
 A discovery path that leaves the repository — an external model/provider call or sending project data off-host — first checks the project's existing research channel and data scope. Architecture exploration and local reads stay on the existing channel; a new channel or data scope is a material delta with its own authorization, and documentation, mock, or local read-only evidence never substitutes for real-channel evidence.
 

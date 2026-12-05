@@ -21,6 +21,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { runKernelCommand } from "../plugins/immune-brain/runtime/commands/kernel";
+import { StdinInputError, readBoundedStdin } from "../plugins/immune-brain/runtime/commands/kernel_core";
+import { INTENT_MAX_BYTES, parseTaskIntentV1 } from "../plugins/immune-brain/runtime/kernel/intent";
 import { policyV1CanonicalBytes } from "../plugins/immune-brain/runtime/managed_task_routing_policy";
 
 const roots: string[] = [];
@@ -511,19 +513,44 @@ describe("imm-kernel intent author", () => {
 		});
 	});
 
-	it("does not read stdin for help or other subcommands", () => {
+	it("supports --help on root and subcommands without reading stdin, and rejects unknown subcommands", () => {
 		withRepo((root) => {
 			activateRetiredPolicy(root);
-			// Non-author commands must be stdin-independent: an empty stdin
-			// pipe must not hang or fail them. The v4 router rejects unknown
-			// imm-kernel subcommands with invalid_kernel_command.
-			const help = spawnSync(
+			const rootHelpRes = spawnSync(
 				"bun",
 				[TS_RUNTIME, "cli", "imm-kernel", "--help"],
 				{ cwd: root, encoding: "utf8", input: "" },
 			);
-			expect(help.status).toBe(2);
-			expect(help.stderr).toContain("invalid_kernel_command");
+			expect(rootHelpRes.status).toBe(0);
+			expect(rootHelpRes.stdout).toContain("imm-kernel <command>");
+			expect(rootHelpRes.stdout).toContain("intent author|validate|overlap");
+
+			const authorHelpRes = spawnSync(
+				"bun",
+				[TS_RUNTIME, "cli", "imm-kernel", "intent", "author", "--help"],
+				{ cwd: root, encoding: "utf8", input: "" },
+			);
+			expect(authorHelpRes.status).toBe(0);
+			expect(authorHelpRes.stdout).toContain("--from <file>");
+			expect(authorHelpRes.stdout).toContain("<test-runner>");
+			expect(authorHelpRes.stdout).not.toContain('"executable": "bun"');
+
+			const statusHelpRes = spawnSync(
+				"bun",
+				[TS_RUNTIME, "cli", "imm-kernel", "status", "--help"],
+				{ cwd: root, encoding: "utf8", input: "" },
+			);
+			expect(statusHelpRes.status).toBe(0);
+			expect(statusHelpRes.stdout).toContain("imm-kernel status --json");
+
+			const unknown = spawnSync(
+				"bun",
+				[TS_RUNTIME, "cli", "imm-kernel", "nonexistent-subcmd"],
+				{ cwd: root, encoding: "utf8", input: "" },
+			);
+			expect(unknown.status).toBe(2);
+			expect(unknown.stderr).toContain("invalid_kernel_command");
+
 			const authorNoStdin = spawnSync(
 				"bun",
 				[
@@ -541,6 +568,105 @@ describe("imm-kernel intent author", () => {
 			expect(JSON.parse(authorNoStdin.stdout).error.code).toBe(
 				"stdin_required",
 			);
+		});
+	});
+
+	it("supports --from <file> with authoring defaults for owner and revision while strict parsing stays strict", () => {
+		withRepo((root) => {
+			activateRetiredPolicy(root);
+			const minimal = JSON.stringify({
+				contract: "assurance_kernel/task_intent/v1",
+				task_id: "task-from-file",
+				goal: "Author from a JSON file with defaults.",
+				acceptance: [
+					{
+						id: "A1",
+						assertion: "draft exists",
+						verification: GOOD_DESCRIPTOR,
+					},
+				],
+				scope_hint: ["docs/plans/task-from-file.intent.json"],
+				risk: "routine",
+			});
+			const externalFile = join(tmpdir(), `imm-draft-${Date.now()}.json`);
+			writeFileSync(externalFile, minimal);
+			try {
+				const dest = "docs/plans/task-from-file.intent.json";
+				const res = authorArgs(root, [dest, "--from", externalFile, "--json"], "");
+				expect(res.returncode).toBe(0);
+				const written = JSON.parse(readFileSync(join(root, dest), "utf8"));
+				expect(written.owner).toBe("user");
+				expect(written.revision).toBe(1);
+			} finally {
+				rmSync(externalFile, { force: true });
+			}
+
+			// Explicit invalid owner/revision are not overwritten by defaults.
+			const badOwnerFile = join(root, "bad-owner.json");
+			writeFileSync(badOwnerFile, candidate({ task_id: "task-bad-owner", owner: "agent" }));
+			const badOwnerRes = authorArgs(
+				root,
+				["docs/plans/task-bad-owner.intent.json", "--from", "bad-owner.json", "--json"],
+				"",
+			);
+			expect(badOwnerRes.returncode).toBe(1);
+			expect(JSON.parse(badOwnerRes.stdout).error.code).toBe("intent_invalid");
+
+			// Direct strict parser still rejects omitted owner or revision.
+			expect(() => parseTaskIntentV1(JSON.parse(minimal))).toThrow("intent.owner");
+		});
+	});
+
+	it("rejects unsafe --from inputs and fails fast on TTY or empty stdin", () => {
+		withRepo((root) => {
+			activateRetiredPolicy(root);
+			const dest = "docs/plans/task-001-intent-author.intent.json";
+
+			// Combining --from and --stdin rejects with invalid_command.
+			const both = authorArgs(root, [dest, "--from", "draft.json", "--stdin", "--json"], candidate());
+			expect(both.returncode).toBe(2);
+			expect(JSON.parse(both.stdout).error.code).toBe("invalid_command");
+
+			// Missing --from file rejects deterministically.
+			const missing = authorArgs(root, [dest, "--from", "missing-draft.json", "--json"], "");
+			expect(missing.returncode).toBe(1);
+			expect(JSON.parse(missing.stdout).error.code).toBe("candidate_file_missing");
+
+			// Oversized --from file rejects with candidate_oversize.
+			writeFileSync(join(root, "big.json"), JSON.stringify(candidate({ goal: "x".repeat(80 * 1024) })));
+			const oversize = authorArgs(root, [dest, "--from", "big.json", "--json"], "");
+			expect(oversize.returncode).toBe(1);
+			expect(JSON.parse(oversize.stdout).error.code).toBe("candidate_oversize");
+
+			// Symlink inside workspace escaping root rejects with candidate_path_unsafe.
+			const outsideTarget = join(tmpdir(), `imm-outside-${Date.now()}.json`);
+			writeFileSync(outsideTarget, candidate());
+			symlinkSync(outsideTarget, join(root, "docs/plans/escape-link.json"));
+			try {
+				const escapeRes = authorArgs(root, [dest, "--from", "docs/plans/escape-link.json", "--json"], "");
+				expect(escapeRes.returncode).toBe(1);
+				expect(JSON.parse(escapeRes.stdout).error.code).toBe("candidate_path_unsafe");
+			} finally {
+				rmSync(outsideTarget, { force: true });
+			}
+
+			// Empty stdin pipe fails fast with stdin_empty instead of Unexpected EOF.
+			const emptyStdin = author(root, dest, "   \n");
+			expect(emptyStdin.returncode).toBe(1);
+			expect(JSON.parse(emptyStdin.stdout).error.code).toBe("stdin_empty");
+
+			// TTY stdin fails fast without invoking fd 0 read.
+			let readCalled = false;
+			expect(() =>
+				readBoundedStdin(INTENT_MAX_BYTES, {
+					isTTY: true,
+					readFd: () => {
+						readCalled = true;
+						return Buffer.from("{}");
+					},
+				}),
+			).toThrow(StdinInputError);
+			expect(readCalled).toBe(false);
 		});
 	});
 });
