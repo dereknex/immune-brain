@@ -19,6 +19,7 @@ import { AntigravityRuntime } from "../plugins/immune-brain/runtime/antigravity/
 import { antigravityPreToolUseHookAsync } from "../plugins/immune-brain/runtime/antigravity/lane_guard";
 import { resolveProjectedRisk } from "../plugins/immune-brain/runtime/kernel/completion";
 import { readRiskFloor } from "../plugins/immune-brain/runtime/kernel/risk_floor";
+import { classifySingleTaskEnrollmentDirt, formatEnrollmentDirtMessage, singleTaskEnrollmentDirt } from "../plugins/immune-brain/runtime/kernel/enrollment";
 import { assertNoTouch } from "../plugins/immune-brain/runtime/no_touch";
 
 const binding: EnrollmentCapabilityBinding = {
@@ -414,6 +415,25 @@ describe("ADR 0044 three-ring risk floor & zero-popup outer routine (V12-S1-A2)"
 				const st = await rt.status("dyn-task");
 				expect(st).toMatchObject({ projection: { next_obligation: "run_qa", risk: "critical" } });
 			} finally { await rt.shutdown(); }
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("classifySingleTaskEnrollmentDirt separates staged_outside_task from unstaged_in_scope while preserving singleTaskEnrollmentDirt", () => {
+		const root = threeRingRepo("cls-task", ["src"], "routine");
+		try {
+			writeFileSync(join(root, "src/app.ts"), "export const a = 2;\n");
+			writeFileSync(join(root, "extra.txt"), "staged\n");
+			execFileSync("git", ["add", "extra.txt"], { cwd: root });
+			const intent = parseTaskIntentV1(JSON.parse(require("node:fs").readFileSync(join(root, "docs/plans/cls-task.intent.json"), "utf8")));
+			const classified = classifySingleTaskEnrollmentDirt(root, "docs/plans/cls-task.intent.json", intent);
+			expect(classified.staged_outside_task).toEqual(["extra.txt"]);
+			expect(classified.unstaged_in_scope).toEqual(["src/app.ts"]);
+			expect(singleTaskEnrollmentDirt(root, "docs/plans/cls-task.intent.json", intent)).toEqual(["extra.txt", "src/app.ts"]);
+			const msg = formatEnrollmentDirtMessage(classified);
+			expect(msg).toContain("staged_outside_task: extra.txt");
+			expect(msg).toContain("unstaged_in_scope: src/app.ts");
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

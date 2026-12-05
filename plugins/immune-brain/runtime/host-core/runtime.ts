@@ -11,6 +11,7 @@
 // Verification: `bun test tests/dual-host-assurance-conformance.test.ts -t 'runtime composition'`.
 
 import { projectTerminalTrackerState, TRACKER_PROJECTION_FAILURE } from "../assurance/coordinator";
+import { inspectUpstreamDivergence } from "../assurance/enrollment_git_base";
 import { preparePiCanary } from "../assurance/enrollment";
 import { stagePlanningArtifactTransition } from "../assurance/verdict_authority";
 import { withSettleCommit } from "../assurance/workflow_autocommit";
@@ -19,7 +20,7 @@ import { runGithubTrackerOperation } from "../github_issue_tracker";
 import { canonicalActorId, LITERAL_USER_ACTOR_ID } from "../kernel/actor_identity";
 import type { ReworkChoice, ReworkExitsReadiness } from "../kernel/assurance_projection";
 import { readBackendClaim, readTaskTombstone } from "../kernel/backend_claim";
-import { EnrollmentRehearsalError, enrollTask, singleTaskEnrollmentDirt } from "../kernel/enrollment";
+import { classifySingleTaskEnrollmentDirt, EnrollmentRehearsalError, enrollTask, formatEnrollmentDirtMessage } from "../kernel/enrollment";
 import type { EnrollmentCapabilityBinding } from "../kernel/enrollment_authority";
 import { canonicalIntentHash, classifyIntentRevision, isLocalIntentPath, localIntentSidecarPath, parseProjectTaskIntent, readTaskIntent } from "../kernel/intent";
 import { applyScopeRiskFloor, readRiskFloor } from "../kernel/risk_floor";
@@ -39,7 +40,36 @@ export { diffHashOf, diffSnapshotOf, executeOrdinaryKernelOperation, settledKern
 export type { HostKind, HostProbe, HostRuntimeOptions, HostRuntimeProfile, PermissionMode, SerialInitiativeCallbacks, SerialInitiativeCompletedSlice, SerialInitiativeHaltReason, SerialInitiativeRunResult, SerialInitiativeSessionSummary, ToolMeta } from "./runtime_support";
 
 /** The composed Host runtime: Enrollment, settling calls and the shared terminal tracker step over `HostRuntimeBase`. */
+export type GateWaitNotice = {
+	kind: "awaiting_native_confirmation";
+	operation: string;
+	task_id: string;
+	message: string;
+};
+
 export class HostRuntime extends HostRuntimeBase {
+	private gateWaitListener?: (notice: GateWaitNotice) => void;
+
+	bindGateWaitListener(listener: ((notice: GateWaitNotice) => void) | undefined): void {
+		this.gateWaitListener = listener;
+	}
+
+	private emitGateWaitNotice(operation: string, taskId: string): void {
+		if (this.previewing) return;
+		this.gateWaitListener?.({
+			kind: "awaiting_native_confirmation",
+			operation,
+			task_id: taskId,
+			message: `Awaiting native Enrollment confirmation for ${taskId}`,
+		});
+	}
+
+	private buildEnrollmentGitBaseNotice(goal: string, head: string | null, suffix: string): string {
+		const base = `Goal: ${goal}\nGit base: ${head} (${suffix})`;
+		const divergence = inspectUpstreamDivergence(this.cwd);
+		return divergence ? `${base}\n${divergence.notice}` : base;
+	}
+
 	private preflightSliceEnrollment(taskId: string, now: string) {
 		const preparation = preparePiCanary(this.cwd, { task_id: taskId, now });
 		// No TaskRecord exists yet, so the sidecar path comes from the preparation's own read.
@@ -54,8 +84,8 @@ export class HostRuntime extends HostRuntimeBase {
 			throw new EnrollmentRehearsalError([preparation.git_error ?? "enrollment requires a committed Git HEAD"]);
 		const binding = inspectSpecBinding(intent);
 		if (!binding.ok) throw new EnrollmentRehearsalError([binding.message]);
-		const dirt = singleTaskEnrollmentDirt(this.cwd, intent_ref.path, intent);
-		if (dirt.length > 0) throw new EnrollmentRehearsalError([`workspace_not_clean: ${dirt.join(", ")}`]);
+		const dirt = classifySingleTaskEnrollmentDirt(this.cwd, intent_ref.path, intent);
+		if (dirt.all.length > 0) throw new EnrollmentRehearsalError([formatEnrollmentDirtMessage(dirt)]);
 		const projectedRisk = applyScopeRiskFloor(intent, readRiskFloor(this.cwd)).risk;
 		return { preparation, intent, projectedRisk };
 	}
@@ -188,12 +218,17 @@ export class HostRuntime extends HostRuntimeBase {
 					`critical_slice_requires_human: critical Slice ${first.slice_id} (${taskId}) requires explicit single-task human confirmation`,
 				]);
 			}
+			this.emitGateWaitNotice("enroll", taskId);
 			const gate = await this.gate("enroll", { ...meta, taskId, initiativeSlug: plan.initiative_id }, {
 				risk: preflight.projectedRisk,
 				intentRevision: preflight.preparation.intent!.revision,
 				intentContentHash: preflight.preparation.intent!.content_hash,
 				bindingDigest: preflight.preparation.digest,
-				gitBaseNotice: `Goal: ${preflight.intent.goal}\nGit base: ${preflight.preparation.git_base_head} (serial Initiative ${plan.initiative_id}: ${plan.queue.length} slice(s))`,
+				gitBaseNotice: this.buildEnrollmentGitBaseNotice(
+					preflight.intent.goal,
+					preflight.preparation.git_base_head,
+					`serial Initiative ${plan.initiative_id}: ${plan.queue.length} slice(s)`,
+				),
 				initiativeSerial: this.buildSerialConfirmationPayload(plan),
 			});
 			this.serialInitiative = {
@@ -239,12 +274,17 @@ export class HostRuntime extends HostRuntimeBase {
 				bindingDigest: preparation.digest,
 			});
 		} else {
+			this.emitGateWaitNotice("enroll", taskId);
 			const gate = await this.gate("enroll", { ...meta, taskId }, {
 				risk: intent.risk,
 				intentRevision: preparation.intent!.revision,
 				intentContentHash: preparation.intent!.content_hash,
 				bindingDigest: preparation.digest,
-				gitBaseNotice: `Goal: ${intent.goal}\nGit base: ${preparation.git_base_head} (implemented in this workspace)`,
+				gitBaseNotice: this.buildEnrollmentGitBaseNotice(
+					intent.goal,
+					preparation.git_base_head,
+					"implemented in this workspace",
+				),
 			});
 			confirmationRef = gate.confirmation_ref;
 		}

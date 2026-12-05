@@ -5506,8 +5506,8 @@ function serializeTaskTombstone(tombstone) {
 
 // plugins/immune-brain/runtime/host-core/mcp_runtime.ts
 import { randomUUID as randomUUID7 } from "node:crypto";
-import { realpathSync as realpathSync10 } from "node:fs";
-import { isAbsolute as isAbsolute7 } from "node:path";
+import { existsSync as existsSync9, realpathSync as realpathSync10 } from "node:fs";
+import { isAbsolute as isAbsolute7, join as join13 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { stdin, stdout } from "node:process";
 
@@ -6069,16 +6069,20 @@ function assertNoPreEnrollmentScopeChanges(root, scopedStagedPaths, taskId) {
   if (withheld.length > 0)
     throw new Error(`task scope contains staged changes that predate Enrollment and cannot become task work: ${withheld.join(", ")}; stop the task and enroll again so the Enrollment gate lists them, or from a clean scope`);
 }
-function dirtyWorkspacePaths(root, planningPaths, scopeHint = []) {
+function classifyDirtyWorkspacePaths(root, planningPaths, scopeHint = []) {
   const tracked = git(root, ["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"]);
   const staged = git(root, ["diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD", "--"]);
   const untracked = git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--"]);
   if (tracked === null || staged === null || untracked === null)
     throw new Error("cannot inspect Enrollment workspace");
   const scope = [...scopeHint];
-  const stagedBlocking = splitNull(staged).filter((path) => !planningPaths.includes(path));
-  const worktreeBlocking = [...splitNull(tracked), ...splitNull(untracked).filter((path) => !path.startsWith(".imm/state/"))].filter((path) => !planningPaths.includes(path) && (scope.length === 0 || taskPathMatchesScope(path, scope)));
-  return [...new Set([...stagedBlocking, ...worktreeBlocking])].sort(comparePaths);
+  const staged_outside_task = [...new Set(splitNull(staged).filter((path) => !planningPaths.includes(path)))].sort(comparePaths);
+  const stagedSet = new Set(staged_outside_task);
+  const unstaged_in_scope = [
+    ...new Set([...splitNull(tracked), ...splitNull(untracked).filter((path) => !path.startsWith(".imm/state/"))].filter((path) => !planningPaths.includes(path) && !stagedSet.has(path) && (scope.length === 0 || taskPathMatchesScope(path, scope))))
+  ].sort(comparePaths);
+  const all = [...new Set([...staged_outside_task, ...unstaged_in_scope])].sort(comparePaths);
+  return { all, staged_outside_task, unstaged_in_scope };
 }
 function taskSnapshotOnce(root, scope, taskId, tolerated, outOfScope) {
   const mergedRevParse = git(root, ["rev-parse", "--show-toplevel", "HEAD^{commit}"]);
@@ -10793,6 +10797,10 @@ function createMcpRuntime(profile, options = {}) {
     interactive: options.interactive,
     requestConfirmation: options.requestConfirmation ?? profile.requestConfirmation
   });
+  runtime.bindGateWaitListener(options.onGateWait ?? ((notice) => {
+    process.stderr.write(`[immune-brain] ${notice.message}
+`);
+  }));
   let negotiatedVersion;
   let negotiatedInteractive = false;
   let negotiatedRoots = false;
@@ -10926,6 +10934,10 @@ function createMcpRuntime(profile, options = {}) {
           plugin_version: PLUGIN_VERSION,
           ...baseResult,
           ...!explicitTaskId && activeTaskId ? { active_task: activeTaskId } : {},
+          risk_floor: {
+            present: existsSync9(join13(workspace, RISK_FLOOR_DECLARATION_PATH)),
+            path: RISK_FLOOR_DECLARATION_PATH
+          },
           loaded_bundle: { path: bundle.path, sha256_prefix: bundle.sha256?.slice(0, 12) ?? null }
         });
         if (!bundle.stale())
@@ -11708,18 +11720,18 @@ var CLAUDE_CAPABILITY = validateHostCapabilityDeclaration({
 
 // plugins/immune-brain/runtime/host-core/hook_event_log.ts
 import { lstatSync as lstatSync10, readdirSync as readdirSync5, rmSync as rmSync6 } from "node:fs";
-import { dirname as dirname8, join as join14 } from "node:path";
+import { dirname as dirname8, join as join15 } from "node:path";
 import { tmpdir as tmpdir2 } from "node:os";
 
 // plugins/immune-brain/runtime/host-core/private_file.ts
 import { createHash as createHash18 } from "node:crypto";
 import { constants as constants4, closeSync as closeSync5, fstatSync as fstatSync4, ftruncateSync, lstatSync as lstatSync9, mkdirSync as mkdirSync5, openSync as openSync5, readSync, rmSync as rmSync5, writeSync } from "node:fs";
-import { join as join13 } from "node:path";
+import { join as join14 } from "node:path";
 function sessionHash(sessionId) {
   return createHash18("sha256").update(sessionId).digest("hex");
 }
 function cacheDir(root, cacheName) {
-  return join13(root, cacheName);
+  return join14(root, cacheName);
 }
 function ownedByUs(stat) {
   if (stat.isSymbolicLink())
@@ -11821,7 +11833,7 @@ class MemoryHookEventLog {
   }
 }
 function hookEventPath(cacheName, sessionId, root = tmpdir2()) {
-  return join14(cacheDir(root, cacheName), `${sessionHash(sessionId)}.jsonl`);
+  return join15(cacheDir(root, cacheName), `${sessionHash(sessionId)}.jsonl`);
 }
 
 class FileHookEventLog {
@@ -11843,7 +11855,7 @@ class FileHookEventLog {
     if (!ensurePrivateDir(dir))
       return [];
     try {
-      return readdirSync5(dir).filter((name) => name.endsWith(".jsonl") && !name.endsWith(".events.jsonl")).flatMap((name) => this.readFile(join14(dir, name)));
+      return readdirSync5(dir).filter((name) => name.endsWith(".jsonl") && !name.endsWith(".events.jsonl")).flatMap((name) => this.readFile(join15(dir, name)));
     } catch {
       return [];
     }
@@ -12085,7 +12097,7 @@ class VerifierObservation {
 
 // plugins/immune-brain/runtime/claude/review_host.ts
 import { realpathSync as realpathSync11 } from "node:fs";
-import { basename as basename2, dirname as dirname9, isAbsolute as isAbsolute8, join as join15 } from "node:path";
+import { basename as basename2, dirname as dirname9, isAbsolute as isAbsolute8, join as join16 } from "node:path";
 import { tmpdir as tmpdir3 } from "node:os";
 var AGENT_TOOL = "Agent";
 var VERIFIER_AGENTS = ["immune-brain-review-verifier", "immune-brain:immune-brain-review-verifier"];
@@ -12170,7 +12182,7 @@ function readSyncAgentTranscript(post, stop) {
   const session = post.transcriptPath;
   if (!session || !isAbsolute8(session) || !AGENT_ID_PATTERN.test(post.agentId))
     return;
-  const derived = join15(dirname9(session), basename2(session, ".jsonl"), "subagents", `agent-${post.agentId}.jsonl`);
+  const derived = join16(dirname9(session), basename2(session, ".jsonl"), "subagents", `agent-${post.agentId}.jsonl`);
   return readAgentTranscript(derived);
 }
 function parseReviewMarker(prompt) {
@@ -12393,7 +12405,7 @@ function parseHookStdin(raw) {
 import { lstatSync as lstatSync11, realpathSync as realpathSync12 } from "node:fs";
 import { randomUUID as randomUUID8 } from "node:crypto";
 import { homedir as homedir2, tmpdir as tmpdir4 } from "node:os";
-import { join as join17 } from "node:path";
+import { join as join18 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/active_task_notice.ts
 var MAX_SCOPE_ENTRIES = 12;
@@ -12537,7 +12549,7 @@ function decideRunContinuation(previous, observation) {
 
 // plugins/immune-brain/runtime/assurance/alias_file.ts
 import { closeSync as closeSync6, constants as constants5, fstatSync as fstatSync5, openSync as openSync6, readSync as readSync2, statSync as statSync5 } from "node:fs";
-import { join as join16 } from "node:path";
+import { join as join17 } from "node:path";
 var MAX_ALIAS_BYTES = 64 * 1024;
 function readAliasFile(path, maxBytes = MAX_ALIAS_BYTES) {
   let fd;
@@ -12565,7 +12577,7 @@ function readAliasFile(path, maxBytes = MAX_ALIAS_BYTES) {
 }
 function localSkillExists(dir, name) {
   try {
-    statSync5(join16(dir, name, "SKILL.md"));
+    statSync5(join17(dir, name, "SKILL.md"));
     return true;
   } catch (error) {
     return !isAbsent(error);
@@ -12593,10 +12605,10 @@ async function activeTaskHookOutput(payload) {
   return JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: notice } });
 }
 function entryLogPath(sessionId, root) {
-  return join17(cacheDir(root, CLAUDE_CACHE_DIR), `${sessionHash(sessionId)}.entry`);
+  return join18(cacheDir(root, CLAUDE_CACHE_DIR), `${sessionHash(sessionId)}.entry`);
 }
 function admissionPath(toolUseId, root) {
-  return join17(cacheDir(root, CLAUDE_CACHE_DIR), `${sessionHash(toolUseId)}.admit`);
+  return join18(cacheDir(root, CLAUDE_CACHE_DIR), `${sessionHash(toolUseId)}.admit`);
 }
 function sessionIdOf(payload) {
   return typeof payload.session_id === "string" ? payload.session_id : "";
@@ -12605,17 +12617,17 @@ function cwdOf(payload) {
   return typeof payload.cwd === "string" && payload.cwd ? payload.cwd : process.cwd();
 }
 function claudeLocalNames(cwd, home) {
-  const roots = [join17(cwd, ".claude"), join17(home, ".claude")];
+  const roots = [join18(cwd, ".claude"), join18(home, ".claude")];
   return {
     alias: (name) => {
       for (const root of roots) {
-        const body = readAliasFile(join17(root, "commands", `${name}.md`));
+        const body = readAliasFile(join18(root, "commands", `${name}.md`));
         if (body !== null)
           return body;
       }
       return null;
     },
-    skill: (name) => roots.some((root) => localSkillExists(join17(root, "skills"), name))
+    skill: (name) => roots.some((root) => localSkillExists(join18(root, "skills"), name))
   };
 }
 function readPhaseEntryState(sessionId, root = tmpdir4(), read = readPrivate) {
@@ -12855,9 +12867,9 @@ async function submitMediatedReview(coordinator, ctx, taskId, verdictInput, insp
 }
 
 // plugins/immune-brain/runtime/host-core/run_continuation_session.ts
-import { existsSync as existsSync9, lstatSync as lstatSync12, realpathSync as realpathSync13, renameSync as renameSync3, rmSync as rmSync7 } from "node:fs";
+import { existsSync as existsSync10, lstatSync as lstatSync12, realpathSync as realpathSync13, renameSync as renameSync3, rmSync as rmSync7 } from "node:fs";
 import { randomUUID as randomUUID9 } from "node:crypto";
-import { basename as basename3, dirname as dirname10, isAbsolute as isAbsolute9, join as join18, relative as relative4, resolve as resolve11 } from "node:path";
+import { basename as basename3, dirname as dirname10, isAbsolute as isAbsolute9, join as join19, relative as relative4, resolve as resolve11 } from "node:path";
 var NATIVE_OPERATIONS = new Set(["enroll", "request_authorization", "approve_breaking_intent_revision", "request_stop", "stop"]);
 var SUSPENDED_REVIEW_OPERATIONS = new Set(["advance_assurance", "submit_review", "submit_verification"]);
 var MAX_METADATA_BYTES = 256 * 1024;
@@ -12877,10 +12889,10 @@ var blank = () => ({
   stop_blocks: 0,
   native_failures: 0
 });
-var statePath = (host, sessionId, root) => join18(cacheDir(root, host.cache_name), `${sessionHash(sessionId)}.continuation`);
-var callPath = (host, toolId, root) => join18(cacheDir(root, host.cache_name), `${sessionHash(toolId)}.continuation-call`);
+var statePath = (host, sessionId, root) => join19(cacheDir(root, host.cache_name), `${sessionHash(sessionId)}.continuation`);
+var callPath = (host, toolId, root) => join19(cacheDir(root, host.cache_name), `${sessionHash(toolId)}.continuation-call`);
 function drop(host, path, root) {
-  if (!existsSync9(path))
+  if (!existsSync10(path))
     return;
   if (!ensurePrivateDir(cacheDir(root, host.cache_name)))
     return;
@@ -12891,7 +12903,7 @@ function drop(host, path, root) {
   } catch {}
 }
 function readLast(path, dir) {
-  if (dir && existsSync9(dir) && !ensurePrivateDir(dir))
+  if (dir && existsSync10(dir) && !ensurePrivateDir(dir))
     throw new Error("continuation directory could not be verified");
   let stat;
   try {
@@ -12984,13 +12996,13 @@ function observeSessionSlot(workspace, outputPath) {
   const rel = relative4(realWorkspace, realSlotDir);
   if (!rel || rel.startsWith("..") || isAbsolute9(rel))
     return "unobserved";
-  const resolvedOutput = join18(realSlotDir, basename3(outputPath));
+  const resolvedOutput = join19(realSlotDir, basename3(outputPath));
   try {
     const stat = lstatSync12(resolvedOutput);
     if (stat.isFile() && stat.size > 0)
       return "returned";
   } catch {}
-  const awaitPath = join18(realSlotDir, "session-await.json");
+  const awaitPath = join19(realSlotDir, "session-await.json");
   try {
     const stat = lstatSync12(awaitPath);
     if (stat.isFile())
@@ -13033,7 +13045,7 @@ async function applyRunContinuationEvent(host, root, session, event) {
   if (event.kind === "prompt") {
     if (event.releases)
       drop(host, statePath(host, sessionId, root), root);
-    else if (existsSync9(statePath(host, sessionId, root)))
+    else if (existsSync10(statePath(host, sessionId, root)))
       resumeSuspendedRun(host, root, sessionId);
     return { kind: "none" };
   }
@@ -13392,6 +13404,9 @@ async function runContinuationHookOutput(payload, root = tmpdir5()) {
   }
 }
 
+// plugins/immune-brain/runtime/assurance/enrollment_git_base.ts
+import { execFileSync as execFileSync10, spawnSync as spawnSync6 } from "node:child_process";
+
 // plugins/immune-brain/runtime/kernel/pi_canary_prepare.ts
 import { createHash as createHash21 } from "node:crypto";
 import { spawnSync as spawnSync5 } from "node:child_process";
@@ -13489,14 +13504,54 @@ function preparePiCanary(root, input) {
   preparation.digest = `sha256:${sha256Hex2(stableStringify2(bound))}`;
   return preparation;
 }
+
+// plugins/immune-brain/runtime/assurance/enrollment_git_base.ts
+function inspectUpstreamDivergence(root) {
+  const headCheck = spawnSync6("git", ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], {
+    cwd: root,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  if (headCheck.status !== 0)
+    return null;
+  const readRef = (args) => {
+    const res = spawnSync6("git", args, {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    if (res.status !== 0)
+      return null;
+    const ref = res.stdout.trim();
+    return ref || null;
+  };
+  const upstreamRef = readRef(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]) ?? readRef(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+  if (!upstreamRef)
+    return null;
+  const countRes = spawnSync6("git", ["rev-list", "--count", `${upstreamRef}..HEAD`], {
+    cwd: root,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  if (countRes.status !== 0)
+    return null;
+  const ahead = Number(countRes.stdout.trim());
+  if (!Number.isSafeInteger(ahead) || ahead <= 0)
+    return null;
+  return {
+    upstream_ref: upstreamRef,
+    ahead_commits: ahead,
+    notice: `Advisory: local HEAD is ${ahead} commit(s) ahead of ${upstreamRef} (unmerged local commits exist on this branch)`
+  };
+}
 // plugins/immune-brain/runtime/assurance/workflow_autocommit.ts
-import { execFileSync as execFileSync10, spawnSync as spawnSync6 } from "node:child_process";
+import { execFileSync as execFileSync11, spawnSync as spawnSync7 } from "node:child_process";
 import { accessSync as accessSync2, chmodSync, constants as constants6, lstatSync as lstatSync13, mkdirSync as mkdirSync6, mkdtempSync as mkdtempSync2, readdirSync as readdirSync6, realpathSync as realpathSync15, rmSync as rmSync8, writeFileSync as writeFileSync6 } from "node:fs";
-import { isAbsolute as isAbsolute10, join as join19, resolve as resolve13 } from "node:path";
+import { isAbsolute as isAbsolute10, join as join20, resolve as resolve13 } from "node:path";
 import { tmpdir as tmpdir6 } from "node:os";
 function identityEnv(root) {
   const configured = (key) => {
-    const result = spawnSync6("git", ["config", "--get", key], { cwd: root, encoding: "utf8" });
+    const result = spawnSync7("git", ["config", "--get", key], { cwd: root, encoding: "utf8" });
     if (result.status !== 0 && result.status !== 1)
       throw new Error(`Cannot read Git identity: ${key}`);
     return result.stdout?.trim() ?? "";
@@ -13521,7 +13576,7 @@ function gitFailure(args, error) {
 }
 function git2(root, args, env = process.env) {
   try {
-    return execFileSync10("git", args, {
+    return execFileSync11("git", args, {
       cwd: root,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
@@ -13538,7 +13593,7 @@ function assertListedPath(root, path) {
     throw new Error(`automatic commit refuses a path outside the repository: ${JSON.stringify(path)}`);
   let current = root;
   for (const part of parts.slice(0, -1)) {
-    current = join19(current, part);
+    current = join20(current, part);
     let stat;
     try {
       stat = lstatSync13(current);
@@ -13555,8 +13610,8 @@ function commitWithPathGuard(root, dirty, before, subject) {
     throw new Error("automatic commit requires Git 2.29 or newer for its ref transaction guard");
   const targetRef = git2(root, ["rev-parse", "--symbolic-full-name", "HEAD"]).trim();
   const originalHooks = resolve13(root, git2(root, ["rev-parse", "--git-path", "hooks"]).trim());
-  const temporary = mkdtempSync2(join19(tmpdir6(), "imm-commit-hooks-"));
-  const hooks = join19(temporary, "hooks");
+  const temporary = mkdtempSync2(join20(tmpdir6(), "imm-commit-hooks-"));
+  const hooks = join20(temporary, "hooks");
   try {
     mkdirSync6(hooks);
     let entries = [];
@@ -13579,7 +13634,7 @@ function commitWithPathGuard(root, dirty, before, subject) {
     for (const name of entries) {
       if (name === "reference-transaction")
         continue;
-      const original = join19(originalHooks, name);
+      const original = join20(originalHooks, name);
       try {
         accessSync2(original, constants6.X_OK);
       } catch (error) {
@@ -13587,14 +13642,14 @@ function commitWithPathGuard(root, dirty, before, subject) {
           continue;
         throw error;
       }
-      const forwarding = join19(hooks, name);
+      const forwarding = join20(hooks, name);
       writeFileSync6(forwarding, `#!/bin/sh
 ${restoreEnvironment}
 exec ${quote(original)} "$@"
 `);
       chmodSync(forwarding, 493);
     }
-    const originalRefHook = join19(originalHooks, "reference-transaction");
+    const originalRefHook = join20(originalHooks, "reference-transaction");
     let executableRefHook = null;
     try {
       accessSync2(originalRefHook, constants6.X_OK);
@@ -13603,7 +13658,7 @@ exec ${quote(original)} "$@"
       if (!["ENOENT", "ENOTDIR", "EACCES"].includes(error.code ?? ""))
         throw error;
     }
-    const guard = join19(temporary, "guard.cjs");
+    const guard = join20(temporary, "guard.cjs");
     writeFileSync6(guard, `const {execFileSync, spawnSync} = require("node:child_process");
 const {readFileSync} = require("node:fs");
 const input = readFileSync(0);
@@ -13634,7 +13689,7 @@ if (process.argv[2] === "prepared") {
   }
 }
 `);
-    const hook = join19(hooks, "reference-transaction");
+    const hook = join20(hooks, "reference-transaction");
     writeFileSync6(hook, `#!/bin/sh
 exec ${quote(process.execPath)} ${quote(guard)} "$@"
 `);
@@ -13720,7 +13775,7 @@ function settledRunAuditPaths(root, taskId, evidence) {
   })();
   return candidates.filter((path) => {
     try {
-      return lstatSync13(join19(root, path)).isFile();
+      return lstatSync13(join20(root, path)).isFile();
     } catch {
       return false;
     }
@@ -14336,7 +14391,7 @@ function observeSettledParentCompletion(root, requiredTaskIds) {
 }
 
 // plugins/immune-brain/runtime/github_issue_tracker_bodies.ts
-import { existsSync as existsSync10 } from "node:fs";
+import { existsSync as existsSync11 } from "node:fs";
 import { resolve as resolve15 } from "node:path";
 function displayName(value, name, max) {
   if (typeof value !== "string" || !value.trim())
@@ -14402,7 +14457,7 @@ async function attachBlockedBy(root, gh, operation, repository, childNumber, blo
   return confirmed;
 }
 function carrierConflict(root, operation, initiativeId) {
-  if (!existsSync10(resolve15(root, "docs", "initiatives", `${initiativeId}.md`)))
+  if (!existsSync11(resolve15(root, "docs", "initiatives", `${initiativeId}.md`)))
     return null;
   return result(operation, "permanent_failure", `Initiative carrier conflict: docs/initiatives/${initiativeId}.md already owns this slug locally; remove the duplicate carrier before using the GitHub projection`);
 }
@@ -15126,11 +15181,21 @@ function createEnrollmentAuthorityRegistry() {
 }
 
 // plugins/immune-brain/runtime/kernel/enrollment.ts
-function singleTaskEnrollmentDirt(root, intentPath, intent) {
+function classifySingleTaskEnrollmentDirt(root, intentPath, intent) {
   const binding = inspectSpecBinding(intent);
-  return dirtyWorkspacePaths(root, [intentPath, ...binding.ok && binding.binding ? [binding.binding.active] : []], intent.scope_hint);
+  return classifyDirtyWorkspacePaths(root, [intentPath, ...binding.ok && binding.binding ? [binding.binding.active] : []], intent.scope_hint);
 }
-
+function formatEnrollmentDirtMessage(classified) {
+  const parts = [];
+  if (classified.staged_outside_task.length > 0) {
+    parts.push(`staged_outside_task: ${classified.staged_outside_task.join(", ")} (unstage with \`git reset HEAD -- ${classified.staged_outside_task.join(" ")}\`)`);
+  }
+  if (classified.unstaged_in_scope.length > 0) {
+    parts.push(`unstaged_in_scope: ${classified.unstaged_in_scope.join(", ")} (inspect in-scope working-tree changes or adjust scope_hint before enrolling)`);
+  }
+  const detail = parts.length > 0 ? ` [${parts.join("; ")}]` : "";
+  return `workspace_not_clean: ${classified.all.join(", ")}${detail}`;
+}
 class EnrollmentRehearsalError extends Error {
   blockers;
   constructor(blockers) {
@@ -15204,9 +15269,9 @@ function runEnrollmentPreconditionChecks(root, input, capability, registry, mode
       try {
         const binding = inspectSpecBinding(intent.intent);
         claimedScopePaths = [input.intent_path, ...binding.ok && binding.binding ? [binding.binding.active] : []];
-        const dirty = singleTaskEnrollmentDirt(root, input.intent_path, intent.intent);
-        if (dirty.length > 0) {
-          const message = `workspace_not_clean: ${dirty.join(", ")}`;
+        const dirty = classifySingleTaskEnrollmentDirt(root, input.intent_path, intent.intent);
+        if (dirty.all.length > 0) {
+          const message = formatEnrollmentDirtMessage(dirty);
           fail(message, new Error(message));
         }
       } catch (error) {
@@ -15703,41 +15768,41 @@ function planSerialInitiativeQueue(root, observation) {
 }
 
 // plugins/immune-brain/runtime/staged_intent.ts
-import { execFileSync as execFileSync11 } from "node:child_process";
+import { execFileSync as execFileSync12 } from "node:child_process";
 import { readFileSync as readFileSync14, writeFileSync as writeFileSync7 } from "node:fs";
-import { join as join20 } from "node:path";
+import { join as join21 } from "node:path";
 function captureStagedIntent(root, relativePath) {
   return {
     path: relativePath,
-    bytes: readFileSync14(join20(root, relativePath)),
-    index_state: execFileSync11("git", ["ls-files", "--stage", "-z", "--", relativePath], {
+    bytes: readFileSync14(join21(root, relativePath)),
+    index_state: execFileSync12("git", ["ls-files", "--stage", "-z", "--", relativePath], {
       cwd: root,
       stdio: ["ignore", "pipe", "pipe"]
     })
   };
 }
 function restoreStagedIntent(root, snapshot) {
-  writeFileSync7(join20(root, snapshot.path), snapshot.bytes);
-  execFileSync11("git", ["update-index", "--force-remove", "--", snapshot.path], {
+  writeFileSync7(join21(root, snapshot.path), snapshot.bytes);
+  execFileSync12("git", ["update-index", "--force-remove", "--", snapshot.path], {
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"]
   });
   if (snapshot.index_state.length > 0) {
-    execFileSync11("git", ["update-index", "-z", "--index-info"], {
+    execFileSync12("git", ["update-index", "-z", "--index-info"], {
       cwd: root,
       input: snapshot.index_state,
       stdio: ["pipe", "ignore", "pipe"]
     });
   }
-  const restoredBytes = readFileSync14(join20(root, snapshot.path));
+  const restoredBytes = readFileSync14(join21(root, snapshot.path));
   if (!restoredBytes.equals(snapshot.bytes)) {
     throw new Error("failed to restore prior intent bytes");
   }
-  execFileSync11("git", ["update-index", "-q", "--refresh"], {
+  execFileSync12("git", ["update-index", "-q", "--refresh"], {
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"]
   });
-  const restoredIndex = execFileSync11("git", ["ls-files", "--stage", "-z", "--", snapshot.path], {
+  const restoredIndex = execFileSync12("git", ["ls-files", "--stage", "-z", "--", snapshot.path], {
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"]
   });
@@ -15747,15 +15812,15 @@ function restoreStagedIntent(root, snapshot) {
 }
 
 // plugins/immune-brain/runtime/host-core/runtime.ts
-import { execFileSync as execFileSync16 } from "node:child_process";
+import { execFileSync as execFileSync17 } from "node:child_process";
 import { readFileSync as readFileSync18, realpathSync as realpathSync18, writeFileSync as writeFileSync10 } from "node:fs";
-import { join as join24 } from "node:path";
+import { join as join25 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/cli_review.ts
-import { execFileSync as execFileSync12 } from "node:child_process";
-import { accessSync as accessSync3, constants as constants7, existsSync as existsSync11, readFileSync as readFileSync15, realpathSync as realpathSync16, rmSync as rmSync9, writeFileSync as writeFileSync8 } from "node:fs";
+import { execFileSync as execFileSync13 } from "node:child_process";
+import { accessSync as accessSync3, constants as constants7, existsSync as existsSync12, readFileSync as readFileSync15, realpathSync as realpathSync16, rmSync as rmSync9, writeFileSync as writeFileSync8 } from "node:fs";
 import { createHash as createHash23 } from "node:crypto";
-import { delimiter as delimiter2, dirname as dirname11, join as join21, resolve as resolve18 } from "node:path";
+import { delimiter as delimiter2, dirname as dirname11, join as join22, resolve as resolve18 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 var REVIEW_PROFILE_RECOVERY = "Set `agents.reviewer` (a user `agents.profiles` name, `host[:model][@effort]` or { host, model?, effort? }) in the user or project configuration, then call `advance_assurance`";
 var REVIEW_BINARY = {
@@ -15765,7 +15830,7 @@ var REVIEW_BINARY = {
 };
 var REVIEW_CONTRACT_NAME = "authority-review.md";
 function reviewContractPrompt(slot, moduleDir) {
-  const contractPath = join21(slot.directory, REVIEW_CONTRACT_NAME);
+  const contractPath = join22(slot.directory, REVIEW_CONTRACT_NAME);
   writeFileSync8(contractPath, readFileSync15(resolveAuthorityReviewPromptPath(moduleDir), "utf8"), { encoding: "utf8", flag: "wx" });
   return `Read the authority-review contract at ${contractPath} and the per-task review brief at ${slot.brief}, follow every rule in the contract, and return your structured JSON verdict.`;
 }
@@ -15796,7 +15861,7 @@ var CLAUDE_REVIEW_SETTINGS = JSON.stringify({
 });
 function reviewBinary(host) {
   const name = REVIEW_BINARY[host];
-  return (process.env.PATH ?? "").split(delimiter2).map((dir) => join21(dir || ".", name)).find((path) => {
+  return (process.env.PATH ?? "").split(delimiter2).map((dir) => join22(dir || ".", name)).find((path) => {
     try {
       accessSync3(path, constants7.X_OK);
       return true;
@@ -15815,8 +15880,8 @@ var REVIEW_TRANSPORT_RECOVERY = "Run this task inside Herdr or Herdr.app, or sta
 function sessionRunnerPath() {
   let dir = dirname11(fileURLToPath4(import.meta.url));
   for (let level = 0;level < 5; level++) {
-    const candidate = join21(dir, "bin", "imm-kernel");
-    if (existsSync11(candidate))
+    const candidate = join22(dir, "bin", "imm-kernel");
+    if (existsSync12(candidate))
       return candidate;
     dir = dirname11(dir);
   }
@@ -15840,7 +15905,7 @@ function reviewTransport(env = process.env) {
     return { runner, provider: "herdr" };
   let refusal;
   try {
-    execFileSync12(runner, ["session", "probe", "--provider", "herdr-core"], {
+    execFileSync13(runner, ["session", "probe", "--provider", "herdr-core"], {
       env,
       encoding: "utf8",
       timeout: HERDR_CORE_PROBE_TIMEOUT_MS,
@@ -15853,7 +15918,7 @@ function reviewTransport(env = process.env) {
   throw new ReviewPreparationError("review_transport_unavailable", `an Authority Review or findings Verification needs an explicit supervised session: this Host is not inside Herdr (HERDR_ENV=1 with HERDR_WORKSPACE_ID) and no local herdr-core answered (${refusal})`, REVIEW_TRANSPORT_RECOVERY);
 }
 function git3(root, argv) {
-  return execFileSync12("git", argv, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+  return execFileSync13("git", argv, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
 }
 function digest2(bytes) {
   return `sha256:${createHash23("sha256").update(bytes).digest("hex")}`;
@@ -15948,7 +16013,7 @@ function reclaimStaleReviewSnapshots(root) {
         continue;
       const rest = ref.slice(REVIEW_SNAPSHOT_REF_PREFIX.length + 1);
       const isOwnScoped = ref.startsWith(scopedPrefix);
-      const isReclaimableLegacy = !rest.includes("/") && (existsSync11(join21(root, SESSION_RESULT_SLOTS_RELATIVE, `review-${rest}`)) || isSingleWorktree());
+      const isReclaimableLegacy = !rest.includes("/") && (existsSync12(join22(root, SESSION_RESULT_SLOTS_RELATIVE, `review-${rest}`)) || isSingleWorktree());
       if (!isOwnScoped && !isReclaimableLegacy)
         continue;
       try {
@@ -15972,7 +16037,7 @@ function restoreReviewedTree(root, recorded, paths) {
   for (const path of paths) {
     if (live.has(path) || preexisting(path) || path.startsWith("/") || path.split("/").includes(".."))
       continue;
-    rmSync9(join21(top, path), { force: true });
+    rmSync9(join22(top, path), { force: true });
   }
   if (git3(top, ["rev-parse", "HEAD"]).trim() !== recorded.head)
     git3(top, ["reset", "--soft", recorded.head]);
@@ -16065,7 +16130,7 @@ function resolveAuthorityReviewPromptPath(moduleDir = dirname11(fileURLToPath4(i
     resolve18(moduleDir, "dist/role-prompts/authority-review.md")
   ];
   for (const candidate of candidates) {
-    if (existsSync11(candidate))
+    if (existsSync12(candidate))
       return candidate;
   }
   throw new ReviewPreparationError("review_host_unavailable", `authority-review prompt not found from ${moduleDir}`, "Reinstall or rebuild the immune-brain plugin so runtime/prompts/authority-review.md ships, then call `advance_assurance`");
@@ -16122,7 +16187,7 @@ class CliReviewHost {
     requireReviewBinary(profile);
     const slotId = `verify-${request.operationId}`;
     const slot = allocateResultSlot(review.root, slotId, request.prompt, "verify-packet.md");
-    const awaitRecord = join21(slot.directory, "session-await.json");
+    const awaitRecord = join22(slot.directory, "session-await.json");
     const label = `verify ${request.taskId}`.slice(0, 32);
     const actorId = `cli-verifier:${profile.host}:${request.operationId}`;
     const session = withSlot(slot, () => sessionSpec(transport, label, {
@@ -16196,7 +16261,7 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
   reserveReview(request, root, profile, transport, tree) {
     const slotId = `review-${request.operationId}`;
     const slot = allocateResultSlot(root, slotId, request.snapshotPrompt);
-    const awaitRecord = join21(slot.directory, "session-await.json");
+    const awaitRecord = join22(slot.directory, "session-await.json");
     const actorId = `cli:${profile.host}:${request.operationId}`;
     const session = withSlot(slot, () => sessionSpec(transport, `review ${request.taskId}`.slice(0, 32), {
       root,
@@ -16299,13 +16364,13 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
 
 // plugins/immune-brain/runtime/assurance/qa.ts
 import { createHash as createHash25 } from "node:crypto";
-import { execFileSync as execFileSync14 } from "node:child_process";
+import { execFileSync as execFileSync15 } from "node:child_process";
 // plugins/immune-brain/runtime/assurance/delivery_workspace.ts
-import { execFileSync as execFileSync13 } from "node:child_process";
+import { execFileSync as execFileSync14 } from "node:child_process";
 import { createHash as createHash24 } from "node:crypto";
 import { chmodSync as chmodSync2, lstatSync as lstatSync15, mkdirSync as mkdirSync7, mkdtempSync as mkdtempSync3, readdirSync as readdirSync7, readFileSync as readFileSync16, readlinkSync as readlinkSync2, realpathSync as realpathSync17, rmSync as rmSync10 } from "node:fs";
 import { tmpdir as tmpdir7 } from "node:os";
-import { dirname as dirname12, isAbsolute as isAbsolute11, join as join22, parse, relative as relative6, resolve as resolve19, sep as sep7 } from "node:path";
+import { dirname as dirname12, isAbsolute as isAbsolute11, join as join23, parse, relative as relative6, resolve as resolve19, sep as sep7 } from "node:path";
 
 class DeliveryWorkspaceError extends Error {
   constructor(message) {
@@ -16327,7 +16392,7 @@ function removeTaskOwnedTree(root) {
       return;
     chmodSync2(path, stat.mode & 4095 | 448);
     for (const name of readdirSync7(path))
-      makeDirectoriesWritable(join22(path, name));
+      makeDirectoriesWritable(join23(path, name));
   };
   makeDirectoriesWritable(root);
   rmSync10(root, { recursive: true, force: true });
@@ -16349,7 +16414,7 @@ function isolatedGitEnv(extra = {}) {
   };
 }
 function git4(cwd, args, extra = {}) {
-  return execFileSync13("git", ["-c", "maintenance.auto=false", ...args], {
+  return execFileSync14("git", ["-c", "maintenance.auto=false", ...args], {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -16378,7 +16443,7 @@ function resolvedSymlinkTarget(path) {
       current = dirname12(current);
       continue;
     }
-    const next = join22(current, part);
+    const next = join23(current, part);
     try {
       if (!lstatSync15(next).isSymbolicLink()) {
         current = next;
@@ -16401,7 +16466,7 @@ function resolvedSymlinkTarget(path) {
 function assertNoEscapingSymlinks(root, dir = root) {
   const realRoot = realpathSync17(root);
   for (const name of readdirSync7(dir)) {
-    const path = join22(dir, name);
+    const path = join23(dir, name);
     const stat = lstatSync15(path);
     if (stat.isSymbolicLink()) {
       assertInside(realRoot, resolvedSymlinkTarget(path), `symlink ${relative6(root, path)}`);
@@ -16411,28 +16476,28 @@ function assertNoEscapingSymlinks(root, dir = root) {
   }
 }
 function writeDeliveryTree(sourceRoot, snapshot) {
-  const indexDirectory = mkdtempSync3(join22(git4(sourceRoot, ["rev-parse", "--absolute-git-dir"]), "imm-delivery-index-"));
+  const indexDirectory = mkdtempSync3(join23(git4(sourceRoot, ["rev-parse", "--absolute-git-dir"]), "imm-delivery-index-"));
   try {
     git4(sourceRoot, ["read-tree", snapshot.base_tree], {
-      GIT_INDEX_FILE: join22(indexDirectory, "index"),
-      GIT_DIR: join22(sourceRoot, ".git")
+      GIT_INDEX_FILE: join23(indexDirectory, "index"),
+      GIT_DIR: join23(sourceRoot, ".git")
     });
     for (const [path, entry] of Object.entries(snapshot.changed_paths)) {
       if (entry.oid && entry.mode) {
         git4(sourceRoot, ["update-index", "--add", "--cacheinfo", `${entry.mode},${entry.oid},${path}`], {
-          GIT_INDEX_FILE: join22(indexDirectory, "index"),
-          GIT_DIR: join22(sourceRoot, ".git")
+          GIT_INDEX_FILE: join23(indexDirectory, "index"),
+          GIT_DIR: join23(sourceRoot, ".git")
         });
       } else {
         git4(sourceRoot, ["update-index", "--force-remove", "--", path], {
-          GIT_INDEX_FILE: join22(indexDirectory, "index"),
-          GIT_DIR: join22(sourceRoot, ".git")
+          GIT_INDEX_FILE: join23(indexDirectory, "index"),
+          GIT_DIR: join23(sourceRoot, ".git")
         });
       }
     }
     const next = git4(sourceRoot, ["write-tree"], {
-      GIT_INDEX_FILE: join22(indexDirectory, "index"),
-      GIT_DIR: join22(sourceRoot, ".git")
+      GIT_INDEX_FILE: join23(indexDirectory, "index"),
+      GIT_DIR: join23(sourceRoot, ".git")
     });
     assertTree(next);
     return next;
@@ -16444,7 +16509,7 @@ function workspaceFiles(root, dir = root, result = Object.create(null)) {
   if (dir === root)
     result["."] = `${lstatSync15(root).mode & 4095}:directory`;
   for (const name of readdirSync7(dir).sort()) {
-    const path = join22(dir, name), rel = relative6(root, path);
+    const path = join23(dir, name), rel = relative6(root, path);
     const stat = lstatSync15(path);
     if (stat.isSymbolicLink())
       result[rel] = `link:${stat.mode & 4095}:${readlinkSync2(path)}`;
@@ -16472,7 +16537,7 @@ function assertDeliveryClean(root, tree, seal, writablePaths = []) {
   }
   if (seal === "[]") {
     for (const name of readdirSync7(root)) {
-      const stat = lstatSync15(join22(root, name));
+      const stat = lstatSync15(join23(root, name));
       if (!stat.isDirectory() || name !== ".git")
         throw new DeliveryWorkspaceError("delivery workspace was contaminated");
     }
@@ -16494,18 +16559,18 @@ function assertDeliveryClean(root, tree, seal, writablePaths = []) {
     if (!permitted)
       throw new DeliveryWorkspaceError("delivery undeclared output was contaminated");
     if (bytes.startsWith("link:")) {
-      assertInside(realpathSync17(root), resolvedSymlinkTarget(join22(root, path)), "generated symlink");
+      assertInside(realpathSync17(root), resolvedSymlinkTarget(join23(root, path)), "generated symlink");
     }
   }
 }
 function materializeDeliveryWorkspace(sourceRoot, tree, parent = tmpdir7()) {
   assertTree(tree);
-  const dest = mkdtempSync3(join22(parent, "imm-delivery-"));
+  const dest = mkdtempSync3(join23(parent, "imm-delivery-"));
   const cleanup = () => removeTaskOwnedTree(dest);
   try {
     mkdirSync7(dest, { recursive: true });
     const commit = git4(sourceRoot, ["commit-tree", tree, "-m", `delivery ${tree}`], {
-      GIT_DIR: join22(sourceRoot, ".git"),
+      GIT_DIR: join23(sourceRoot, ".git"),
       GIT_AUTHOR_NAME: "Immune-Brain Assurance",
       GIT_AUTHOR_EMAIL: "assurance@immune-brain.local",
       GIT_AUTHOR_DATE: "1970-01-01T00:00:00 +0000",
@@ -16556,7 +16621,7 @@ function deliveryTreeForSnapshot(snapshot) {
   const commit = snapshot.review_revision?.review_commit;
   if (commit) {
     try {
-      return execFileSync14("git", ["rev-parse", "--verify", `${commit}^{tree}`], { cwd: snapshot.root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+      return execFileSync15("git", ["rev-parse", "--verify", `${commit}^{tree}`], { cwd: snapshot.root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
     } catch {
       throw new Error(`the reviewed commit ${commit} has no readable tree`);
     }
@@ -16808,9 +16873,9 @@ async function runDeterministicQa(snapshot, descriptors, options = {}) {
 }
 
 // plugins/immune-brain/runtime/host-core/runtime_support.ts
-import { execFileSync as execFileSync15 } from "node:child_process";
+import { execFileSync as execFileSync16 } from "node:child_process";
 import { readFileSync as readFileSync17, writeFileSync as writeFileSync9 } from "node:fs";
-import { join as join23 } from "node:path";
+import { join as join24 } from "node:path";
 function diffSnapshotOf(root, record) {
   return taskDeliveryIdentity(root, record);
 }
@@ -16828,7 +16893,7 @@ async function executeOrdinaryKernelOperation(input) {
   const priorIntent = (input.readIntent ?? readTaskIntentForRecord)(root, taskId);
   const nextScope = operation.op === "revise_intent" ? operation.next_intent.scope_hint : undefined;
   const isLocal = isLocalIntentPath(priorIntent.intent_ref.path);
-  const sidecar = join23(root, priorIntent.intent_ref.path);
+  const sidecar = join24(root, priorIntent.intent_ref.path);
   const priorBytes = operation.op === "revise_intent" ? readFileSync17(sidecar) : null;
   const priorStaged = priorBytes !== null && !isLocal ? captureStagedIntent(root, priorIntent.intent_ref.path) : null;
   try {
@@ -16836,7 +16901,7 @@ async function executeOrdinaryKernelOperation(input) {
       writeFileSync9(sidecar, `${JSON.stringify(operation.next_intent, null, 2)}
 `);
       if (!isLocal) {
-        execFileSync15("git", ["add", "--", priorIntent.intent_ref.path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+        execFileSync16("git", ["add", "--", priorIntent.intent_ref.path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
       }
     }
     const result = await app.execute({
@@ -17207,6 +17272,27 @@ class HostRuntimeBase {
 
 // plugins/immune-brain/runtime/host-core/runtime.ts
 class HostRuntime extends HostRuntimeBase {
+  gateWaitListener;
+  bindGateWaitListener(listener) {
+    this.gateWaitListener = listener;
+  }
+  emitGateWaitNotice(operation, taskId) {
+    if (this.previewing)
+      return;
+    this.gateWaitListener?.({
+      kind: "awaiting_native_confirmation",
+      operation,
+      task_id: taskId,
+      message: `Awaiting native Enrollment confirmation for ${taskId}`
+    });
+  }
+  buildEnrollmentGitBaseNotice(goal, head, suffix) {
+    const base = `Goal: ${goal}
+Git base: ${head} (${suffix})`;
+    const divergence = inspectUpstreamDivergence(this.cwd);
+    return divergence ? `${base}
+${divergence.notice}` : base;
+  }
   preflightSliceEnrollment(taskId, now) {
     const preparation = preparePiCanary(this.cwd, { task_id: taskId, now });
     const { intent, intent_ref, content_hash } = readTaskIntent(this.cwd, taskId, preparation.intent?.path);
@@ -17221,9 +17307,9 @@ class HostRuntime extends HostRuntimeBase {
     const binding = inspectSpecBinding(intent);
     if (!binding.ok)
       throw new EnrollmentRehearsalError([binding.message]);
-    const dirt = singleTaskEnrollmentDirt(this.cwd, intent_ref.path, intent);
-    if (dirt.length > 0)
-      throw new EnrollmentRehearsalError([`workspace_not_clean: ${dirt.join(", ")}`]);
+    const dirt = classifySingleTaskEnrollmentDirt(this.cwd, intent_ref.path, intent);
+    if (dirt.all.length > 0)
+      throw new EnrollmentRehearsalError([formatEnrollmentDirtMessage(dirt)]);
     const projectedRisk = applyScopeRiskFloor(intent, readRiskFloor(this.cwd)).risk;
     return { preparation, intent, projectedRisk };
   }
@@ -17338,13 +17424,13 @@ class HostRuntime extends HostRuntimeBase {
           `critical_slice_requires_human: critical Slice ${first.slice_id} (${taskId}) requires explicit single-task human confirmation`
         ]);
       }
+      this.emitGateWaitNotice("enroll", taskId);
       const gate = await this.gate("enroll", { ...meta, taskId, initiativeSlug: plan.initiative_id }, {
         risk: preflight.projectedRisk,
         intentRevision: preflight.preparation.intent.revision,
         intentContentHash: preflight.preparation.intent.content_hash,
         bindingDigest: preflight.preparation.digest,
-        gitBaseNotice: `Goal: ${preflight.intent.goal}
-Git base: ${preflight.preparation.git_base_head} (serial Initiative ${plan.initiative_id}: ${plan.queue.length} slice(s))`,
+        gitBaseNotice: this.buildEnrollmentGitBaseNotice(preflight.intent.goal, preflight.preparation.git_base_head, `serial Initiative ${plan.initiative_id}: ${plan.queue.length} slice(s)`),
         initiativeSerial: this.buildSerialConfirmationPayload(plan)
       });
       this.serialInitiative = {
@@ -17390,13 +17476,13 @@ Git base: ${preflight.preparation.git_base_head} (serial Initiative ${plan.initi
         bindingDigest: preparation.digest
       });
     } else {
+      this.emitGateWaitNotice("enroll", taskId);
       const gate = await this.gate("enroll", { ...meta, taskId }, {
         risk: intent.risk,
         intentRevision: preparation.intent.revision,
         intentContentHash: preparation.intent.content_hash,
         bindingDigest: preparation.digest,
-        gitBaseNotice: `Goal: ${intent.goal}
-Git base: ${preparation.git_base_head} (implemented in this workspace)`
+        gitBaseNotice: this.buildEnrollmentGitBaseNotice(intent.goal, preparation.git_base_head, "implemented in this workspace")
       });
       confirmationRef = gate.confirmation_ref;
     }
@@ -17543,7 +17629,7 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
           }
           break;
         }
-        const head = execFileSync16("git", ["rev-parse", "HEAD"], { cwd: this.cwd, encoding: "utf8" }).trim();
+        const head = execFileSync17("git", ["rev-parse", "HEAD"], { cwd: this.cwd, encoding: "utf8" }).trim();
         try {
           await callbacks.executeSlice(slice, { cwd: this.cwd, head });
           let stepResult = await this.advance(slice.task_id, meta.signal, { ...meta, taskId: slice.task_id });
@@ -17711,7 +17797,7 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
       path: isLocal ? localIntentSidecarPath(nextIntent.task_id) : `docs/plans/${nextIntent.task_id}.intent.json`,
       content_hash: nextIntentHash
     } : undefined;
-    const sidecar = nextIntent ? join24(this.cwd, priorIntent.intent_ref.path) : undefined;
+    const sidecar = nextIntent ? join25(this.cwd, priorIntent.intent_ref.path) : undefined;
     const priorLocalBytes = sidecar && isLocal ? readFileSync18(sidecar) : null;
     const stagedSnapshot = sidecar && !isLocal ? captureStagedIntent(this.cwd, priorIntent.intent_ref.path) : undefined;
     const restoreStagedIntent2 = () => {
@@ -17731,7 +17817,7 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
         writeFileSync10(sidecar, `${JSON.stringify(nextIntent, null, 2)}
 `);
         if (!isLocal) {
-          execFileSync16("git", ["add", "--", priorIntent.intent_ref.path], { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
+          execFileSync17("git", ["add", "--", priorIntent.intent_ref.path], { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
         }
         const preparedRecord = await readTaskRecordRaw(this.cwd, taskId);
         if (!preparedRecord.record) {

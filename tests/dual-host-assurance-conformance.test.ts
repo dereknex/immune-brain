@@ -2600,4 +2600,71 @@ describe("MCP host profile", () => {
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
+
+	test("enroll emits pre-gate waiting notice, upstream-ahead advisory when ahead, and status pre-projects risk_floor presence", async () => {
+		const root = mkdtempSync(join(tmpdir(), "dual-host-s3-"));
+		const remote = mkdtempSync(join(tmpdir(), "dual-host-s3-remote-"));
+		try {
+			const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+			execFileSync("git", ["init", "--bare", "-q", "-b", "main"], { cwd: remote });
+			mkdirSync(join(root, "docs", "plans"), { recursive: true });
+			writeFileSync(join(root, ".gitignore"), ".imm/\n");
+			writeFileSync(join(root, "a.txt"), "base\n");
+			git("init", "-q", "-b", "main");
+			git("config", "user.email", "test@example.com");
+			git("config", "user.name", "Test");
+			git("add", ".");
+			git("commit", "-qm", "base");
+			git("remote", "add", "origin", remote);
+			git("push", "-u", "-q", "origin", "main");
+
+			// Add one unmerged local commit ahead of origin/main and a material TaskIntent.
+			writeFileSync(
+				join(root, "docs", "plans", "s3-notice-task.intent.json"),
+				JSON.stringify({
+					contract: "assurance_kernel/task_intent/v1",
+					task_id: "s3-notice-task",
+					owner: "user",
+					goal: "Notice test",
+					acceptance: [{ id: "A1", assertion: "ok", verification: JSON.stringify({ contract: "assurance_kernel/verification_descriptor/v2", command: { executable: "sh", argv: ["-c", "true"], cwd: ".", timeout_ms: 60000, max_output_bytes: 65536 }, environment: { prepare: null, writable_paths: [] } }) }],
+					scope_hint: ["a.txt"],
+					risk: "material",
+					revision: 1,
+				}, null, 2),
+			);
+			git("add", "docs/plans/s3-notice-task.intent.json");
+			git("commit", "-qm", "local ahead commit");
+
+			const events: string[] = [];
+			const notices: Array<{ gitBaseNotice?: string }> = [];
+			const mcp = createMcpRuntimeUngated({
+				cwd: root,
+				env: { CLAUDE_CODE_VERSION: "2.1.236" },
+				interactive: true,
+				onGateWait: (notice) => {
+					events.push(`wait:${notice.operation}:${notice.task_id}`);
+				},
+				consumePhaseAdmission: () => ({ entry_token: "tok-s3", workspace: realpathSync(root), session_id: "sess-s3" }),
+				requestConfirmation: async (input) => {
+					events.push(`confirm:${input.operation}:${input.taskId}`);
+					notices.push({ gitBaseNotice: input.gitBaseNotice });
+					return { decision: "accept", requestId: "req-s3-1" };
+				},
+			});
+			await initialize(mcp, { name: "claude-code", version: "2.1.236" });
+
+			const statusWithoutFloor = await mcp.callTool("status", {});
+			expect(statusWithoutFloor.risk_floor).toEqual({ present: false, path: ".imm/risk-floor.json" });
+
+			await mcp.callTool("enroll", { task_id: "s3-notice-task" }, { toolCallId: "enroll-s3", admissionId: "enroll-s3" });
+			expect(events).toEqual([
+				"wait:enroll:s3-notice-task",
+				"confirm:enroll:s3-notice-task",
+			]);
+			expect(notices[0]?.gitBaseNotice).toContain("1 commit(s) ahead of origin/main");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+			rmSync(remote, { recursive: true, force: true });
+		}
+	});
 });

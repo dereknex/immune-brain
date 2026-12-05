@@ -334,3 +334,47 @@ describe("Review revision publication", () => {
 		}
 	});
 });
+
+describe("Enrollment dirt classification (staged_outside_task vs unstaged_in_scope)", () => {
+	test("allows out-of-scope unstaged drafts, refuses pre-staged sibling drafts with git reset hint, and classifies unstaged in-scope dirt", () => {
+		const root = repo();
+		try {
+			// Out-of-scope unstaged planning drafts do not block Enrollment.
+			mkdirSync(join(root, "docs", "specs"), { recursive: true });
+			writeFileSync(join(root, "docs", "plans", "sibling.intent.json"), "{}\n");
+			writeFileSync(join(root, "docs", "specs", "sibling.spec.md"), "# Sibling\n");
+			{
+				const { registry, capability, input } = enroll(root);
+				const rehearsal = runEnrollmentRehearsal(root, input, capability, registry);
+				expect(rehearsal.evidence.outcome).toBe("ready");
+			}
+
+			// Pre-staged sibling draft or unrelated spec blocks with staged_outside_task and git reset hint.
+			git(root, ["add", "docs/plans/sibling.intent.json", "docs/specs/sibling.spec.md"]);
+			{
+				const { registry, capability, input } = enroll(root);
+				const rehearsal = runEnrollmentRehearsal(root, input, capability, registry);
+				expect(rehearsal.evidence.outcome).toBe("not_ready");
+				const blocker = rehearsal.evidence.blockers.join("\n");
+				expect(blocker).toContain("workspace_not_clean:");
+				expect(blocker).toContain("staged_outside_task:");
+				expect(blocker).toContain("git reset HEAD -- docs/plans/sibling.intent.json docs/specs/sibling.spec.md");
+				expect(blocker).not.toMatch(/commit, stash or revert|commit (them|these|it) /i);
+			}
+
+			// Clear staged drafts, then dirty an in-scope file in worktree.
+			git(root, ["reset", "HEAD", "--", "docs/plans/sibling.intent.json", "docs/specs/sibling.spec.md"]);
+			writeFileSync(join(root, "src", "task.ts"), "export const task = 'unstaged';\n");
+			{
+				const { registry, capability, input } = enroll(root);
+				const rehearsal = runEnrollmentRehearsal(root, input, capability, registry);
+				expect(rehearsal.evidence.outcome).toBe("not_ready");
+				const blocker = rehearsal.evidence.blockers.join("\n");
+				expect(blocker).toContain("workspace_not_clean: src/task.ts");
+				expect(blocker).toContain("unstaged_in_scope: src/task.ts");
+			}
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+});

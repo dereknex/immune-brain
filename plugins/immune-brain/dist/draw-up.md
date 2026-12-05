@@ -223,7 +223,11 @@ continue through Kernel `revise_intent` authority and are not a Planner
 overwrite path.
 
 After authoring, inspect ownership and stage only the exact Planner-produced
-Spec and TaskIntent paths before validation and handoff. Do not hand routine
+Spec and TaskIntent paths before validation and handoff. For a multi-Slice
+Initiative, do **not** leave un-enrolled sibling drafts staged in the Git index
+before single-task Enrollment: any staged path outside the enrolling task's own
+TaskIntent and bound Spec fails Enrollment with `staged_outside_task` (commit the
+planning baseline first or unstage sibling drafts). Do not hand routine
 Planner-owned staging to the user. This grants no commit, push, broad staging,
 or authority over pre-existing user changes; a mixed-change ownership conflict
 stops only the affected handoff.
@@ -447,7 +451,12 @@ already present in that working directory, such as an installed `node_modules`,
 is valid provenance. `environment.writable_paths` is still parsed and no longer
 restricts where a command may write. Prefer the highest existing observable behavioral test seam
 and the fewest sufficient seams; never use the full test suite, a build, network
-access, or redundant heavyweight checks as acceptance. Cite relevant test prior
+access, or redundant heavyweight checks as acceptance. Declare repeatable
+repository-wide static, lint, formatting, or typecheck gates once in
+`docs/agents/qa-baseline.json` (`assurance_kernel/qa_baseline/v1`, evaluated
+at Enrollment `base_head` with tolerance for pre-existing baseline failures)
+rather than duplicating them across every TaskIntent, and never hardcode or
+assume a specific language test runner. Cite relevant test prior
 art and explain how the selected seam catches the intended regression. This is
 a planning heuristic: it must not weaken acceptance-specific focused
 verification descriptors or add a mandatory user confirmation. Use the smallest

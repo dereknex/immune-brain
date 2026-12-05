@@ -25,6 +25,7 @@ import {
 	RISK_FLOOR_DECLARATION_PATH,
 	type RiskFloor,
 } from "../plugins/immune-brain/runtime/kernel/risk_floor";
+import { createMcpRuntime } from "../plugins/immune-brain/runtime/claude/mcp_server";
 
 const DECLARATION_TEXT = readFileSync(join(process.cwd(), RISK_FLOOR_DECLARATION_PATH), "utf8");
 // This repository's declaration, as a committed checkout reads it.
@@ -345,5 +346,17 @@ describe("project declaration", () => {
 			"docs/plans/ordinary.intent.json": sidecar("ordinary", ["src/feature.ts"]),
 		});
 		expect(readTaskIntent(root, "ordinary").intent.risk).toBe("critical");
+	});
+
+	it("MCP status pre-projects risk_floor presence without error when .imm/risk-floor.json is absent or present", async () => {
+		const absentRoot = repo({});
+		const absentMcp = createMcpRuntime({ cwd: absentRoot, env: {}, interactive: false, consumePhaseAdmission: () => false });
+		const absentStatus = await absentMcp.callTool("status", {});
+		expect(absentStatus.risk_floor).toEqual({ present: false, path: RISK_FLOOR_DECLARATION_PATH });
+
+		const presentRoot = repo({ [RISK_FLOOR_DECLARATION_PATH]: DECLARATION_TEXT });
+		const presentMcp = createMcpRuntime({ cwd: presentRoot, env: {}, interactive: false, consumePhaseAdmission: () => false });
+		const presentStatus = await presentMcp.callTool("status", {});
+		expect(presentStatus.risk_floor).toEqual({ present: true, path: RISK_FLOOR_DECLARATION_PATH });
 	});
 });

@@ -15,8 +15,8 @@
 // Verification: `bun test tests/dual-host-assurance-conformance.test.ts -t 'MCP host profile'`.
 
 import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stdin, stdout } from "node:process";
 import type { Readable, Writable } from "node:stream";
@@ -28,7 +28,8 @@ import {
 	type NativeConfirmationInput,
 	type NativeConfirmationPort,
 } from "./interaction";
-import { HostRuntime, type HostRuntimeOptions, type HostRuntimeProfile, type ToolMeta } from "./runtime";
+import { HostRuntime, type GateWaitNotice, type HostRuntimeOptions, type HostRuntimeProfile, type ToolMeta } from "./runtime";
+import { RISK_FLOOR_DECLARATION_PATH } from "../kernel/risk_floor";
 import type { AssuranceHostPort } from "../assurance/host_port";
 import { deliveryOf, type AssuranceCoordinatorPorts } from "../assurance/coordinator";
 import type { VerdictAuthority } from "../assurance/verdict_authority";
@@ -284,6 +285,8 @@ export interface McpRuntimeOptions {
 	serverInfo?: { name: string; minimumHostVersion: string };
 	/** Queries `roots/list` on a client that advertised the roots capability. */
 	rootsProvider?: (signal?: AbortSignal) => Promise<ReadonlyArray<{ uri?: unknown }> | undefined>;
+	/** Optional listener notified right before blocking on a native confirmation gate. */
+	onGateWait?: (notice: GateWaitNotice) => void;
 }
 
 /**
@@ -382,6 +385,12 @@ export function createMcpRuntime(profile: McpHostProfile, options: McpRuntimeOpt
 		interactive: options.interactive,
 		requestConfirmation: options.requestConfirmation ?? profile.requestConfirmation,
 	});
+	runtime.bindGateWaitListener(
+		options.onGateWait ??
+			((notice) => {
+				process.stderr.write(`[immune-brain] ${notice.message}\n`);
+			}),
+	);
 	// Trusted Host evidence negotiated on this JSON-RPC connection. Absent
 	// handshake evidence means unversioned and non-interactive: fail closed.
 	let negotiatedVersion: string | undefined;
@@ -541,6 +550,10 @@ export function createMcpRuntime(profile: McpHostProfile, options: McpRuntimeOpt
 					plugin_version: PLUGIN_VERSION,
 					...baseResult,
 					...(!explicitTaskId && activeTaskId ? { active_task: activeTaskId } : {}),
+					risk_floor: {
+						present: existsSync(join(workspace, RISK_FLOOR_DECLARATION_PATH)),
+						path: RISK_FLOOR_DECLARATION_PATH,
+					},
 					loaded_bundle: { path: bundle.path, sha256_prefix: bundle.sha256?.slice(0, 12) ?? null },
 				});
 				if (!bundle.stale()) return result;
