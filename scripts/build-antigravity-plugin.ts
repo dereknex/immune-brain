@@ -210,6 +210,25 @@ function pruneEmptyDirs(dir: string): boolean {
 	return empty;
 }
 
+/**
+ * Rewrites only the `antigravity-plugin-artifact` entry's `outputs` to the sorted
+ * generated inventory. The mirror is refreshed only by release commits, so the
+ * generate that refreshes it also refreshes its declaration; every other entry
+ * and key keeps its bytes. A missing declaration file or entry is left for
+ * `--check` to report.
+ */
+function refreshDeclaredOutputs(root: string, generated: Iterable<string>): void {
+	const path = resolve(root, DERIVED_FILES_PATH);
+	if (!existsSync(path)) return;
+	const value = JSON.parse(readFileSync(path, "utf8")) as { entries?: Array<{ id?: unknown; outputs?: unknown }> };
+	const entry = value.entries?.find((candidate) => candidate.id === DERIVED_ENTRY_ID);
+	if (!entry) return;
+	const outputs = [...generated].map((file) => `${ANTIGRAVITY_ROOT}/${file}`).sort();
+	if (JSON.stringify(entry.outputs) === JSON.stringify(outputs)) return;
+	entry.outputs = outputs;
+	writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
+}
+
 export function buildAntigravityPlugin(root = resolve(import.meta.dir, "..")): { out: string; version: string } {
 	const { version } = stampPluginManifest(root);
 	const expected = expectedArtifact(root);
@@ -226,6 +245,7 @@ export function buildAntigravityPlugin(root = resolve(import.meta.dir, "..")): {
 	pruneEmptyDirs(base);
 	const problems = [...artifactBoundaryErrors(base), ...artifactClosureErrors(base)];
 	if (problems.length > 0) throw new Error(`Antigravity artifact invalid:\n${problems.join("\n")}`);
+	refreshDeclaredOutputs(root, expected.keys());
 	return { out: resolve(base, BUNDLE), version };
 }
 

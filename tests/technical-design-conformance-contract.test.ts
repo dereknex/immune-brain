@@ -238,14 +238,11 @@ describe("risk-tiered Technical Design conformance contract", () => {
     }
     for (const [copy, source] of [
       ["plugins/immune-brain/dist/docs/reference/planning-quality-gate.md", "docs/reference/planning-quality-gate.md"],
-      ["plugins/immune-brain-antigravity/dist/docs/reference/planning-quality-gate.md", "docs/reference/planning-quality-gate.md"],
-      ["plugins/immune-brain-antigravity/dist/draw-up.md", "plugins/immune-brain/dist/draw-up.md"],
     ]) {
       expect(read(copy)).toBe(read(source))
     }
     for (const drawUpRel of [
       "plugins/immune-brain/dist/draw-up.md",
-      "plugins/immune-brain-antigravity/dist/draw-up.md",
     ]) {
       const drawUpPath = resolve(REPO_ROOT, drawUpRel)
       const text = readFileSync(drawUpPath, "utf-8")

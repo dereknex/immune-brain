@@ -1395,9 +1395,13 @@ describe("dual-host assurance conformance", () => {
 		for (const path of [
 			"plugins/immune-brain/.pi-extension/pi-host-runtime.ts",
 			"plugins/immune-brain/.pi-extension/imm-canary-work.ts",
+			"plugins/immune-brain/.pi-extension/imm-canary-work-core.ts",
+			"plugins/immune-brain/.pi-extension/imm-canary-work-support.ts",
 			"plugins/immune-brain/runtime/claude/kernel_ports.ts",
 			"plugins/immune-brain/runtime/antigravity/kernel_ports.ts",
 			"plugins/immune-brain/runtime/host-core/runtime.ts",
+			"plugins/immune-brain/runtime/host-core/runtime_base.ts",
+			"plugins/immune-brain/runtime/host-core/runtime_support.ts",
 		]) {
 			const source = readFileSync(resolve(path), "utf8");
 			expect({ path, hardcoded: /actor_id:\s*"user"/.test(source) }).toEqual({ path, hardcoded: false });

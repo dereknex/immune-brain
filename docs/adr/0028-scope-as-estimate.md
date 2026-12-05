@@ -5,7 +5,7 @@ status: accepted
 # Scope as Estimate
 
 Accepted on 2026-10-19 by the repository owner (decisions D19–D23 in
-`docs/specs/branch-boundary-r2.spec.md`), implemented by Slice S6 of
+`docs/specs/archive/branch-boundary-r2.spec.md`), implemented by Slice S6 of
 Initiative `branch-boundary-r2` (`delegated-reseal-removal`). It
 supersedes [ADR 0018](0018-delegated-in-lane-intent-revision.md) and
 [ADR 0021](0021-same-directory-scope-extension.md), as
@@ -37,7 +37,7 @@ Planner estimate into a stop.
    content; a project that wants stronger Review on one declares it in
    `.imm/risk-floor.json`.
    Amended on 2026-11-20 by task `kernel-owned-no-touch`
-   (`docs/specs/kernel-owned-no-touch.spec.md`), and on 2026-11-22 to retire
+   (`docs/specs/archive/kernel-owned-no-touch.spec.md`), and on 2026-11-22 to retire
    the `docs/agents/no-touch.json` declaration (`immune_brain/no_touch/v1`),
    which no repository used.
 5. **No delegated revision.** Delegated in-Lane revision and reseal are

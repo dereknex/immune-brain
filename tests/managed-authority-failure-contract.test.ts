@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
@@ -160,7 +160,11 @@ describe("Managed native authority failure contract", () => {
 		// The tracker is transport: its failure block is a tracker result carried
 		// beside the authoritative settlement, never a Managed authority failure
 		// kind, and never advice to repeat a Kernel mutation.
-		const contract = read("plugins/immune-brain/runtime/assurance/coordinator.ts");
+		const contract = readdirSync(join(ROOT, "plugins/immune-brain/runtime/assurance"))
+			.filter((name) => /^coordinator(_\w+)?\.ts$/.test(name))
+			.sort()
+			.map((name) => read(`plugins/immune-brain/runtime/assurance/${name}`))
+			.join("\n");
 		expect(contract).toContain("tracker observation failed after authoritative settlement");
 		expect(contract).not.toMatch(/tracker[^\n]*authority_kind/);
 		// The contract the agent actually reads states the separation, and no

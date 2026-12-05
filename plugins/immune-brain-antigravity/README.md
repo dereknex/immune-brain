@@ -22,7 +22,7 @@ git -C immune-brain pull --ff-only
 agy plugin install ./immune-brain/plugins/immune-brain-antigravity
 ```
 
-To try a pre-release build before promotion, check out `main` or install `plugins/immune-brain-antigravity/` from the `immune-brain@next` npm package.
+To try a pre-release build before promotion, install `plugins/immune-brain-antigravity/` from the `immune-brain@next` npm package. This directory's generated files are refreshed only by release commits, so on `main` they can lag the shared sources between releases.
 
 The npm package ships this directory as `plugins/immune-brain-antigravity/`. Existing
 installs of the former shared-root manifest must be reinstalled from this directory.

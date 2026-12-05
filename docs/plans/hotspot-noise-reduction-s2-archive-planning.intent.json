@@ -1,0 +1,32 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "hotspot-noise-reduction-s2-archive-planning",
+  "owner": "user",
+  "goal": "Archive terminal planning artifacts per D2 of docs/specs/hotspot-noise-reduction.spec.md: git mv every terminal docs/plans TaskIntent sidecar and terminal docs/specs Spec into the matching archive/ directory under docs/reference/planning-artifact-retention.md (SQLite TaskRecord terminality replacing the retired .imm/tasks record), keep every hotspot-noise-reduction artifact, non-terminal TaskIntent, test-referenced artifact and exemption in place, rewrite inbound links, and update the retention doc, counts and tests. .imm/audit is unchanged.",
+  "acceptance": [
+    {
+      "id": "S2-AC1",
+      "assertion": "Source U-3, CL-2; meets D2.1-D2.3 and SCN-2 in docs/specs/hotspot-noise-reduction.spec.md. Agreed seams: tests/retention-policy-consistency.test.ts, tests/planning-artifact-archival.test.ts, tests/stale-reference-ratchet.test.ts. Done looks like: the retention doc describes SQLite TaskRecord terminality and current counts, every archived artifact is a byte-preserving rename, and the stale-reference ratchet reports no unresolved reference beyond scripts/stale-reference-baseline.json. Negative: a dangling docs/specs/<name>.spec.md link left behind by a move fails the ratchet.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun test tests/retention-policy-consistency.test.ts tests/planning-artifact-archival.test.ts tests/stale-reference-ratchet.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 300000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S2-AC2",
+      "assertion": "Source U-3, CL-2; meets D2.2 and SCN-2 in docs/specs/hotspot-noise-reduction.spec.md. Done looks like: at most 40 files remain directly under docs/plans and at most 95 *.spec.md files remain directly under docs/specs. Negative control: docs/specs/hotspot-noise-reduction.spec.md and every docs/plans/hotspot-noise-reduction-*.intent.json are still at the top level, and nothing under .imm/audit changed relative to HEAD.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"p=$(find docs/plans -maxdepth 1 -type f | wc -l); s=$(find docs/specs -maxdepth 1 -type f -name '*.spec.md' | wc -l); echo \\\"plans=$p specs=$s\\\"; test \\\"$p\\\" -le 40 && test \\\"$s\\\" -le 95 && test -f docs/specs/hotspot-noise-reduction.spec.md && test \\\"$(ls docs/plans/hotspot-noise-reduction-*.intent.json | wc -l)\\\" -eq 8 && git diff --quiet HEAD -- .imm/audit\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 120000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    "CONTEXT.md",
+    "docs/adr",
+    "docs/plans",
+    "docs/reference/planning-artifact-retention.md",
+    "docs/specs",
+    "scripts/stale-reference-baseline.json",
+    "tests/planning-artifact-archival.test.ts",
+    "tests/retention-policy-consistency.test.ts",
+    "tests/stale-reference-ratchet.test.ts"
+  ],
+  "scope_size_reason": "Bulk git mv of ~266 sidecars and ~62 Specs into archive/ plus inbound link rewrites; directory entries bound the move set.",
+  "risk": "material",
+  "revision": 1
+}

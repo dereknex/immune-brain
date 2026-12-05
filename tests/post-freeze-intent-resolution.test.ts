@@ -8,9 +8,9 @@
 
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { readTaskIntent, parseTaskIntentV1, canonicalIntentHash } from "../plugins/immune-brain/runtime/kernel/intent";
 import { readSettledTaskEvidence, readAuditTaskPair, recoverKernelStoreFollowUps } from "../plugins/immune-brain/runtime/kernel/storage";
 import { seedKernelRunForTest } from "./fixtures/mutation-authority-test-seam";
@@ -58,6 +58,19 @@ function makeRepo(files: Record<string, string>): string {
 }
 
 const intentJson = `${JSON.stringify(INTENT, null, 2)}\n`;
+
+
+/** An adapter's source plus its split siblings (`<name>-*.ts` / `<name>_*.ts`). */
+function adapterSource(relativePath: string): string {
+	const absolute = resolve(relativePath);
+	const stem = basename(absolute, ".ts");
+	const siblings = readdirSync(dirname(absolute))
+		.filter((name) => name.endsWith(".ts") && (name.startsWith(`${stem}-`) || name.startsWith(`${stem}_`)))
+		.sort();
+	return [absolute, ...siblings.map((name) => join(dirname(absolute), name))]
+		.map((path) => readFileSync(path, "utf8"))
+		.join("\n");
+}
 
 describe("post-freeze TaskIntent resolution", () => {
 	test("resolves the archived sidecar when the active path is gone", () => {
@@ -157,13 +170,13 @@ describe("Host adapter intent resolution parity", () => {
 
 	for (const relativePath of adapters) {
 		test(`${relativePath} never reads the intent at the default path`, () => {
-			const source = readFileSync(resolve(relativePath), "utf8");
+			const source = adapterSource(relativePath);
 			const bare = source.match(/readTaskIntent\(\s*[A-Za-z_.]+\s*,\s*[A-Za-z_.]+\s*\)/g) ?? [];
 			expect({ relativePath, bare }).toEqual({ relativePath, bare: [] });
 		});
 
 		test(`${relativePath} resolves the sidecar from the TaskRecord`, () => {
-			const source = readFileSync(resolve(relativePath), "utf8");
+			const source = adapterSource(relativePath);
 			expect(source).toContain("intent_ref");
 		});
 	}

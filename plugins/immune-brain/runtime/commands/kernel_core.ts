@@ -1,0 +1,449 @@
+import type { JournalEntry, JournalReasonCode, TaskPhase } from "../kernel";
+import { KernelStoreSecurityError, readSecureProjectFile, readTaskRecordRaw, readWorkspaceStateRaw } from "../kernel";
+import { deriveAssuranceAuthorization } from "../kernel/assurance_projection";
+import { readBackendClaim } from "../kernel/backend_claim";
+import { projectTask, resolveProjectedRisk } from "../kernel/completion";
+import { canonicalIntentHash, parseProjectTaskIntent } from "../kernel/intent";
+import { floorMatchingScopeEntries, floorScopePrefixes, readRiskFloor } from "../kernel/risk_floor";
+import { currentRunId, localRunId, readAuditTaskPair, readSettledRunEvidence } from "../kernel/storage";
+import { auditEvidencePaths, auditRunRecordPath, inspectStorageLayout } from "../kernel/storage_paths";
+import type { TaskIntentV1, TaskRisk } from "../kernel/types";
+import { taskDeliveryIdentity } from "../workspace_scope";
+import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
+
+export interface KernelCommandResult {
+	stdout: string;
+	stderr: string;
+	returncode: number;
+}
+
+export interface KernelExecution {
+	result: KernelCommandResult;
+	journal: Omit<JournalEntry, "contract" | "timestamp">;
+}
+
+export function jsonResult(payload: unknown, returncode = 0): KernelCommandResult {
+	return {
+		stdout: `${JSON.stringify(payload, null, 2)}\n`,
+		stderr: "",
+		returncode,
+	};
+}
+
+export function errorResult(code: string, message: string, returncode: number): KernelCommandResult {
+	return jsonResult({ error: { code, message } }, returncode);
+}
+
+export function journalFor(
+	command: string,
+	phase: TaskPhase | null,
+	result: JournalEntry["result"],
+	reasonCode: JournalReasonCode,
+	taskId: string | null,
+	recoveryHint: string | null,
+	userIntervention = false,
+): Omit<JournalEntry, "contract" | "timestamp"> {
+	return {
+		task_id: taskId,
+		command,
+		entry_phase: phase,
+		result,
+		reason_code: reasonCode,
+		recovery_hint: recoveryHint,
+		planner_reentry: false,
+		user_intervention: userIntervention,
+	};
+}
+
+export function sourceFailure(command: string, error: unknown): KernelExecution {
+	const message = error instanceof Error ? error.message : String(error);
+	const code: JournalReasonCode = message.startsWith("source_missing:")
+		? "source_missing"
+		: error instanceof KernelStoreSecurityError
+			? "source_invalid"
+			: "source_read_failed";
+	return {
+		result: errorResult(code, message, 1),
+		journal: journalFor(
+			command,
+			null,
+			"rejected",
+			code,
+			null,
+			"Resolve the reported storage or legacy-reader condition before retrying.",
+		),
+	};
+}
+
+/**
+ * `status --json` is strictly read-only and reports layout facts plus Kernel
+ * ownership facts. It never projects the archived v3 Ledger as current
+ * authority; `audit --legacy` is the only legacy reader.
+ */
+export function runStatus(root: string): KernelExecution {
+	try {
+		const layout = inspectStorageLayout(root);
+		const claim = readBackendClaim(root);
+		const workspace = readWorkspaceOwner(root);
+		return {
+			result: jsonResult({
+				contract: "assurance_kernel/status/v1",
+				layout,
+				kernel: {
+					claim: claim
+						? {
+								task_id: claim.task_id,
+								lifecycle_status: claim.lifecycle_status,
+							}
+						: null,
+					workspace: { current_working: workspace },
+				},
+			}),
+			journal: journalFor(
+				"status",
+				null,
+				layout.layout === "ready" || layout.layout === "migration_uncommitted" ? "ok" : "escalated",
+				layout.layout === "ready" ? "command_ok" : "source_invalid",
+				null,
+				layout.reason,
+			),
+		};
+	} catch (error) {
+		return sourceFailure("status", error);
+	}
+}
+
+export const UNOBSERVABLE = {
+	capability: "unobservable",
+	rehearsal: "unobservable",
+	cas_holder: "unobservable",
+} as const;
+
+export const RISK_ORDER: Record<TaskRisk, number> = {
+	routine: 0,
+	material: 1,
+	critical: 2,
+};
+
+export function readWorkspaceOwner(root: string): string | null {
+	try {
+		return readWorkspaceStateRaw(root).state.current_working;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * `inspect --json` is a read-only Inspect Projection. It never journals,
+ * never takes a Kernel store lock, and never becomes authority.
+ */
+export interface InspectTarget {
+	task_id: string | null;
+	run_id: string | null;
+}
+
+export function runInspect(root: string, target: InspectTarget = { task_id: null, run_id: null }): KernelExecution {
+	try {
+		const layout = inspectStorageLayout(root);
+		const claim = readBackendClaim(root);
+		const workspace = readWorkspaceOwner(root);
+		const kernel = {
+			claim: claim
+				? {
+						task_id: claim.task_id,
+						lifecycle_status: claim.lifecycle_status,
+					}
+				: null,
+			workspace: { current_working: workspace },
+		};
+		const floor = readRiskFloor(root);
+		const idleRisk = {
+			declared: null as TaskRisk | null,
+			resolved: null as TaskRisk | null,
+			floor_prefixes: floorScopePrefixes(floor),
+			floor_invalid: floor.invalid,
+			floor_applied: false,
+			matching_scope_entries: [] as string[],
+			routine_classes: null as string[] | null,
+			outside_routine_allowlist: [] as string[],
+		};
+		const ok = layout.layout === "ready" || layout.layout === "migration_uncommitted";
+		// A named task without an active claim, or an explicit run, reads settled
+		// audit evidence: read-only, lock-free, journal-free (BR-DEC-5).
+		if (target.task_id !== null && (target.run_id !== null || !claim || claim.task_id !== target.task_id))
+			return runInspectAudit(root, target.task_id, target.run_id, { layout, kernel, risk: idleRisk });
+		if (!claim || !ok || layout.layout !== "ready") {
+			return {
+				result: jsonResult({
+					contract: "assurance_kernel/inspect/v1",
+					layout,
+					kernel,
+					assurance: null,
+					risk: idleRisk,
+					unobservable: UNOBSERVABLE,
+				}),
+				journal: journalFor(
+					"inspect",
+					null,
+					ok ? "ok" : "escalated",
+					layout.layout === "ready" ? "command_ok" : "source_invalid",
+					null,
+					layout.reason,
+				),
+			};
+		}
+		let recordRead: ReturnType<typeof readTaskRecordRaw>;
+		try {
+			recordRead = readTaskRecordRaw(root, claim.task_id);
+		} catch (error) {
+			return sourceFailure("inspect", error);
+		}
+		if (!recordRead.record) {
+			return {
+				result: errorResult(
+					"source_read_failed",
+					`task ${claim.task_id} has no TaskRecord`,
+					1,
+				),
+				journal: journalFor(
+					"inspect",
+					null,
+					"rejected",
+					"source_read_failed",
+					claim.task_id,
+					"Resolve the claimed TaskRecord before retrying inspect.",
+				),
+			};
+		}
+		const record = recordRead.record;
+		let declared: TaskRisk;
+		let intent: TaskIntentV1;
+		try {
+			const raw = JSON.parse(
+				readSecureProjectFile(root, record.intent_ref.path),
+			) as { risk?: unknown };
+			if (raw.risk !== "routine" && raw.risk !== "material" && raw.risk !== "critical")
+				throw new Error(`intent.risk is unreadable for ${claim.task_id}`);
+			declared = raw.risk;
+			intent = parseProjectTaskIntent(root, raw, record.intent_snapshot);
+			if (canonicalIntentHash(intent) !== record.intent_ref.content_hash)
+				throw new Error("TaskIntent sidecar does not match TaskRecord content hash");
+		} catch (error) {
+			return sourceFailure("inspect", error);
+		}
+		const workspaceState = readWorkspaceStateRaw(root);
+		let identity;
+		try {
+			identity = taskDeliveryIdentity(root, record);
+		} catch (error) {
+			return sourceFailure("inspect", error);
+		}
+		const diffHash = identity.diff_hash;
+		const changedPaths = identity.changed_paths;
+		const decision = projectTask(intent, record, diffHash, record.intent_ref.content_hash, changedPaths, floor);
+		const openUserDecisions = record.findings.filter(
+			(finding) => finding.kind === "unresolved_user_decision" && finding.status === "open",
+		);
+		const openUserDecisionCount = openUserDecisions.length;
+		const resolved = resolveProjectedRisk(intent, changedPaths, floor);
+		return {
+			result: jsonResult({
+				contract: "assurance_kernel/inspect/v1",
+				layout,
+				kernel,
+				assurance: {
+					contract: "assurance_kernel/assurance_projection/v1",
+					task_id: claim.task_id,
+					error: null,
+					claim: kernel.claim,
+					projection: {
+						record_revision: recordRead.revision,
+						workspace_revision: workspaceState.revision,
+						intent_revision: intent.revision,
+						intent_content_hash: record.intent_ref.content_hash,
+						diff_hash: diffHash,
+						lifecycle: record.lifecycle,
+						artifact_state: record.artifact_state,
+						risk: resolved,
+						next_obligation: decision.next_obligation,
+						fresh_acceptance_ids: decision.fresh_acceptance_ids,
+						missing_acceptance_ids: decision.missing_acceptance_ids,
+						stale_attestation_ids: decision.stale_attestation_ids,
+						fresh_approval_kinds: [],
+						missing_approval_kinds: decision.missing_approval_kinds,
+						blocking_finding_ids: decision.blocking_finding_ids,
+						unresolved_user_decision_ids: decision.unresolved_user_decision_ids,
+						replan_required_ids: decision.replan_required_ids,
+						independence_violations: decision.independence_violations,
+						open_user_decision_count: openUserDecisionCount,
+						unresolved_user_decisions: openUserDecisions.map((finding) => ({
+							id: finding.id,
+							summary: finding.summary,
+							acceptance_id: finding.acceptance_id ?? null,
+						})),
+						completion_ready: decision.complete,
+						authorization: deriveAssuranceAuthorization({
+							next_obligation: decision.next_obligation,
+							open_user_decision_count: openUserDecisionCount,
+						}),
+					},
+				},
+				risk: {
+					declared,
+					resolved,
+					floor_prefixes: floorScopePrefixes(floor),
+					floor_invalid: floor.invalid,
+					floor_applied: RISK_ORDER[resolved] > RISK_ORDER[declared],
+					matching_scope_entries: floorMatchingScopeEntries(intent.scope_hint, floor),
+					routine_classes: null as string[] | null,
+					outside_routine_allowlist: [] as string[],
+				},
+				unobservable: UNOBSERVABLE,
+				...(target.task_id !== null ? { audit: null } : {}),
+			}),
+			journal: journalFor("inspect", null, "ok", "command_ok", claim.task_id, null),
+		};
+	} catch (error) {
+		return sourceFailure("inspect", error);
+	}
+}
+
+export const RUN_ID_PATTERN = /^run-[A-Za-z0-9-]+$/;
+
+/**
+ * Settled audit verification for `inspect --task <id> [--run <run-id>]`.
+ * The run is the explicit `--run`, else the local terminal run when the store
+ * already exists (never created here), else the single run directory the audit
+ * tree holds. `readAuditTaskPair` validates `.imm/audit/` pairs first; when
+ * absent (`audit_export: "local"` default), read-only SQLite fallback answers
+ * through `readSettledRunEvidence`.
+ */
+export function runInspectAudit(
+	root: string,
+	taskId: string,
+	explicitRunId: string | null,
+	base: { layout: unknown; kernel: unknown; risk: unknown },
+): KernelExecution {
+	const failure = (code: string, message: string): KernelExecution => ({
+		result: errorResult(code, message, 1),
+		journal: journalFor("inspect", null, "rejected", "source_invalid", taskId, null),
+	});
+	let runId = explicitRunId;
+	if (runId === null) {
+		try {
+			const local = localRunId(root, taskId);
+			if (local !== null && local !== currentRunId(root, taskId)) runId = local;
+		} catch {
+			runId = null;
+		}
+	}
+	let pair: ReturnType<typeof readAuditTaskPair>;
+	try {
+		pair = readAuditTaskPair(root, taskId, runId ?? undefined);
+	} catch (error) {
+		return failure("task_audit_invalid", error instanceof Error ? error.message : String(error));
+	}
+	if (pair) {
+		const recordPath = runId !== null ? auditRunRecordPath(taskId, runId) : auditEvidencePaths(root, taskId).record;
+		const auditDir = dirname(recordPath);
+		const dirName = auditDir.slice(auditDir.lastIndexOf("/") + 1);
+		const record = pair.record as { lifecycle?: string; phase?: string; intent_ref?: { content_hash?: string }; confirmation_source?: string };
+		return {
+			result: jsonResult({
+				contract: "assurance_kernel/inspect/v1",
+				layout: base.layout,
+				kernel: base.kernel,
+				assurance: null,
+				risk: base.risk,
+				unobservable: UNOBSERVABLE,
+				audit: {
+					valid: true,
+					source: "git",
+					task_id: taskId,
+					run_id: runId ?? (RUN_ID_PATTERN.test(dirName) ? dirName : null),
+					lifecycle: record.lifecycle ?? record.phase ?? null,
+					audit_dir: auditDir,
+					intent_content_hash: record.intent_ref?.content_hash ?? null,
+					final_record_hash: pair.proof.final_record_hash,
+					confirmation_source: record.confirmation_source ?? null,
+				},
+			}),
+			journal: journalFor("inspect", null, "ok", "command_ok", taskId, null),
+		};
+	}
+
+	let settled: ReturnType<typeof readSettledRunEvidence>;
+	try {
+		settled = readSettledRunEvidence(root, taskId, explicitRunId ?? undefined);
+	} catch (error) {
+		return failure("task_audit_invalid", error instanceof Error ? error.message : String(error));
+	}
+	if (!settled) return failure("task_audit_missing", `no settled audit evidence for task ${taskId}`);
+	const record = settled.record as { intent_ref?: { content_hash?: string }; confirmation_source?: string };
+	return {
+		result: jsonResult({
+			contract: "assurance_kernel/inspect/v1",
+			layout: base.layout,
+			kernel: base.kernel,
+			assurance: null,
+			risk: base.risk,
+			unobservable: UNOBSERVABLE,
+			audit: {
+				valid: true,
+				source: "sqlite",
+				task_id: taskId,
+				run_id: settled.run_id,
+				lifecycle: settled.lifecycle,
+				audit_dir: null,
+				intent_content_hash: record.intent_ref?.content_hash ?? null,
+				final_record_hash: settled.proof.final_record_hash,
+				confirmation_source: record.confirmation_source ?? null,
+			},
+		}),
+		journal: journalFor("inspect", null, "ok", "command_ok", taskId, null),
+	};
+}
+
+export const INTENT_SIDECAR_PREFIX = "docs/plans/";
+
+export const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+export function intentSidecarPath(taskId: string): string {
+	if (!TASK_ID_PATTERN.test(taskId))
+		throw new Error("task id must match [A-Za-z0-9][A-Za-z0-9._-]{0,127}");
+	return `${INTENT_SIDECAR_PREFIX}${taskId}.intent.json`;
+}
+
+/**
+ * Bounded synchronous stdin read, used ONLY by the exact
+ * `intent author <path> --stdin` branch. Help, validation, and all pre-existing
+ * imm-kernel commands never read file descriptor 0.
+ */
+export function readBoundedStdin(maxBytes: number): string {
+	const bytes = readFileSync(0);
+	if (bytes.byteLength > maxBytes)
+		throw new Error(`candidate exceeds the ${maxBytes} byte TaskIntent bound`);
+	return bytes.toString("utf8");
+}
+
+export function intentActiveOwner(root: string): { kernel: boolean; v3: boolean } {
+	let kernelOwner = false;
+	let v3Owner = false;
+	try {
+		const claim = readBackendClaim(root);
+		kernelOwner = claim !== null;
+	} catch {
+		kernelOwner = false;
+	}
+	try {
+		const state = JSON.parse(
+			readSecureProjectFile(root, ".imm/memory/current_iteration.json"),
+		) as Record<string, unknown>;
+		if (typeof state.runtime_status === "string" && state.runtime_status !== "idle")
+			v3Owner = true;
+	} catch {
+		// No readable v3 Ledger means no v3 owner.
+	}
+	return { kernel: kernelOwner, v3: v3Owner };
+}

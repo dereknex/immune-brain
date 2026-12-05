@@ -23,7 +23,6 @@ function flat(rel: string): string {
 
 const LOOP = `${PLUGIN}/dist/drive.md`;
 const BATCH = `${PLUGIN}/dist/drive-batch.md`;
-const BATCH_MIRROR = "plugins/immune-brain-antigravity/dist/drive-batch.md";
 const LOADER = `${PLUGIN}/skills/drive/SKILL.md`;
 const EXECUTOR_SOURCE = `${PLUGIN}/runtime/prompts/executor.md`;
 const EXECUTOR_MIRROR = `${PLUGIN}/dist/role-prompts/executor.md`;
@@ -92,7 +91,6 @@ describe("Delivery Evidence is rework-only (CT-S4-A1)", () => {
 describe("batch, Lane and Herdr sections are retired with their contract (retire-unattended-batch D4)", () => {
 	test("the batch contract is neither shipped nor routed from the drive Skill", () => {
 		expect(existsSync(resolve(ROOT, BATCH))).toBe(false);
-		expect(existsSync(resolve(ROOT, BATCH_MIRROR))).toBe(false);
 		expect(PACKAGED_CONTRACT_ENTRIES.find((candidate) => candidate.packaged === "drive-batch.md")).toBeUndefined();
 		expect(read(LOADER)).not.toContain("drive-batch.md");
 		expect(read(LOOP)).not.toContain("drive-batch.md");

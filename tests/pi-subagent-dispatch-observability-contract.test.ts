@@ -94,13 +94,11 @@ describe("authority review cli contract", () => {
 	const canonical = "docs/reference/subagent-dispatch-protocol.md";
 	const mirrors = [
 		"plugins/immune-brain/dist/docs/reference/subagent-dispatch-protocol.md",
-		"plugins/immune-brain-antigravity/dist/docs/reference/subagent-dispatch-protocol.md",
 	];
 
 	test("the drive contracts run the Review session and name the missing-profile stop", () => {
 		for (const path of [
 			"plugins/immune-brain/dist/drive.md",
-			"plugins/immune-brain-antigravity/dist/drive.md",
 		]) {
 			const contract = read(path);
 			expect({ path, statement: contract.includes("review_session") }).toEqual({ path, statement: true });

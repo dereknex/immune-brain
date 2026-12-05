@@ -1,7 +1,7 @@
 // Pi-only Kernel routing Skill contract.
 
 import { describe, expect, test } from "bun:test";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { INTERNAL_SKILL_NAMES } from "./helpers/public-skills";
 
@@ -10,6 +10,14 @@ const SKILLS = join(ROOT, "plugins/immune-brain/skills");
 
 function read(rel: string): string {
 	return readFileSync(join(ROOT, rel), "utf8");
+}
+
+// commands/kernel.ts is a facade; read it together with its kernel_* split modules.
+function kernelCommandSource(): string {
+	const dir = join(ROOT, "plugins/immune-brain/runtime/commands");
+	return ["kernel.ts", ...readdirSync(dir).filter((name) => name.startsWith("kernel_") && name.endsWith(".ts")).sort()]
+		.map((name) => readFileSync(join(dir, name), "utf8"))
+		.join("\n");
 }
 
 describe("drive Kernel routing contract", () => {
@@ -34,7 +42,7 @@ describe("drive Kernel routing contract", () => {
 	});
 	test("descriptor validation never executes a descriptor before QA", () => {
 		const guide = read("plugins/immune-brain/USER_GUIDE.md");
-		const kernelCommand = read("plugins/immune-brain/runtime/commands/kernel.ts");
+		const kernelCommand = kernelCommandSource();
 		expect(guide).toContain("只在后置 QA");
 		expect(kernelCommand).toContain("parseVerificationDescriptor(item.verification)");
 		expect(kernelCommand).not.toContain("descriptor_rehearsal");

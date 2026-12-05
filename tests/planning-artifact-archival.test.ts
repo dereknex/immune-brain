@@ -146,6 +146,23 @@ describe("planning artifact archival", () => {
     expect(exemptionMissing).toEqual([]);
   });
 
+  test("a Spec bound by a top-level sidecar scope_hint stays at its active path", () => {
+    // The Kernel reads a bound Spec only from docs/specs/<name>.spec.md; archiving it
+    // while its sidecar stays live strands the binding (freeze fails source_missing).
+    const plansDir = join(REPO_ROOT, "docs/plans");
+    const stranded: string[] = [];
+    for (const entry of readdirSync(plansDir)) {
+      if (!entry.endsWith(".intent.json")) continue;
+      const intent = JSON.parse(readFileSync(join(plansDir, entry), "utf8")) as { scope_hint?: unknown };
+      const scope = Array.isArray(intent.scope_hint) ? intent.scope_hint : [];
+      for (const path of scope) {
+        if (typeof path !== "string" || !/^docs\/specs\/[^/]+\.spec\.md$/.test(path)) continue;
+        if (!existsSync(join(REPO_ROOT, path))) stranded.push(`docs/plans/${entry} -> ${path}`);
+      }
+    }
+    expect(stranded).toEqual([]);
+  });
+
   test("prose Plans are archived, none remain in docs/plans", () => {
     const plansDir = join(REPO_ROOT, "docs/plans");
     // active prose Plans: any .md under docs/plans not in archive
@@ -216,9 +233,9 @@ describe("planning artifact archival", () => {
       }
     }
     expect(violations).toEqual([]);
-    // sanity: archived holds at least the terminal count we expect (102 + prior 82 = 184)
+    // sanity: archived holds at least the terminal count after hotspot-noise-reduction S2 (296 + 82 = 378)
     const archivedSpecs = listFiles(join(specsDir, "archive"), ".spec.md");
-    expect(archivedSpecs.length).toBeGreaterThanOrEqual(184);
+    expect(archivedSpecs.length).toBeGreaterThanOrEqual(378);
     // ensure pinned spec is either active or archived (dual-path) and undetermined set is non-empty
     const pinnedCandidates = ["docs/specs/opencode-native-plugin.spec.md", "docs/specs/archive/opencode-native-plugin.spec.md"];
     expect(pinnedCandidates.some((p) => existsSync(join(REPO_ROOT, p)))).toBe(true);

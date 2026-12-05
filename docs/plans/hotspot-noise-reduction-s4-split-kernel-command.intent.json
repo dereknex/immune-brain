@@ -1,0 +1,35 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "hotspot-noise-reduction-s4-split-kernel-command",
+  "owner": "user",
+  "goal": "Split commands/kernel.ts (behavior-preserving refactor) per D3-D8 (S4) of docs/specs/hotspot-noise-reduction.spec.md: keep plugins/immune-brain/runtime/commands/kernel.ts as a facade that preserves every current export and entry behavior, move implementation into flat prefixed siblings matching plugins/immune-brain/runtime/commands/kernel_*.ts, keep every file at most 1000 lines, change no behavior, and add a patch changeset.",
+  "acceptance": [
+    {
+      "id": "S4-AC1",
+      "assertion": "Source U-1, CL-4; meets D3-D8.2 in docs/specs/hotspot-noise-reduction.spec.md. Done looks like: plugins/immune-brain/runtime/commands/kernel.ts and every sibling matching plugins/immune-brain/runtime/commands/kernel_*.ts are at most 1000 lines each. Negative: the check fails when no sibling exists or when any one file exceeds 1000 lines.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"set -- plugins/immune-brain/runtime/commands/kernel_*.ts; test -f \\\"$1\\\" || { echo \\\"no split sibling matches plugins/immune-brain/runtime/commands/kernel_*.ts\\\"; exit 1; }; for f in plugins/immune-brain/runtime/commands/kernel.ts \\\"$@\\\"; do n=$(wc -l < \\\"$f\\\"); test \\\"$n\\\" -le 1000 || { echo \\\"$f has $n lines\\\"; exit 1; }; done\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 60000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S4-AC2",
+      "assertion": "Source U-1, CL-4; meets D3-D8.1, D3-D8.3 and D3-D8.5 in docs/specs/hotspot-noise-reduction.spec.md. Agreed seams: tests/kernel-intent-authoring.test.ts tests/kernel-intent-validation.test.ts tests/kernel-inspect.test.ts tests/no-touch-paths.test.ts tests/pi-canary-package-boundary.test.ts. Done looks like: these existing behavioral tests pass unchanged in their assertions on behavior (only module-path pins may be updated to a new sibling path), proving no behavior, error-text or ordering change.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun test tests/kernel-intent-authoring.test.ts tests/kernel-intent-validation.test.ts tests/kernel-inspect.test.ts tests/no-touch-paths.test.ts tests/pi-canary-package-boundary.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 600000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S4-AC3",
+      "assertion": "Source U-1, CL-4; meets D3-D8.1, D3-D8.4 and D3-D8.6 in docs/specs/hotspot-noise-reduction.spec.md. Done looks like: the TypeScript project typechecks with every existing importer of plugins/immune-brain/runtime/commands/kernel.ts unchanged, the generated Claude MCP bundle is current, and npm pack lists at least one runtime/commands/kernel_*.ts sibling. Negative: a dropped facade export fails typecheck at its importer.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun run typecheck && bun scripts/build-claude-plugin.ts --check && npm pack --dry-run --ignore-scripts --json | grep -q 'runtime/commands/kernel_'\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 600000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    ".changeset/hotspot-noise-reduction-s4.md",
+    "docs/plans/hotspot-noise-reduction-s4-split-kernel-command.intent.json",
+    "docs/specs/hotspot-noise-reduction.spec.md",
+    "package.json",
+    "plugins/immune-brain/dist/claude/mcp-server.mjs",
+    "plugins/immune-brain/runtime/commands/kernel.ts",
+    "plugins/immune-brain/runtime/commands/kernel_*.ts",
+    "tests/pi-canary-package-boundary.test.ts"
+  ],
+  "risk": "routine",
+  "revision": 1
+}

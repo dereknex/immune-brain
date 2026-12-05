@@ -618,10 +618,11 @@ describe("review tree guard", () => {
 
 	test("missing reviewed-tree snapshot surfaces the failure cause in review_tree_changed", async () => {
 		const root = reviewRepo();
+		const base = gitIn(root, ["branch", "--show-current"]).trim();
 		gitIn(root, ["checkout", "-qb", "side"]);
 		writeFileSync(join(root, "src.ts"), "export const value = 2;\n");
 		gitIn(root, ["commit", "-qam", "side"]);
-		gitIn(root, ["checkout", "-q", "main"]);
+		gitIn(root, ["checkout", "-q", base]);
 		writeFileSync(join(root, "src.ts"), "export const value = 3;\n");
 		gitIn(root, ["commit", "-qam", "main"]);
 		try { gitIn(root, ["merge", "side"]); } catch { /* leave unmerged conflict so stash create fails */ }

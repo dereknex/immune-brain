@@ -1,0 +1,34 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "hotspot-noise-reduction-s5-split-coordinator",
+  "owner": "user",
+  "goal": "Split assurance/coordinator.ts (behavior-preserving refactor) per D3-D8 (S5) of docs/specs/hotspot-noise-reduction.spec.md: keep plugins/immune-brain/runtime/assurance/coordinator.ts as a facade that preserves every current export and entry behavior, move implementation into flat prefixed siblings matching plugins/immune-brain/runtime/assurance/coordinator_*.ts, keep every file at most 1000 lines, change no behavior, and add a patch changeset.",
+  "acceptance": [
+    {
+      "id": "S5-AC1",
+      "assertion": "Source U-1, CL-4; meets D3-D8.2 in docs/specs/hotspot-noise-reduction.spec.md. Done looks like: plugins/immune-brain/runtime/assurance/coordinator.ts and every sibling matching plugins/immune-brain/runtime/assurance/coordinator_*.ts are at most 1000 lines each. Negative: the check fails when no sibling exists or when any one file exceeds 1000 lines.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"set -- plugins/immune-brain/runtime/assurance/coordinator_*.ts; test -f \\\"$1\\\" || { echo \\\"no split sibling matches plugins/immune-brain/runtime/assurance/coordinator_*.ts\\\"; exit 1; }; for f in plugins/immune-brain/runtime/assurance/coordinator.ts \\\"$@\\\"; do n=$(wc -l < \\\"$f\\\"); test \\\"$n\\\" -le 1000 || { echo \\\"$f has $n lines\\\"; exit 1; }; done\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 60000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S5-AC2",
+      "assertion": "Source U-1, CL-4; meets D3-D8.1, D3-D8.3 and D3-D8.5 in docs/specs/hotspot-noise-reduction.spec.md. Agreed seams: tests/host-neutral-assurance-coordinator.test.ts tests/cli-review-dispatch.test.ts tests/qa-prepare-diagnostics.test.ts tests/shared-deterministic-qa.test.ts tests/runtime-layering-boundary.test.ts. Done looks like: these existing behavioral tests pass unchanged in their assertions on behavior (only module-path pins may be updated to a new sibling path), proving no behavior, error-text or ordering change.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun test tests/host-neutral-assurance-coordinator.test.ts tests/cli-review-dispatch.test.ts tests/qa-prepare-diagnostics.test.ts tests/shared-deterministic-qa.test.ts tests/runtime-layering-boundary.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 600000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S5-AC3",
+      "assertion": "Source U-1, CL-4; meets D3-D8.1, D3-D8.4 and D3-D8.6 in docs/specs/hotspot-noise-reduction.spec.md. Done looks like: the TypeScript project typechecks with every existing importer of plugins/immune-brain/runtime/assurance/coordinator.ts unchanged, the generated Claude MCP bundle is current. Negative: a dropped facade export fails typecheck at its importer.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun run typecheck && bun scripts/build-claude-plugin.ts --check\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 600000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    ".changeset/hotspot-noise-reduction-s5.md",
+    "docs/plans/hotspot-noise-reduction-s5-split-coordinator.intent.json",
+    "docs/specs/hotspot-noise-reduction.spec.md",
+    "plugins/immune-brain/dist/claude/mcp-server.mjs",
+    "plugins/immune-brain/runtime/assurance/coordinator.ts",
+    "plugins/immune-brain/runtime/assurance/coordinator_*.ts",
+    "tests/host-neutral-assurance-coordinator.test.ts"
+  ],
+  "risk": "material",
+  "revision": 1
+}

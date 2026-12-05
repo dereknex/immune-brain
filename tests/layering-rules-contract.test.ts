@@ -6,7 +6,6 @@ import { DIST_DOC_ENTRIES } from "../scripts/dist-sync-manifest.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REFERENCE = "docs/reference/layering-rules.md";
-const ANTIGRAVITY = "plugins/immune-brain-antigravity";
 const PLUGIN = "plugins/immune-brain";
 
 function read(path: string): string {
@@ -76,7 +75,6 @@ describe("layering reference", () => {
 
 	it("keeps the packaged copies byte-equal and in the mirror manifest", () => {
 		expect(read(`${PLUGIN}/dist/docs/reference/layering-rules.md`)).toBe(reference);
-		expect(read(`${ANTIGRAVITY}/dist/docs/reference/layering-rules.md`)).toBe(reference);
 		expect(DIST_DOC_ENTRIES).toContainEqual({ rel: "reference/layering-rules.md", mode: "mirror" });
 	});
 
@@ -114,7 +112,6 @@ describe("layering planner contract", () => {
 			expect(flags).toContain(flag);
 		}
 		expect(between(planner, "### Verification Descriptor Discipline", "\n## ")).not.toContain("done-looks-like");
-		expect(read(`${ANTIGRAVITY}/dist/draw-up.md`)).toBe(planner);
 	});
 });
 
@@ -149,9 +146,6 @@ describe("layering executor contract", () => {
 	it("keeps every packaged copy byte-equal to its source", () => {
 		const copies: Array<[string, string]> = [
 			[`${PLUGIN}/dist/role-prompts/executor.md`, `${PLUGIN}/runtime/prompts/executor.md`],
-			[`${ANTIGRAVITY}/dist/role-prompts/executor.md`, `${PLUGIN}/runtime/prompts/executor.md`],
-			[`${ANTIGRAVITY}/runtime/prompts/executor.md`, `${PLUGIN}/runtime/prompts/executor.md`],
-			[`${ANTIGRAVITY}/dist/drive.md`, `${PLUGIN}/dist/drive.md`],
 		];
 		for (const [copy, source] of copies) expect(read(copy)).toBe(read(source));
 	});

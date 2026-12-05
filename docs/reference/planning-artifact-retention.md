@@ -14,15 +14,18 @@ and no normative role. Only terminal artifacts are archived. Archival is a
 ### Specs
 
 A spec under `docs/specs/<name>.spec.md` is terminal when either signal holds
-over the full `docs/plans/archive/` corpus (349 archived Plans as of this slice):
+over the full `docs/plans/archive/` corpus (274 archived prose Plans and 419 archived TaskIntent sidecars as of `hotspot-noise-reduction` S2):
 
 - **S1 filename**: normalized spec name (strip `.spec.md`, strip `.spec`) is a
   substring of a normalized archived plan name (strip `-plan` / `.plan` and
   `.md`). Example: spec `2026-08-05-risk-tiered-workflow-execution` is contained
   in plan `2026-08-05-001-refactor-risk-tiered-workflow-execution`.
-- **S2 citation**: plan text contains the literal path `docs/specs/<name>.spec.md`.
+- **S2 citation**: archived plan or archived TaskIntent sidecar text contains the
+  literal path `docs/specs/<name>.spec.md`.
+- **S3 sidecar identity**: an archived TaskIntent sidecar has the exact task id
+  `<name>`; a Spec whose same-named sidecar is archived must be archived with it.
 
-`terminal(spec) := S1(spec) ∨ S2(spec)` — the union is the authority.
+`terminal(spec) := S1(spec) ∨ S2(spec) ∨ S3(spec)` — the union is the authority.
 Neither signal alone suffices (filename-only 113 vs citation-only 117 of 206 in
 the original measurement; union 148–150). Whatever the union leaves undetermined
 `U = activeSpecs \ union(S1,S2)` is enumerated explicitly and stays in
@@ -31,13 +34,31 @@ the original measurement; union 148–150). Whatever the union leaves undetermin
 ### Plans and TaskIntent Sidecars
 
 - **TaskIntent sidecars** under `docs/plans/<task-id>.intent.json` are terminal
-  when `.imm/tasks/<task-id>.json` is `done`/`stopped`, or when no record exists
+  when the TaskRecord for `<task-id>` in `.imm/state/kernel.sqlite` (table
+  `runs`, column `state`) is `done`/`stopped`, or when no record exists
   but an implementing commit touches a non-planning `scope_hint` path (commits
   touching only `docs/plans/`, `docs/reference/v4-roadmap-taskintent-drafts.md`,
   or `tests/planning-artifact-archival.test.ts` do not count).
 - **Prose Plans** (`docs/plans/*.md` / `*.plan.md`) are historical; all 29 were
   archived by `2026-08-20-005` and `docs/plans/*.md` is now empty (canary
   `.intent.json` fixtures excluded). No active prose Plan remains.
+
+## Archival Record
+
+`hotspot-noise-reduction` S2 applied these signals to the current corpus:
+245 terminal TaskIntent sidecars moved to `docs/plans/archive/` and
+82 terminal Specs moved to `docs/specs/archive/`, every move a byte-preserving
+`R100` rename. Left in place by rule: canary `.intent.json` fixtures, the
+routing-policy file, every artifact of an in-flight Initiative, any TaskIntent
+whose TaskRecord is `active`, and any artifact referenced by path from `tests/`, `scripts/` or runtime source,
+any Spec a test reads by building its `docs/specs/` path from the bare name
+(together with its same-named sidecar, so S3 stays consistent), any Spec bound
+by the `scope_hint` of a sidecar that stays at the top level (the Kernel reads a
+bound Spec only from its active path), and any sidecar whose archival would add a task to the
+terminal-evidence loss baseline guarded by `tests/task-record-durability.test.ts`. A terminal Spec whose only live inbound link sits in a
+document outside the archival change also stays in place. Live citations in
+`docs/adr/` and in remaining Specs were rewritten to the archive path; relative
+links inside moved files are left byte-identical (I1) and may no longer resolve.
 
 ## Invariants Preserved
 

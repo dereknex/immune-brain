@@ -5,7 +5,7 @@ status: accepted
 # Deterministic QA Runs In Place
 
 Accepted on 2026-10-13 by the repository owner (user decisions U1, U2, U7 and
-U8 in `docs/specs/host-owned-environment.spec.md`), for Issue #228.
+U8 in `docs/specs/archive/host-owned-environment.spec.md`), for Issue #228.
 
 ## Context
 

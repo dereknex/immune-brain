@@ -1,0 +1,328 @@
+import { CliReviewHost } from "../assurance/cli_review";
+import { AssuranceCoordinator, type AssuranceCoordinatorPorts, type HostContext, projectTaskStatus } from "../assurance/coordinator";
+import type { AssuranceHostPort } from "../assurance/host_port";
+import { runDeterministicQa } from "../assurance/qa";
+import { reconcileReviewRefs } from "../assurance/review_evidence";
+import type { SettleCommitResult } from "../assurance/workflow_autocommit";
+import { projectAssurance, type ReworkChoice, type ReworkExitsReadiness } from "../kernel/assurance_projection";
+import { createMutationAuthorityRegistry, type MutationAuthorityRegistry } from "../kernel/authority_port";
+import { readBackendClaim } from "../kernel/backend_claim";
+import { createCanaryApplication } from "../kernel/canary_application";
+import { createEnrollmentAuthorityRegistry } from "../kernel/enrollment_authority";
+import { readTaskRecordRaw } from "../kernel/storage";
+import { inspectStorageLayout } from "../kernel/storage_paths";
+import { evaluateNativeGate, isPrivilegedOperation, NativeAuthorityError, type NativeConfirmationInput, type NativeConfirmationPort, type NativeConfirmationResult } from "./interaction";
+import { ConfirmationPreviewSignal, classifySerialHaltFromResult, diffSnapshotOf, executeOrdinaryKernelOperation, nextScopeDiffProvider, readTaskIntentForRecord, throwIfCancelled, type HostKind, type HostProbe, type HostRuntimeOptions, type HostRuntimeProfile, type SerialInitiativeSession, type SerialInitiativeSessionSummary, type ToolMeta } from "./runtime_support";
+
+/**
+ * One Host's adapter runtime. Every host-neutral step — Kernel operations and
+ * native gate plumbing — lives here; the adapter supplies a
+ * `HostRuntimeProfile` and composes an instance.
+ */
+export abstract class HostRuntimeBase {
+	protected readonly parentHost: HostKind;
+	readonly host: AssuranceHostPort & {
+		observe(event: any): void;
+	};
+	/** The Review port the coordinator and `submit_review` use: the CLI dispatcher (D11). */
+	protected readonly reviewHost: CliReviewHost;
+	readonly coordinator: AssuranceCoordinator;
+	protected cwd: string;
+	protected readonly options: HostRuntimeOptions;
+	protected readonly env: Record<string, string | undefined>;
+	protected readonly interactive: boolean;
+	protected requestConfirmation?: NativeConfirmationPort;
+	protected hostVersion: string | undefined;
+	protected mutationRegistry: MutationAuthorityRegistry | null = null;
+	protected enrollmentRegistry = createEnrollmentAuthorityRegistry();
+	protected app: ReturnType<typeof createCanaryApplication> | null = null;
+	/** Ephemeral serial Initiative frontier; never persisted as a second workflow store (ADR 0044 D7). */
+	protected serialInitiative: SerialInitiativeSession | null = null;
+
+	constructor(readonly profile: HostRuntimeProfile, options: HostRuntimeOptions) {
+		this.cwd = options.cwd;
+		this.options = options;
+		this.env = options.env ?? process.env;
+		this.interactive = options.interactive ?? true;
+		this.parentHost = options.parentHost ?? profile.hostId;
+		this.requestConfirmation = options.requestConfirmation;
+		this.host = options.host ?? profile.createHost();
+		this.reviewHost = new CliReviewHost(this.host, { env: this.env });
+		this.coordinator = new AssuranceCoordinator({
+			...this.createKernelPorts(),
+			...options.ports,
+			host: this.reviewHost,
+			confirmationReference: this.actorConfirmationRef,
+		}, options.authorityOverrides);
+	}
+
+	/** The coordinator-facing confirmation reference: this Host's name over the exact actor. */
+	protected actorConfirmationRef = ({ actorId }: { actorId: string }): string =>
+		`${this.parentHost === "claude-code" ? "claude" : this.parentHost}:${actorId}`;
+
+	observe(event: unknown): void {
+		this.profile.observe(this.host, event);
+	}
+
+	/** Bind the version announced by the connected Host during the MCP handshake. */
+	/**
+	 * Bind the workspace this connection's next call runs in. The MCP server
+	 * resolves it per tool call, so a long-lived server started from the plugin
+	 * root follows the session workspace instead of its own `cwd`.
+	 */
+	bindWorkspace(cwd: string): void {
+		this.cwd = cwd;
+	}
+
+	bindHostVersion(version: string | undefined): void {
+		this.hostVersion = version || undefined;
+	}
+
+	protected probeHost(): HostProbe {
+		return (this.options.probeHost ?? this.profile.probeHost)(this.env, process.platform, this.hostVersion);
+	}
+
+	bindNativeConfirmation(port: NativeConfirmationPort): void {
+		this.requestConfirmation = port;
+	}
+
+	async shutdown(): Promise<void> {
+		this.serialInitiative = null;
+		await this.coordinator.onSessionShutdown();
+		this.reconcileWorkspaceReviewRefs();
+	}
+
+	protected reconcileWorkspaceReviewRefs(): void {
+		try {
+			this.reviewHost.reclaimStaleSnapshots(this.cwd);
+			if (inspectStorageLayout(this.cwd).layout === "ready") {
+				const claim = readBackendClaim(this.cwd);
+				const live = claim ? new Set([claim.task_id]) : new Set<string>();
+				reconcileReviewRefs(this.cwd, live);
+			}
+		} catch { /* Ref cleanup is transport maintenance and never blocks authority operations. */ }
+	}
+
+	/** Read-only view of the active in-memory serial Initiative session, or null. */
+	serialInitiativeState(): SerialInitiativeSessionSummary | null {
+		const session = this.serialInitiative;
+		if (!session) return null;
+		return {
+			initiative_id: session.initiative_id,
+			carrier: session.carrier,
+			plan_digest: session.plan_digest,
+			cursor: session.cursor,
+			queue_length: session.queue.length,
+			completed: session.completed.map((item) => ({ ...item, paths: [...item.paths] })),
+			halted: session.halted ? { ...session.halted } : null,
+		};
+	}
+
+	/**
+	 * The exact ports object the coordinator runs on. Public so a conformance
+	 * suite can drive what production wires instead of a hand-built double: the
+	 * host adapter defects that reached published plugins all lived in this
+	 * object and none of them were reachable from a test while it was private.
+	 */
+	kernelPorts(): AssuranceCoordinatorPorts {
+		return this.createKernelPorts();
+	}
+
+	protected createKernelPorts(): AssuranceCoordinatorPorts {
+		return {
+			host: this.reviewHost,
+			confirmationReference: this.actorConfirmationRef,
+			projectTask: (root, taskId) => projectAssurance(root, taskId, diffSnapshotOf),
+			readTaskRecord: async (root, taskId) => readTaskRecordRaw(root, taskId),
+			readTaskIntent: async (root, taskId) => readTaskIntentForRecord(root, taskId),
+			runQa: (snapshot, descriptors, options) => runDeterministicQa(snapshot, descriptors, options),
+			applyOrdinaryOperation: (ctx, input) => this.executeOrdinary(ctx, input),
+		};
+	}
+
+	protected authority() {
+		this.mutationRegistry ??= createMutationAuthorityRegistry();
+		this.app ??= createCanaryApplication(this.mutationRegistry);
+		return { registry: this.mutationRegistry, app: this.app };
+	}
+
+	/** ADR 0025: every privileged operation opens this Host's native gate; no entry token stands in for it. */
+	protected async confirm(input: NativeConfirmationInput, meta: ToolMeta): Promise<NativeConfirmationResult> {
+		if (!this.requestConfirmation)
+			throw new NativeAuthorityError("interaction_not_opened", "native confirmation port is unavailable");
+		return this.requestConfirmation({
+			...input,
+			...(meta.admissionId ? { admissionId: meta.admissionId } : {}),
+			...(meta.workspace ? { workspace: meta.workspace } : {}),
+		});
+	}
+
+	protected async gate(operation: string, meta: ToolMeta, binding: {
+		risk?: string;
+		intentRevision?: number;
+		intentContentHash?: string;
+		bindingDigest?: string;
+		gitBaseNotice?: string;
+		reworkExits?: ReworkExitsReadiness;
+		verifierDispute?: NativeConfirmationInput["verifierDispute"];
+		reviewRetryNotice?: string;
+		initiativeSerial?: NativeConfirmationInput["initiativeSerial"];
+	} = {}): Promise<{ requestId: string; confirmation_ref: string; reworkChoice?: ReworkChoice; verifierChoice?: NativeConfirmationResult["verifierChoice"] }> {
+		throwIfCancelled(meta.signal);
+		const probe = this.probeHost();
+		if (!probe.ok) throw new NativeAuthorityError("unsupported_host", probe.reason);
+		const interactive = meta.interactive ?? this.interactive;
+		if (!interactive) throw new NativeAuthorityError("unsupported_host", "interactive MCP elicitation is unavailable");
+		if (!isPrivilegedOperation(operation)) throw new Error(`unsupported native operation ${operation}`);
+		// The text is table-owned; only the form (a thrown native error rather than
+		// a returned envelope) is this Host's.
+		const result = await this.confirm({ operation, taskId: meta.taskId, toolCallId: meta.toolCallId, signal: meta.signal, ...binding }, meta);
+		throwIfCancelled(meta.signal);
+		const gate = evaluateNativeGate({ operation, interactive, decision: result.decision });
+		if (!gate.ok) throw gate.error;
+		const { reworkExits: _exits, verifierDispute: _dispute, initiativeSerial, ...refBinding } = binding;
+		return {
+			requestId: result.requestId,
+			confirmation_ref: this.profile.confirmationRef({
+				connectionId: meta.sessionId,
+				toolCallId: meta.toolCallId,
+				requestId: result.requestId,
+				operation,
+				taskId: meta.taskId,
+				...(initiativeSerial ? { initiativeSlug: initiativeSerial.initiativeId, planDigest: initiativeSerial.planDigest } : {}),
+				...refBinding,
+			}),
+			...(result.reworkChoice ? { reworkChoice: result.reworkChoice } : {}),
+			...(result.verifierChoice ? { verifierChoice: result.verifierChoice } : {}),
+		};
+	}
+
+	/** The status Tool: readable with unstaged in-scope paths, which come back as a warning. */
+	async status(taskId: string, nextScope?: readonly string[]) {
+		return nextScope ? this.project(taskId, nextScope) : projectTaskStatus(this.cwd, taskId);
+	}
+
+	/** The refusing projection every mutation and authorization is bound to. */
+	protected async project(taskId: string, nextScope?: readonly string[]) {
+		return projectAssurance(this.cwd, taskId, nextScope ? nextScopeDiffProvider(nextScope) : diffSnapshotOf);
+	}
+
+	protected isSerialAuthorizedSlice(taskId: string): boolean {
+		const session = this.serialInitiative;
+		if (!session || session.halted) return false;
+		const current = session.queue[session.cursor];
+		return current?.task_id === taskId;
+	}
+
+	protected observeSerialSliceResult<T>(taskId: string, result: T): T {
+		const session = this.serialInitiative;
+		if (!session || result === null || typeof result !== "object") return result;
+		const current = session.queue[session.cursor];
+		if (current?.task_id !== taskId) return result;
+
+		const recordObj = result as Record<string, unknown>;
+		const lifecycle = (recordObj.record as { lifecycle?: unknown } | undefined)?.lifecycle;
+		if (recordObj.state === "completed" || lifecycle === "done") {
+			const settle = recordObj.settle_commit as SettleCommitResult | undefined;
+			if (!settle || !settle.committed) {
+				session.halted = {
+					reason: "commit_failed",
+					task_id: taskId,
+					detail: settle && !settle.committed ? settle.reason : "serial Initiative slice did not create a settle commit",
+				};
+			} else {
+				session.completed.push({
+					task_id: current.task_id,
+					slice_id: current.slice_id,
+					commit: settle.commit,
+					paths: [...settle.paths],
+				});
+				session.cursor += 1;
+				if (session.cursor === session.queue.length && session.halted_at) {
+					session.halted = {
+						reason: session.halted_at.status === "critical_stop" ? "critical_slice" : "enrollment_refused",
+						task_id: session.halted_at.task_id,
+						detail: session.halted_at.status === "critical_stop"
+							? `critical Slice ${session.halted_at.slice_id} (${session.halted_at.task_id}) requires explicit human confirmation`
+							: session.halted_at.reason,
+					};
+				}
+			}
+		} else {
+			const halt = classifySerialHaltFromResult(taskId, recordObj);
+			if (halt) session.halted = halt;
+		}
+		return { ...recordObj, serial_initiative: this.serialInitiativeState() } as T;
+	}
+
+	async reviseIntent(taskId: string, nextIntent: unknown) {
+		return this.executeOrdinary({ cwd: this.cwd }, {
+			taskId,
+			operation: { op: "revise_intent", next_intent: nextIntent, actor_id: "executor" },
+		});
+	}
+
+	/**
+	 * Ordinary Kernel operation, not a privileged one: canary_application builds
+	 * the action without a capability and the Pi Host lists resolve_finding in
+	 * its ordinary KERNEL_OPERATIONS. The reducer owns every precondition, so
+	 * this port reads no findings and tests no kind.
+	 */
+	async resolveFinding(taskId: string, findingId: string) {
+		return this.executeOrdinary({ cwd: this.cwd }, {
+			taskId,
+			operation: { op: "resolve_finding", finding_id: findingId, actor_id: "executor" },
+		});
+	}
+
+	/**
+	 * Ordinary Kernel operation, not a privileged one: the actor cannot assert a
+	 * refutation, it can only bind a fresh passing QA attestation the Kernel
+	 * already validated. The reducer owns every precondition.
+	 */
+	async refuteFinding(taskId: string, findingId: string, attestationId: string) {
+		return this.executeOrdinary({ cwd: this.cwd }, {
+			taskId,
+			operation: {
+				op: "refute_finding",
+				finding_id: findingId,
+				attestation_id: attestationId,
+				actor_id: "executor",
+			},
+		});
+	}
+
+	protected async executeOrdinary(ctx: HostContext, input: { taskId: string; operation: { op: string; actor_id: string; next_intent?: unknown; finding_id?: string; attestation_id?: string; finding?: { id: string; kind: "blocking" | "advisory" | "unresolved_user_decision"; acceptance_id: string | null; summary: string } } }) {
+		const { app } = await this.authority();
+		return executeOrdinaryKernelOperation({ root: ctx.cwd, taskId: input.taskId, operation: input.operation, app });
+	}
+
+	/**
+	 * Build the exact native-gate input without accepting, declining or applying
+	 * the operation. Hook-based Hosts use this instead of running a second,
+	 * deliberately-cancelled authorization implementation. Breaking revisions
+	 * still roll their staged sidecar back in the ordinary gate error path.
+	 *
+	 * It swaps the instance's confirmation port for the duration of `run`, so it
+	 * is only safe on a runtime that serves one call at a time (the Hook builds a
+	 * fresh one per preview); concurrent calls on a shared instance are refused.
+	 */
+	protected previewing = false;
+
+	protected async previewConfirmation(run: () => Promise<unknown>): Promise<NativeConfirmationInput | null> {
+		if (this.previewing) throw new Error("a confirmation preview is already running on this runtime");
+		this.previewing = true;
+		const previous = this.requestConfirmation;
+		this.requestConfirmation = async (input) => { throw new ConfirmationPreviewSignal(input); };
+		try {
+			await run();
+			return null;
+		} catch (error) {
+			if (error instanceof ConfirmationPreviewSignal) return error.input;
+			throw error;
+		} finally {
+			this.requestConfirmation = previous;
+			this.previewing = false;
+		}
+	}
+}

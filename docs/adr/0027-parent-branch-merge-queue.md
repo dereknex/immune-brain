@@ -11,7 +11,7 @@ as historical context; multi-task orchestration belongs to the standalone Loop.
 
 Accepted by the repository owner with Slice S1 of Initiative `branch-boundary-r2`
 (`batch-parent-branch`): Parent-branch Lane lifecycle and final verification
-(decisions D11–D14 in `docs/specs/branch-boundary-r2.spec.md`). Merge redo,
+(decisions D11–D14 in `docs/specs/archive/branch-boundary-r2.spec.md`). Merge redo,
 derived regeneration and serial retirement remain the later Slices defined by
 that Spec (D15–D18), not S1 delivery claims. Slice S9 (`final-report-return`)
 delivers D24's final report and preference-controlled coordinator return. It delivers

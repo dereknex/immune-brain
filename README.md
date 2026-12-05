@@ -100,7 +100,7 @@ git -C immune-brain pull --ff-only
 agy plugin install ./immune-brain/plugins/immune-brain-antigravity
 ```
 
-To try an unreleased or pre-release build before promotion, check out `main` or install `plugins/immune-brain-antigravity` from the `immune-brain@next` npm package. Earlier releases discovered Antigravity components from `plugins/immune-brain/`; reinstall from the new directory when upgrading. See [its README](plugins/immune-brain-antigravity/README.md).
+To try a pre-release build before promotion, install `plugins/immune-brain-antigravity` from the `immune-brain@next` npm package; the mirror on `main` is refreshed only by release commits and can lag the shared sources between releases. Earlier releases discovered Antigravity components from `plugins/immune-brain/`; reinstall from the new directory when upgrading. See [its README](plugins/immune-brain-antigravity/README.md).
 
 ### Verification
 
@@ -108,7 +108,7 @@ To try an unreleased or pre-release build before promotion, check out `main` or 
 bun run typecheck                               # TypeScript check
 bun test                                        # unit & contract tests (excludes tests/e2e/)
 bun scripts/build-claude-plugin.ts --check      # verify built Claude plugin bundle & agents
-bun scripts/build-antigravity-plugin.ts --check # verify built Antigravity plugin artifact
+bun scripts/build-antigravity-plugin.ts --check # verify Antigravity mirror (release-time; may lag on main)
 bun scripts/sync-dist-docs.ts --check           # verify generated dist docs are in sync
 bun run e2e                                     # black-box L1 Host journeys (requires pinned claude & pi)
 ```
@@ -736,7 +736,7 @@ bun test                                        # unit & contract suite (exclude
 bun run e2e                                     # black-box L1 Host journeys against npm pack tarball
 bun run e2e:record <journey>                    # re-record L1 cassettes (needs ANTHROPIC_API_KEY)
 bun scripts/build-claude-plugin.ts --check      # verify built Claude plugin & agents
-bun scripts/build-antigravity-plugin.ts --check # verify built Antigravity plugin
+bun scripts/build-antigravity-plugin.ts --check # verify Antigravity mirror (release-time; may lag on main)
 bun scripts/sync-dist-docs.ts --check           # verify generated dist docs sync
 ```
 

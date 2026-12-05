@@ -99,7 +99,7 @@ git -C immune-brain pull --ff-only
 agy plugin install ./immune-brain/plugins/immune-brain-antigravity
 ```
 
-如需在晋升前试用预发布版本，可检出 `main` 分支或从 `immune-brain@next` npm 包内的 `plugins/immune-brain-antigravity/` 目录安装。早期版本从 `plugins/immune-brain/` 发现组件，升级时请改从新目录重新安装；Review 边界详见 [Antigravity 插件 README](../plugins/immune-brain-antigravity/README.md)。
+如需在晋升前试用预发布版本，请从 `immune-brain@next` npm 包内的 `plugins/immune-brain-antigravity/` 目录安装；`main` 上的镜像只由发版提交刷新，两次发版之间可能落后于共享源码。早期版本从 `plugins/immune-brain/` 发现组件，升级时请改从新目录重新安装；Review 边界详见 [Antigravity 插件 README](../plugins/immune-brain-antigravity/README.md)。
 
 ### 验证安装
 
@@ -107,7 +107,7 @@ agy plugin install ./immune-brain/plugins/immune-brain-antigravity
 bun run typecheck                               # 类型检查
 bun test                                        # 单元与契约测试（不含 tests/e2e/）
 bun scripts/build-claude-plugin.ts --check      # 校验 Claude 插件构建产物
-bun scripts/build-antigravity-plugin.ts --check # 校验 Antigravity 插件构建产物
+bun scripts/build-antigravity-plugin.ts --check # 校验 Antigravity 镜像（发版时校验；main 上可能落后）
 bun scripts/sync-dist-docs.ts --check           # 校验生成文档同步
 bun run e2e                                     # 黑盒 L1 Host 端到端测试（需 pinned claude 与 pi）
 ```
@@ -739,7 +739,7 @@ bun test                                        # 单元与契约测试（不含
 bun run e2e                                     # 基于 npm pack 产物的黑盒 L1 Host 端到端测试
 bun run e2e:record <journey>                    # 重录 L1 cassette（需 ANTHROPIC_API_KEY）
 bun scripts/build-claude-plugin.ts --check      # 校验 Claude 插件构建产物
-bun scripts/build-antigravity-plugin.ts --check # 校验 Antigravity 插件构建产物
+bun scripts/build-antigravity-plugin.ts --check # 校验 Antigravity 镜像（发版时校验；main 上可能落后）
 bun scripts/sync-dist-docs.ts --check           # 校验生成的 dist 文档同步
 ```
 

@@ -1,0 +1,884 @@
+import type { EnrollmentGitBase } from "../assurance/enrollment_git_base";
+import { inspectEnrollmentGitBase } from "../assurance/enrollment_git_base";
+import { stagePlanningArtifactTransition } from "../assurance/verdict_authority";
+import { readAuditExportMode, resolveConfig } from "../config/layered_config";
+import { appendJournalEntry, readSecureProjectFile, readTaskRecordRaw } from "../kernel";
+import { LITERAL_USER_ACTOR_ID, canonicalActorId } from "../kernel/actor_identity";
+import { projectAssurance } from "../kernel/assurance_projection";
+import { createMutationAuthorityRegistry, digestOfAction } from "../kernel/authority_port";
+import type { CapabilityBindingV2 } from "../kernel/authority_port";
+import { readBackendClaim } from "../kernel/backend_claim";
+import { capabilityActionFor, createCanaryApplication } from "../kernel/canary_application";
+import { enrollTask } from "../kernel/enrollment";
+import { createEnrollmentAuthorityRegistry } from "../kernel/enrollment_authority";
+import { INTENT_MAX_BYTES, LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX, canonicalIntentHash, isLocalIntentPath, parseProjectTaskIntent, parseTaskIntentV1, readTaskIntent } from "../kernel/intent";
+import { scopeEstimateFailure } from "../kernel/intent_readiness";
+import { projectLegacyAudit } from "../kernel/legacy_audit";
+import { preparePiCanary } from "../kernel/pi_canary_prepare";
+import { inspectSpecBinding } from "../kernel/spec_binding";
+import { currentRunId, recoverKernelStoreFollowUps } from "../kernel/storage";
+import { migrateAndCommitLegacyLayout } from "../kernel/storage_layout_migration";
+import { auditRunDirPath, inspectStorageLayout } from "../kernel/storage_paths";
+import { parseVerificationDescriptor } from "../verification_descriptor";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import process from "node:process";
+import { INTENT_SIDECAR_PREFIX, RUN_ID_PATTERN, TASK_ID_PATTERN, errorResult, intentSidecarPath, journalFor, jsonResult, runInspect, runStatus, sourceFailure } from "./kernel_core";
+import type { InspectTarget, KernelCommandResult, KernelExecution } from "./kernel_core";
+import { runIntentAuthor, runIntentOverlap } from "./kernel_intent_author";
+
+export function runIntentValidate(args: string[], root: string): KernelExecution {
+	const nonFlags = args.filter((arg) => !arg.startsWith("-"));
+	if (nonFlags.length !== 1)
+		return {
+			result: errorResult(
+				"invalid_command",
+				"imm-kernel intent validate requires exactly one path",
+				2,
+			),
+			journal: journalFor(
+				"intent",
+				null,
+				"rejected",
+				"invalid_command",
+				null,
+				"Run imm-kernel intent validate <path> --json.",
+			),
+		};
+	const unsupported = args.filter(
+		(arg) => arg.startsWith("-") && !["--json"].includes(arg),
+	);
+	if (unsupported.length > 0)
+		return {
+			result: errorResult("invalid_command", `unsupported intent validate option: ${unsupported[0]}`, 2),
+			journal: journalFor(
+				"intent",
+				null,
+				"rejected",
+				"invalid_command",
+				null,
+				"Run imm-kernel intent validate <path> --json.",
+			),
+		};
+	const pathArg = nonFlags[0];
+
+	// Shared zero-write gate (review-4): validation reports the layout
+	// condition instead of reading authority bytes while migration/recovery
+	// is pending.
+	const layout = inspectStorageLayout(root);
+	if (!["ready", "migration_uncommitted"].includes(layout.layout))
+		return {
+			result: errorResult(
+				"layout_not_ready",
+				`intent validate blocked by storage layout (${layout.layout}): ${layout.reason ?? ""}`,
+				1,
+			),
+			journal: journalFor(
+				"intent",
+				null,
+				"rejected",
+				"source_invalid",
+				null,
+				layout.reason,
+			),
+		};
+
+	// Canonical-root containment, no symlink components.
+	let canonicalRoot: string;
+	try {
+		canonicalRoot = resolve(root);
+	} catch {
+		return {
+			result: errorResult("root_invalid", "project root is unavailable", 1),
+			journal: journalFor(
+				"intent",
+				null,
+				"rejected",
+				"source_read_failed",
+				null,
+				null,
+			),
+		};
+	}
+	const target = resolve(canonicalRoot, pathArg);
+	const relative = target.startsWith(canonicalRoot + "/")
+		? target.slice(canonicalRoot.length + 1)
+		: null;
+	const prefix = relative?.startsWith(LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX)
+		? LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX
+		: relative?.startsWith(INTENT_SIDECAR_PREFIX)
+			? INTENT_SIDECAR_PREFIX
+			: null;
+	const suffix = prefix && relative ? relative.slice(prefix.length) : "";
+	const taskId = suffix.endsWith(".intent.json") ? suffix.slice(0, -".intent.json".length) : "";
+	if (!relative || !prefix || !suffix.endsWith(".intent.json") || taskId.includes("/") || !TASK_ID_PATTERN.test(taskId)) {
+		return {
+			result: errorResult(
+				"path_invalid",
+				"intent path must be docs/plans/<task-id>.intent.json or .imm/state/intents/<task-id>.intent.json inside the project",
+				1,
+			),
+			journal: journalFor(
+				"intent",
+				null,
+				"rejected",
+				"source_invalid",
+				null,
+				"Validate a canonical intent sidecar path.",
+			),
+		};
+	}
+	const isLocal = prefix === LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX;
+
+	let raw: string;
+	try {
+		raw = readSecureProjectFile(root, relative);
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		return {
+			result: jsonResult(
+				{
+					contract: "assurance_kernel/intent_validation/v1",
+					valid: false,
+					path: relative,
+					task_id: taskId,
+					reason: message,
+				},
+				0,
+			),
+			journal: journalFor(
+				"intent",
+				null,
+				"ok",
+				"command_ok",
+				null,
+				null,
+			),
+		};
+	}
+	if (Buffer.byteLength(raw, "utf8") > INTENT_MAX_BYTES) {
+		return {
+			result: jsonResult(
+				{
+					contract: "assurance_kernel/intent_validation/v1",
+					valid: false,
+					path: relative,
+					task_id: taskId,
+					reason: "intent sidecar exceeds 64 KiB",
+				},
+				0,
+			),
+			journal: journalFor(
+				"intent",
+				null,
+				"ok",
+				"command_ok",
+				null,
+				null,
+			),
+		};
+	}
+
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch (error) {
+		return {
+			result: jsonResult(
+				{
+					contract: "assurance_kernel/intent_validation/v1",
+					valid: false,
+					path: relative,
+					task_id: taskId,
+					reason: `not valid JSON: ${error instanceof Error ? error.message : error}`,
+				},
+				0,
+			),
+			journal: journalFor(
+				"intent",
+				null,
+				"ok",
+				"command_ok",
+				null,
+				null,
+			),
+		};
+	}
+
+	// Strict parse + verification eligibility per acceptance item.
+	let intent: ReturnType<typeof parseTaskIntentV1>;
+	try {
+		intent = parseProjectTaskIntent(root, parsed);
+	} catch (error) {
+		return {
+			result: jsonResult(
+				{
+					contract: "assurance_kernel/intent_validation/v1",
+					valid: false,
+					path: relative,
+					task_id: taskId,
+					reason: `strict task_intent/v1 parsing failed: ${error instanceof Error ? error.message : error}`,
+				},
+				0,
+			),
+			journal: journalFor(
+				"intent",
+				null,
+				"ok",
+				"command_ok",
+				null,
+				null,
+			),
+		};
+	}
+	if (intent.task_id !== taskId) {
+		return {
+			result: jsonResult(
+				{
+					contract: "assurance_kernel/intent_validation/v1",
+					valid: false,
+					path: relative,
+					task_id: taskId,
+					reason: `intent.task_id ${intent.task_id} does not match the sidecar filename task id`,
+				},
+				0,
+			),
+			journal: journalFor(
+				"intent",
+				null,
+				"ok",
+				"command_ok",
+				null,
+				null,
+			),
+		};
+	}
+	const specBinding = inspectSpecBinding(intent);
+	if (!specBinding.ok) {
+		return {
+			result: jsonResult(
+				{
+					contract: "assurance_kernel/intent_validation/v1",
+					valid: false,
+					path: relative,
+					task_id: intent.task_id,
+					reason: specBinding.message,
+				},
+				0,
+			),
+			journal: journalFor(
+				"intent",
+				null,
+				"ok",
+				"command_ok",
+				null,
+				null,
+			),
+		};
+	}
+
+	const verification: Array<{ id: string; eligible: boolean; reason: string | null }> = [];
+	let allEligible = true;
+	for (const item of intent.acceptance) {
+		try {
+			parseVerificationDescriptor(item.verification);
+			verification.push({ id: item.id, eligible: true, reason: null });
+		} catch (error) {
+			allEligible = false;
+			verification.push({
+				id: item.id,
+				eligible: false,
+				reason: error instanceof Error ? error.message : String(error),
+			});
+		}
+	}
+
+	// Git ownership status: tracked, untracked, or unavailable.
+	let gitTracked: boolean;
+	try {
+		execFileSync(
+			"git",
+			["ls-files", "--error-unmatch", "--", relative],
+			{ cwd: canonicalRoot, stdio: ["ignore", "pipe", "pipe"] },
+		);
+		gitTracked = true;
+	} catch {
+		gitTracked = false;
+	}
+
+	let gitBase: EnrollmentGitBase | { state: "invalid"; reason: string };
+	try { gitBase = inspectEnrollmentGitBase(canonicalRoot); }
+	catch (error) { gitBase = { state: "invalid", reason: error instanceof Error ? error.message : String(error) }; }
+	const contentHash = canonicalIntentHash(intent);
+	let scopeFailure: string | null;
+	try { scopeFailure = scopeEstimateFailure(root, intent); }
+	catch (error) { return sourceFailure("intent", error); }
+	const enrollmentReady = (isLocal || gitTracked) && allEligible && gitBase.state !== "invalid" && !scopeFailure;
+	return {
+		result: jsonResult(
+			{
+				contract: "assurance_kernel/intent_validation/v1",
+				valid: true,
+				path: relative,
+				task_id: intent.task_id,
+				content_hash: contentHash,
+				risk: intent.risk,
+				acceptance_ids: intent.acceptance.map((item) => item.id),
+				verification: verification,
+				git_ownership: gitTracked ? "tracked" : "untracked",
+				git_base: gitBase,
+				git_base_initialization_required: gitBase.state === "unborn",
+				enrollment_ready: enrollmentReady,
+				...(scopeFailure ? { code: "scope_estimate_too_wide", reason: scopeFailure } : {}),
+			},
+			0,
+		),
+		journal: journalFor(
+			"intent",
+			null,
+			"ok",
+			"command_ok",
+			null,
+			null,
+		),
+	};
+}
+
+export function parseInspectFlags(flags: string[]): InspectTarget | null {
+	let json = false;
+	let task: string | null = null;
+	let run: string | null = null;
+	for (let i = 0; i < flags.length; i++) {
+		const flag = flags[i];
+		if (flag === "--json" && !json) json = true;
+		else if (flag === "--task" && task === null && flags[i + 1] !== undefined) task = flags[++i];
+		else if (flag === "--run" && run === null && flags[i + 1] !== undefined) run = flags[++i];
+		else return null;
+	}
+	if (!json) return null;
+	if (run !== null && task === null) return null;
+	if (task !== null && !TASK_ID_PATTERN.test(task)) return null;
+	if (run !== null && !RUN_ID_PATTERN.test(run)) return null;
+	return { task_id: task, run_id: run };
+}
+
+export function executeKernelCommand(args: string[], root: string): KernelExecution {
+	const command = args[0] ?? "";
+	const flags = args.slice(1);
+	if (command === "intent") {
+		const sub = args[1] ?? "";
+		if (sub === "author") return runIntentAuthor(args.slice(2), root);
+		if (sub === "validate") return runIntentValidate(args.slice(2), root);
+		if (sub === "overlap") return runIntentOverlap(args.slice(2), root);
+		return {
+			result: errorResult(
+				"invalid_command",
+				"usage: imm-kernel intent author <path> --stdin --json | validate <path> --json | overlap <path> <path>... [--blocked-by <task-id>=<task-id>,...] --json",
+				2,
+			),
+			journal: journalFor(
+				"intent",
+				null,
+				"rejected",
+				"invalid_command",
+				null,
+				"Run imm-kernel intent --help.",
+			),
+		};
+	}
+	if (command === "status") {
+		if (flags.some((flag) => flag !== "--json"))
+			return {
+				result: errorResult("invalid_command", "status accepts only --json", 2),
+				journal: journalFor(
+					command,
+					null,
+					"rejected",
+					"invalid_command",
+					null,
+					"Run imm-kernel status --json.",
+				),
+			};
+		return runStatus(root);
+	}
+	if (command === "inspect") {
+		const target = parseInspectFlags(flags);
+		if (!target)
+			return {
+				result: errorResult("invalid_command", "inspect accepts only [--task <task-id> [--run <run-id>]] --json", 2),
+				journal: journalFor(
+					command,
+					null,
+					"rejected",
+					"invalid_command",
+					null,
+					"Run imm-kernel inspect --json.",
+				),
+			};
+		return runInspect(root, target);
+	}
+	if (command === "migrate") {
+		const validFlags = new Set(["--storage-layout", "--retire-legacy-batches"]);
+		const hasPositional = args.slice(1).some((arg) => !arg.startsWith("-"));
+		const uniqueFlags = new Set(flags);
+		if (
+			hasPositional ||
+			uniqueFlags.size !== flags.length ||
+			!uniqueFlags.has("--storage-layout") ||
+			flags.some((flag) => !validFlags.has(flag))
+		)
+			return {
+				result: errorResult(
+					"invalid_command",
+					"migrate accepts only --storage-layout [--retire-legacy-batches]",
+					2,
+				),
+				journal: journalFor(
+					command,
+					null,
+					"rejected",
+					"invalid_command",
+					null,
+					"Run imm-kernel migrate --storage-layout [--retire-legacy-batches].",
+				),
+			};
+		return runStorageLayoutMigration(root, {
+			retireLegacyBatches: uniqueFlags.has("--retire-legacy-batches"),
+		});
+	}
+	if (command === "audit") {
+		if (args.length !== 2 || args[1] !== "--legacy")
+			return {
+				result: errorResult(
+					"invalid_command",
+					"audit accepts only --legacy",
+					2,
+				),
+				journal: journalFor(
+					"audit",
+					null,
+					"rejected",
+					"invalid_command",
+					null,
+					"Run imm-kernel audit --legacy.",
+				),
+			};
+		// Shared zero-write gate (review-4): the audit reports the layout
+		// condition instead of reading legacy authority while a migration or
+		// recovery is pending.
+		const layout = inspectStorageLayout(root);
+		if (!["ready", "migration_uncommitted"].includes(layout.layout))
+			return {
+				result: jsonResult({
+					contract: "assurance_kernel/legacy_audit/v1",
+					source: null,
+					read_only: true,
+					writes_performed: false,
+					plan_path: null,
+					runtime_status: null,
+					active_step: null,
+					step_count: 0,
+					phase: null,
+					digest: "sha256:none",
+					redacted: true,
+					layout: {
+						layout: layout.layout,
+						reason: layout.reason,
+						next_action:
+							layout.layout === "migration_required"
+								? "run imm-kernel migrate --storage-layout, then retry legacy audit"
+								: "resolve the reported layout condition before legacy audit",
+					},
+				}),
+				journal: journalFor(
+					"audit",
+					null,
+					"escalated",
+					"source_invalid",
+					null,
+					layout.reason,
+				),
+			};
+		try {
+			return {
+				result: jsonResult(projectLegacyAudit(root)),
+				journal: journalFor(
+					"audit",
+					null,
+					"ok",
+					"command_ok",
+					null,
+					null,
+				),
+			};
+		} catch (error) {
+			return sourceFailure("audit", error);
+		}
+	}
+	if (command === "--help" || command === "help")
+		return {
+			result: {
+				stdout:
+					"usage: imm-kernel status --json\n       imm-kernel inspect --json\n       imm-kernel audit --legacy\n       imm-kernel intent author <path> --stdin --json\n       imm-kernel intent validate <path> --json\n",
+				stderr: "",
+				returncode: 0,
+			},
+			journal: journalFor("help", null, "ok", "command_ok", null, null),
+		};
+	return {
+		result: errorResult(
+			"invalid_command",
+			"usage: imm-kernel status --json | inspect --json | audit --legacy | intent author <path> --stdin --json | intent validate <path> --json",
+
+			2,
+		),
+		journal: journalFor(
+			command || "<missing>",
+			null,
+			"rejected",
+			"invalid_command",
+			null,
+			"Run imm-kernel --help.",
+		),
+	};
+}
+
+/**
+ * Explicit claimless storage-layout migration.
+ *
+ * The retired file store is converted here and nowhere else: this command never
+ * authors an intent, never opens a task, and never needs an active claim, so a
+ * worktree that is still on the retired layout has one reachable entry point.
+ * Mutating commands keep their fail-closed gate; this is the command that
+ * resolves it.
+ */
+export function runStorageLayoutMigration(
+	root: string,
+	options?: { retireLegacyBatches?: boolean },
+): KernelExecution {
+	const inspection = inspectStorageLayout(root);
+	// Only a live owner blocks the command. Every other diagnosis is handed to
+	// the migrator, which owns the recovery decisions: an interrupted
+	// publication shows both stores and must stay reachable through this CLI.
+	if (inspection.layout === "migration_blocked_active")
+		return {
+			result: errorResult(
+				"layout_migration_blocked",
+				inspection.reason ?? "a live legacy task still owns work; settle or stop it on the prior runtime first",
+				1,
+			),
+			journal: journalFor(
+				"migrate",
+				null,
+				"rejected",
+				"source_invalid",
+				null,
+				"Resolve the reported layout condition, then rerun imm-kernel migrate --storage-layout.",
+			),
+		};
+	const migration = migrateAndCommitLegacyLayout(root, undefined, options);
+	if (migration.outcome === "migrated" || migration.outcome === "already_migrated")
+		return {
+			result: jsonResult({
+				contract: "assurance_kernel/migration_completed/v1",
+				operation: "storage layout migration",
+				layout: "ready",
+				affected_paths: migration.affected_paths,
+				next_action: "retry the original command",
+			}),
+			journal: journalFor("migrate", null, "ok", "command_ok", null, "Retry the original command."),
+		};
+	// Git integration: manual (ADR 0024): the diff is the user's to commit.
+	if (migration.outcome === "migration_uncommitted" && migration.affected_paths.length > 0)
+		return {
+			result: jsonResult({
+				contract: "assurance_kernel/migration_uncommitted/v1",
+				operation: "storage layout migration",
+				layout: "migration_uncommitted",
+				affected_paths: migration.affected_paths,
+				reason: migration.reason,
+				next_action: "commit the listed paths however you prefer, then rerun imm-kernel migrate --storage-layout",
+			}, 1),
+			journal: journalFor("migrate", null, "rejected", "source_invalid", null,
+				"Commit the listed paths, then rerun imm-kernel migrate --storage-layout."),
+		};
+	return {
+		result: errorResult(
+			"layout_migration_blocked",
+			migration.reason ?? "the storage layout migration did not complete",
+			1,
+		),
+		journal: journalFor(
+			"migrate",
+			null,
+			"rejected",
+			"source_invalid",
+			null,
+			"Resolve the reported layout condition, then rerun imm-kernel migrate --storage-layout.",
+		),
+	};
+}
+
+export function runKernelCommand(
+	args: string[],
+	root = process.cwd(),
+): KernelCommandResult {
+	const execution = executeKernelCommand(args, root);
+	// Retained read-only commands (intent/status/audit) and retired
+	// subcommands (migrate/readiness/journal) are no-journal: they never
+	// append the friction journal. Only the fallback unknown-command path
+	// keeps journaling.
+	if (["intent", "status", "inspect", "audit", "migrate", "readiness", "journal"].includes(args[0] ?? ""))
+		return execution.result;
+	let warning = "";
+	try {
+		appendJournalEntry(root, {
+			contract: "assurance_kernel/journal/v1",
+			timestamp: new Date().toISOString(),
+			...execution.journal,
+		});
+	} catch (error) {
+		warning = `warning: kernel journal append failed: ${error instanceof Error ? error.message : error}\n`;
+	}
+	return {
+		...execution.result,
+		stderr: `${execution.result.stderr}${warning}`,
+	};
+}
+
+// ---------------------------------------------------------------------------
+// `imm-kernel approve`: the opt-in single-machine external approval seam
+// (ADR 0043 Slice 2). Default-off behind v2 `external_approval`; only
+// Enrollment, `resolve_user_decision` and `stop` are reachable. High-risk
+// exception actions and headless QA/Review stay out (BR-OUT-2, BR-OUT-3).
+// ---------------------------------------------------------------------------
+
+export const APPROVAL_RESULT_CONTRACT = "assurance_kernel/approval_result/v1";
+
+export interface ApproveArgs {
+	task_id: string;
+	mode: "enroll" | "resolve_user_decision" | "stop";
+	finding_id?: string;
+	resolution?: string;
+	reason?: string;
+	actor: string | null;
+}
+
+export function parseApproveArgs(args: string[]): ApproveArgs | string {
+	const taskId = args[1];
+	if (taskId === undefined || taskId.startsWith("--")) return "approve requires <task-id>";
+	if (!TASK_ID_PATTERN.test(taskId)) return `invalid task id: ${taskId}`;
+	const values = new Map<string, string>();
+	let json = false;
+	const rest = args.slice(2);
+	for (let i = 0; i < rest.length; i++) {
+		const flag = rest[i];
+		if (flag === "--json") {
+			if (json) return "duplicate flag --json";
+			json = true;
+			continue;
+		}
+		if (flag !== "--finding" && flag !== "--resolution" && flag !== "--stop" && flag !== "--actor")
+			return `unknown flag: ${flag}`;
+		if (values.has(flag)) return `duplicate flag ${flag}`;
+		const value = rest[i + 1];
+		if (value === undefined) return `${flag} requires a value`;
+		values.set(flag, value);
+		i++;
+	}
+	if (!json) return "approve requires --json";
+	const finding = values.get("--finding");
+	const resolution = values.get("--resolution");
+	const stop = values.get("--stop");
+	const actor = values.get("--actor");
+	if (actor !== undefined && actor.trim().length === 0) return "--actor must be non-empty";
+	if (stop !== undefined && (finding !== undefined || resolution !== undefined))
+		return "--stop cannot be combined with --finding or --resolution";
+	if ((finding === undefined) !== (resolution === undefined))
+		return "--finding and --resolution must be given together";
+	if (finding !== undefined && (finding.trim().length === 0 || resolution!.trim().length === 0))
+		return "--finding and --resolution must be non-empty";
+	if (stop !== undefined && stop.trim().length === 0) return "--stop requires a non-empty reason";
+	const base = { task_id: taskId, actor: actor ?? null };
+	if (stop !== undefined) return { ...base, mode: "stop", reason: stop };
+	if (finding !== undefined) return { ...base, mode: "resolve_user_decision", finding_id: finding, resolution: resolution! };
+	return { ...base, mode: "enroll" };
+}
+
+export function gitTracked(root: string, path: string): boolean {
+	try {
+		execFileSync("git", ["ls-files", "--error-unmatch", "--", path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+export function errorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+/** Reporting only: a read fault must not turn a committed Enrollment into a rejection. */
+export function runIdForTask(root: string, taskId: string): string | null {
+	try {
+		return currentRunId(root, taskId);
+	} catch {
+		return null;
+	}
+}
+
+export async function approveEnroll(root: string, input: ApproveArgs, actorId: string, confirmationRef: string): Promise<KernelCommandResult> {
+	const taskId = input.task_id;
+	// The sidecar itself is checked first: an untracked TaskIntent is a
+	// planning-input fault, not an Enrollment rejection.
+	const sidecar = intentSidecarPath(taskId);
+	if (existsSync(resolve(root, sidecar)) && !gitTracked(root, sidecar))
+		return errorResult("intent_untracked", `planning inputs must be Git-tracked before approval: ${sidecar}`, 1);
+	let read: ReturnType<typeof readTaskIntent>;
+	try {
+		read = readTaskIntent(root, taskId);
+	} catch (error) {
+		return errorResult("enrollment_rejected", errorMessage(error), 1);
+	}
+	const spec = inspectSpecBinding(read.intent);
+	const required = [
+		...(isLocalIntentPath(read.intent_ref.path) ? [] : [read.intent_ref.path]),
+		...(spec.ok && spec.binding ? [spec.binding.active] : []),
+	];
+	const untracked = required.filter((path) => !gitTracked(root, path));
+	if (untracked.length > 0)
+		return errorResult("intent_untracked", `planning inputs must be Git-tracked before approval: ${untracked.join(", ")}`, 1);
+	const now = new Date().toISOString();
+	try {
+		const preparation = preparePiCanary(root, { task_id: taskId, now });
+		if (!preparation.intent) return errorResult("enrollment_rejected", "enrollment requires a readable TaskIntent", 1);
+		const result = await enrollTask(root, createEnrollmentAuthorityRegistry(), {
+			binding: {
+				task_id: taskId,
+				intent_path: preparation.intent.path,
+				intent_revision: preparation.intent.revision,
+				intent_content_hash: preparation.intent.content_hash,
+				preparation_digest: preparation.digest,
+				actor_id: actorId,
+				confirmation_ref: confirmationRef,
+				nonce: randomUUID(),
+			},
+			now,
+			confirmation: { source: "external_approval", external_approval_enabled: true },
+		});
+		return jsonResult({
+			contract: APPROVAL_RESULT_CONTRACT,
+			action: "enroll",
+			task_id: taskId,
+			run_id: runIdForTask(root, taskId),
+			lifecycle: result.record.lifecycle,
+			intent_content_hash: result.record.intent_ref.content_hash,
+			git_base_head: result.record.git_base_head ?? null,
+			confirmation_source: result.record.confirmation_source ?? null,
+		});
+	} catch (error) {
+		return errorResult("enrollment_rejected", errorMessage(error), 1);
+	}
+}
+
+export async function approveRunOperation(root: string, input: ApproveArgs, actorId: string, confirmationRef: string): Promise<KernelCommandResult> {
+	const taskId = input.task_id;
+	const rejected = input.mode === "stop" ? "stop_rejected" : "decision_resolution_rejected";
+	const claim = readBackendClaim(root);
+	if (!claim || claim.task_id !== taskId || claim.lifecycle_status !== "active")
+		return errorResult("no_active_claim", `task ${taskId} has no active backend claim`, 1);
+	try {
+		recoverKernelStoreFollowUps(root, taskId);
+		const record = readTaskRecordRaw(root, taskId).record;
+		if (!record) return errorResult("no_active_claim", `task ${taskId} has no TaskRecord`, 1);
+		const priorIntent = readTaskIntent(root, taskId, record.intent_ref.path, record.intent_snapshot);
+		const projected = await projectAssurance(root, taskId);
+		if (projected.error) return errorResult(rejected, projected.error, 1);
+		const projection = projected.projection;
+		const now = new Date().toISOString();
+		const op = input.mode === "stop" ? "stop" : "resolve_user_decision";
+		const payload = op === "stop"
+			? { reason: input.reason! }
+			: { finding_id: input.finding_id!, resolution: input.resolution! };
+		const action = capabilityActionFor({ op, task_id: taskId, at: now, actor_id: actorId, ...payload });
+		const registry = createMutationAuthorityRegistry();
+		const app = createCanaryApplication(registry);
+		const binding: CapabilityBindingV2 = {
+			authority_kind: "user",
+			task_id: taskId,
+			...(projection.run_id ? { run_id: projection.run_id } : {}),
+			action_digest: digestOfAction(action),
+			expected_record_hash: projection.record_revision,
+			intent_revision: projection.intent_revision,
+			intent_content_hash: projection.intent_content_hash,
+			diff_hash: projection.diff_hash,
+			actor_id: actorId,
+			confirmation_ref: confirmationRef,
+			findings_digest: null,
+		};
+		const capability = registry.issue(binding);
+		const result = app.execute({
+			root,
+			task_id: taskId,
+			operation: { op, capability, actor_id: actorId, ...payload } as never,
+			prior_intent_token: priorIntent.token,
+			now,
+		});
+		if (op === "stop" || input.resolution === "accept_verifier_dispute")
+			stagePlanningArtifactTransition(root, result.record);
+		if (op === "stop")
+			return jsonResult({
+				contract: APPROVAL_RESULT_CONTRACT,
+				action: "stop",
+				task_id: taskId,
+				run_id: projection.run_id,
+				lifecycle: result.record.lifecycle,
+				audit_dir:
+					projection.run_id && readAuditExportMode(root) === "git"
+						? auditRunDirPath(taskId, projection.run_id)
+						: null,
+			});
+		return jsonResult({
+			contract: APPROVAL_RESULT_CONTRACT,
+			action: "resolve_user_decision",
+			task_id: taskId,
+			run_id: projection.run_id,
+			lifecycle: result.record.lifecycle,
+			finding_id: input.finding_id,
+			resolution: input.resolution,
+		});
+	} catch (error) {
+		return errorResult(rejected, errorMessage(error), 1);
+	}
+}
+
+/**
+ * `imm-kernel approve <task-id> [--finding <id> --resolution <text> | --stop <reason>] [--actor <id>] --json`.
+ * Async (Enrollment is), so it is exported beside the synchronous
+ * `runKernelCommand` instead of changing that function's contract.
+ */
+export async function runKernelApproveCommand(args: string[], root = process.cwd()): Promise<KernelCommandResult> {
+	const parsed = parseApproveArgs(args);
+	if (typeof parsed === "string") return errorResult("invalid_command", parsed, 2);
+	let enabled = false;
+	try {
+		enabled = resolveConfig(root).external_approval.value === true;
+	} catch {
+		enabled = false;
+	}
+	if (!enabled)
+		return errorResult(
+			"external_approval_disabled",
+			"imm-kernel approve requires external_approval: true in the effective v2 configuration",
+			1,
+		);
+	const layout = inspectStorageLayout(root);
+	if (layout.layout !== "ready")
+		return errorResult("layout_not_ready", layout.reason ?? `storage layout is ${layout.layout}`, 1);
+	const actorId = parsed.actor !== null ? canonicalActorId(parsed.actor) : LITERAL_USER_ACTOR_ID;
+	const confirmationRef = parsed.actor !== null ? `external_approval:${actorId}` : "external_approval";
+	if (parsed.mode === "enroll") return approveEnroll(root, parsed, actorId, confirmationRef);
+	return approveRunOperation(root, parsed, actorId, confirmationRef);
+}

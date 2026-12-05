@@ -5,12 +5,12 @@ status: accepted
 # Run-Only Entry Guards
 
 Accepted on 2026-10-13 by the repository owner (user decision BR-1 and BR-2 in
-`docs/specs/run-only-gates.spec.md`), for Issue #230. It supersedes two
+`docs/specs/archive/run-only-gates.spec.md`), for Issue #230. It supersedes two
 decisions and leaves the rest of their ADRs standing:
 
 - ADR 0020, the rule that a model Skill call for `imm-planner` or
   `imm-brainstorm` revokes the session's run entry (G4 and G5 of
-  `docs/specs/planner-skill-self-entry.spec.md`). ADR 0020's other rule, that
+  `docs/specs/archive/planner-skill-self-entry.spec.md`). ADR 0020's other rule, that
   such a call is never denied, is unchanged.
 - T3 and D7–D9 of `docs/specs/ceremony-trim-r647.spec.md`, the revision-owner
   guard that denied an in-scope file edit from a plan-entry session with

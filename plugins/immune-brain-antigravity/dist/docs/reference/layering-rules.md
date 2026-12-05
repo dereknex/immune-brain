@@ -30,7 +30,7 @@ A conformance test for a method group runs against each adapter through the Port
 
 **Principle.** A concept mapped to a host-specific form has one canonical form plus one projection per host. The projection is produced by subtracting from, or pointing at, the canonical form; it never re-describes it. Mapping the same concept to a host form in more than one place is a defect, because the copies drift.
 
-**This repository.** The canonical instruction text lives in one source; each Host package carries a generated or mirrored projection guarded by `bun scripts/sync-dist-docs.ts --check` and `bun scripts/build-antigravity-plugin.ts --check`. A host that needs to differ declares the difference as a subtraction or a pointer in one place, not a forked copy.
+**This repository.** The canonical instruction text lives in one source; each Host package carries a generated or mirrored projection guarded by `bun scripts/sync-dist-docs.ts --check` on every change and by `bun scripts/build-antigravity-plugin.ts --check` at release time only (the Antigravity mirror is refreshed by release commits and may lag between releases). A host that needs to differ declares the difference as a subtraction or a pointer in one place, not a forked copy.
 
 A new layer, shared location, or cross-layer dependency needs an ADR before code, so the canonical form and its owner are recorded first.
 

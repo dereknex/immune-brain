@@ -5,7 +5,7 @@ status: accepted
 # Branch Boundary with Frozen Acceptance
 
 Proposed on 2026-10-18 by the repository owner (decisions Q1–Q20′ in
-`docs/specs/branch-boundary.spec.md`) and accepted when Slice S3 of
+`docs/specs/archive/branch-boundary.spec.md`) and accepted when Slice S3 of
 Initiative `batch-unblock` (`batch-authority-subject`) landed. It amends
 [ADR 0005](0005-unattended-initiative-batch-run.md) (what a batch
 authorization binds) and narrows

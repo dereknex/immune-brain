@@ -204,4 +204,4 @@ The user's suggested first Slice, "ADR and terminology", is not a separate Slice
 
 Remaining gap after S5: none against the confirmed outcome. Not delivered and not requested: headless or scheduled lane batches.
 
-TaskIntents: `docs/plans/parallel-batch-lanes-s1-schedule.intent.json` through `docs/plans/parallel-batch-lanes-s5-lane-steward.intent.json`, one per Slice, authored through `imm-kernel intent author`.
+TaskIntents: `docs/plans/archive/parallel-batch-lanes-s1-schedule.intent.json` through `docs/plans/archive/parallel-batch-lanes-s5-lane-steward.intent.json`, one per Slice, authored through `imm-kernel intent author`.
