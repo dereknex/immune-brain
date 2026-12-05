@@ -1,5 +1,34 @@
 # Changelog
 
+## 12.2.1
+
+### Patch Changes
+
+- [#613](https://github.com/dereknex/immune-brain/pull/613) [`39ba6e3`](https://github.com/dereknex/immune-brain/commit/39ba6e33561371ff0239769a6c8227c39bf08189) Thanks [@dereknex](https://github.com/dereknex)! - Refresh the Antigravity mirror only at release time:
+
+  - **CI**: ordinary PRs no longer run `build-antigravity-plugin.ts --check`; `verify:release` still checks the mirror and `changeset:version` still regenerates it, so the Version Packages commit is the only commit that touches `plugins/immune-brain-antigravity/`'s generated files.
+  - **Generator**: `build-antigravity-plugin.ts` now also rewrites its `antigravity-plugin-artifact` outputs in `docs/agents/derived-files.json`, so a release after a change that adds a runtime file passes `verify:release`.
+  - **Pre-release installs**: try Antigravity pre-releases from `immune-brain@next`; `main` may lag the shared sources between releases.
+
+- [#613](https://github.com/dereknex/immune-brain/pull/613) [`49fb2e8`](https://github.com/dereknex/immune-brain/commit/49fb2e8ecc9ef123a2ad5da63d9c156f1537cce9) Thanks [@dereknex](https://github.com/dereknex)! - Split the GitHub issue tracker runtime into focused sibling modules behind an unchanged `github_issue_tracker.ts` facade; no behavior change.
+
+- [#613](https://github.com/dereknex/immune-brain/pull/613) [`6878de0`](https://github.com/dereknex/immune-brain/commit/6878de048f041e23b439cf1012eedfe1b7eef53f) Thanks [@dereknex](https://github.com/dereknex)! - Split the `imm-kernel` command module into focused sibling modules behind an unchanged `commands/kernel.ts` facade and CLI entry; no behavior change.
+
+- [#613](https://github.com/dereknex/immune-brain/pull/613) [`8a6766f`](https://github.com/dereknex/immune-brain/commit/8a6766f4b83f95bf95de54dbda2a1c2b96e4e0e5) Thanks [@dereknex](https://github.com/dereknex)! - Split the assurance coordinator into focused sibling modules behind an unchanged `assurance/coordinator.ts` facade; no behavior change.
+
+- [#613](https://github.com/dereknex/immune-brain/pull/613) [`b6afaee`](https://github.com/dereknex/immune-brain/commit/b6afaee41bcddd33a034cf774f1c948f8d230be2) Thanks [@dereknex](https://github.com/dereknex)! - Split the shared host runtime into focused sibling modules behind an unchanged `host-core/runtime.ts` facade; no behavior change.
+
+- [#613](https://github.com/dereknex/immune-brain/pull/613) [`f2866e0`](https://github.com/dereknex/immune-brain/commit/f2866e0d71e71cb25fc8c6b310948ad2822a2406) Thanks [@dereknex](https://github.com/dereknex)! - Split the Pi lifecycle extension `.pi-extension/imm-canary-work.ts` into a facade plus `imm-canary-work-core.ts` and `imm-canary-work-support.ts`, each under 1,000 lines, with its export surface unchanged. The package `files` list now names the earlier `github_issue_tracker_*` and `commands/kernel_*` split modules explicitly, because the release-time Antigravity generator reads those entries as literal paths.
+
+- [#613](https://github.com/dereknex/immune-brain/pull/613) [`2c46e0c`](https://github.com/dereknex/immune-brain/commit/2c46e0cbf4b5a9bdee08ed1a5c307685d7e77211) Thanks [@dereknex](https://github.com/dereknex)! - Split the Kernel authority store `runtime/kernel/storage.ts` into a facade plus `storage_core.ts`, `storage_commit.ts` and `storage_reconcile.ts`, each under 1,000 lines. The facade re-exports the same 37 runtime exports and every exported type, so importers and behavior are unchanged.
+
+- [`ef0eb30`](https://github.com/dereknex/immune-brain/commit/ef0eb304bfe00bb3952b5dda06678b61a1b1e3f1) - Align `README.md` and `docs/README.zh-CN.md` with v12.x behavior:
+
+  - **Initiatives**: `/drive <Initiative>` runs ready non-`critical` Slices serially in place on the current branch under one upfront confirmation, with no extra worktrees.
+  - **Retired config keys**: `batch` and `session_providers` now produce non-blocking `retired_key` warnings instead of `config_invalid`.
+  - **Confirmations and storage**: outer-ring routine tasks need zero prompts, local untracked `--local` TaskIntents are documented, and terminal audit evidence defaults to SQLite (`audit_export: "local"`).
+  - **clarify**: documented as one of the 9 packaged Skills since v12.1.0.
+
 ## 12.2.0
 
 ### Minor Changes
