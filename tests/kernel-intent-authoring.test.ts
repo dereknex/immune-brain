@@ -357,12 +357,12 @@ describe("imm-kernel intent author", () => {
 			const written = JSON.parse(readFileSync(join(root, "docs/plans/task-001-intent-author.intent.json"), "utf8"));
 			expect(JSON.parse(written.acceptance[0].verification)).toEqual({
 				contract: "assurance_kernel/verification_descriptor/v2",
-				command: { executable: "bun", argv: ["test", "tests/fixture.test.ts"], cwd: ".", timeout_ms: 60000, max_output_bytes: 65536 },
+				command: { executable: "bun", argv: ["test", "tests/fixture.test.ts"], cwd: ".", timeout_ms: 180000, max_output_bytes: 65536 },
 				environment: { prepare: null, writable_paths: [] },
 			});
 			expect(JSON.parse(written.acceptance[1].verification)).toEqual({
 				contract: "assurance_kernel/verification_descriptor/v2",
-				command: { executable: "bun", argv: ["test", "tests/other.test.ts"], cwd: ".", timeout_ms: 60000, max_output_bytes: 65536 },
+				command: { executable: "bun", argv: ["test", "tests/other.test.ts"], cwd: ".", timeout_ms: 180000, max_output_bytes: 65536 },
 				environment: { prepare: null, writable_paths: [] },
 			});
 

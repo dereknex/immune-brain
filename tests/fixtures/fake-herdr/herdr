@@ -136,7 +136,7 @@ if (group === "agent" && verb === "start") {
 	target.name = name;
 	target.agent = true;
 	target.starts += 1;
-	target.state = "idle";
+	target.state = state.initial_state ?? "idle";
 	const command = args.includes("--") ? args.slice(args.indexOf("--") + 1) : [];
 	// Real Herdr resolves `--kind <k>` to that Host's binary when argv is only its options.
 	const kind = flag(args, "--kind");
@@ -144,7 +144,7 @@ if (group === "agent" && verb === "start") {
 	if (state.spawn && command.length) {
 		delete target.exit_code;
 		target.spawned = true;
-		target.state = "working";
+		target.state = command.includes("-p") || command.includes("--print") ? "working" : (state.initial_state ?? "idle");
 		const paneEnv = Object.fromEntries((target.env ?? []).map((pair) => pair.split(/=(.*)/s).slice(0, 2)));
 		const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("HERDR_")));
 		const supervisor = spawn(process.execPath, [import.meta.path, "--supervise", file, paneId, "--", ...command], {

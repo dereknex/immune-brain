@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { runSessionCli } from "../plugins/immune-brain/runtime/session/cli";
-import { coreState, createHerdrCoreSessionProvider, herdrCoreName } from "../plugins/immune-brain/runtime/session/herdr_core_provider";
+import { coreState, createHerdrCoreSessionProvider, encodeHerdrCoreHandle, herdrCoreName } from "../plugins/immune-brain/runtime/session/herdr_core_provider";
 import { hcCalls, herdrCoreSubject } from "./helpers/fake-herdr-core";
 
 const INPUT = { cwd: "/lanes/slice-a", label: "S1 slice-a", host: "claude-code" as const, hostArgs: ["--plugin-dir", "/p"], entry: "/immune-brain:drive slice-a" };
@@ -317,5 +317,37 @@ describe("herdr-core admission fails closed", () => {
 		const out = await runSessionCli(["probe", "--provider", "herdr-core"], env);
 		expect(out.returncode).toBe(0);
 		expect(JSON.parse(out.stdout)).toMatchObject({ ok: true, provider: "herdr-core" });
+	});
+
+	it("bounds hung hc interrupt in stopSession so hc kill still runs (S4-AC1)", async () => {
+		const calls: string[][] = [];
+		const handle = encodeHerdrCoreHandle({ address: "t1", token: "tok-1" });
+		const port = createHerdrCoreSessionProvider({
+			env: {},
+			interruptTimeoutMs: 40,
+			exec: (_command, args, signal) => {
+				calls.push(args);
+				if (args[0] === "get") {
+					return Promise.resolve({
+						code: 0,
+						stdout: JSON.stringify({ state: "live", labels: { "imm-session": "tok-1" } }),
+						stderr: "",
+					});
+				}
+				if (args[0] === "interrupt") {
+					return new Promise(resolve => {
+						const finish = () => resolve({ code: null, stdout: "", stderr: "", aborted: true });
+						if (signal?.aborted) return finish();
+						signal?.addEventListener("abort", finish, { once: true });
+					});
+				}
+				if (args[0] === "kill") return Promise.resolve({ code: 0, stdout: "{}", stderr: "" });
+				throw new Error(`unexpected hc call: ${args.join(" ")}`);
+			},
+		});
+		const startedAt = Date.now();
+		expect(await port.stopSession(handle)).toEqual({ ok: true });
+		expect(Date.now() - startedAt).toBeLessThan(1000);
+		expect(calls.map(c => c[0])).toEqual(["get", "interrupt", "kill"]);
 	});
 });

@@ -28,6 +28,7 @@ import { parseRiskFloor, readRiskFloor } from "../plugins/immune-brain/runtime/k
 import { resolveProjectedRisk } from "../plugins/immune-brain/runtime/kernel/completion";
 import { canonicalRecordHash, reduceTask } from "../plugins/immune-brain/runtime/kernel/reducer";
 import { parseTaskRecordV4 } from "../plugins/immune-brain/runtime/kernel/validation";
+import { expandVerificationShorthand, parseVerificationDescriptor, VERIFICATION_SHORTHAND_DEFAULTS } from "../plugins/immune-brain/runtime/verification_descriptor";
 
 function git(root: string, args: string[]): void {
 	execFileSync("git", args, { cwd: root, stdio: "pipe" });
@@ -605,4 +606,18 @@ describe("enrolled intent hash across the risk-floor move", () => {
 		}
 	});
 
+});
+
+describe("verification shorthand timeout default (S4-AC2)", () => {
+	test("defaults shorthand timeout_ms to 180_000 while explicit v2 descriptors keep their declared timeout_ms", () => {
+		expect(VERIFICATION_SHORTHAND_DEFAULTS.timeout_ms).toBe(180_000);
+		expect(expandVerificationShorthand("bun test").command.timeout_ms).toBe(180_000);
+		const explicit = JSON.stringify({
+			contract: "assurance_kernel/verification_descriptor/v2",
+			command: { executable: "bun", argv: ["test"], cwd: ".", timeout_ms: 45_000, max_output_bytes: 65_536 },
+			environment: { prepare: null, writable_paths: [] },
+		});
+		expect(parseVerificationDescriptor(explicit).command.timeout_ms).toBe(45_000);
+		expect(expandVerificationShorthand(explicit).command.timeout_ms).toBe(45_000);
+	});
 });

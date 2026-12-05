@@ -1339,4 +1339,57 @@ describe("explicit session launch arguments", () => {
 		expect(profile).toMatchObject({ host: "pi" });
 		expect(profile).not.toHaveProperty("transport");
 	});
+
+	test("idle termination without a receipt reports session_idle_without_result with sanitized bounded output tail and zero resend (S4-AC1)", async () => {
+		const root = reviewRepo("pi");
+		const kernel = kernelFor(root);
+		const state = enterHerdr();
+		onPath([fakeReviewer("exit 0"), join(__dirname, "fixtures/fake-herdr")].join(":"));
+		const ready = await kernel.coordinator.advance(TASK, ctx(root)) as { review_session?: ReviewSessionSpec };
+		const session = ready.review_session!;
+		const created = runSessionVerb(session.create_command);
+		const slotDir = dirname(session.output_path);
+		writeFileSync(
+			join(slotDir, "session-await.json"),
+			JSON.stringify({ ok: true, transition: "changed", state: "idle", output_tail: `\u001b[31m${"a".repeat(700)}\u001b[0m TAIL_FROM_RECORD` }),
+		);
+		const fromRecord = await submitMediatedReview(kernel.coordinator, ctx(root), TASK, undefined, () => kernel.cli.inspectReview(TASK));
+		expect(fromRecord).toMatchObject({ state: "blocked" });
+		const recordReason = (fromRecord as { reason: string }).reason;
+		expect(recordReason).toContain("review_session_aborted");
+		expect(recordReason).toContain("session_idle_without_result");
+		expect(recordReason).toContain("TAIL_FROM_RECORD");
+		expect(recordReason).not.toContain("\u001b");
+		const tailMatch = /output_tail=(".*")$/.exec(recordReason);
+		expect(tailMatch).not.toBeNull();
+		expect((JSON.parse(tailMatch![1]!) as string).length).toBeLessThanOrEqual(512);
+		const panes = Object.values(JSON.parse(readFileSync(state, "utf8")).panes) as Array<{ prompts: string[] }>;
+		expect(panes[0]!.prompts).toHaveLength(1);
+
+		// Also falls back to sibling session-output.txt and stays absent on plain exited transitions.
+		onPath(fakeReviewer("exit 0"));
+		const cli = new CliReviewHost(wrappedHost(false).host);
+		cli.prepareReview({ taskId: TASK, operationId: "op-idle-file", root, snapshotPrompt: "brief", maxTurns: 4 });
+		const verification = cli.prepareVerification({
+			taskId: TASK, operationId: "op-idle-file", prompt: "packet", model: "m", writePacket: writeTestReviewPacket,
+		}) as { verification_session: ReviewSessionSpec };
+		const vDir = dirname(verification.verification_session.output_path);
+		writeFileSync(join(vDir, "session-await.json"), JSON.stringify({ ok: true, transition: "changed", state: "idle" }));
+		writeFileSync(join(vDir, "session-output.txt"), "\u001b[33mSIBLING_OUTPUT_TAIL\u001b[0m\n");
+		const fromSibling = cli.inspectVerification(verification as never) as { ok: boolean; release: boolean; reason?: string };
+		expect(fromSibling).toMatchObject({ ok: false, release: true });
+		expect(fromSibling.reason).toContain("verification_session_aborted");
+		expect(fromSibling.reason).toContain("session_idle_without_result");
+		expect(fromSibling.reason).toContain("SIBLING_OUTPUT_TAIL");
+
+		const cliExited = new CliReviewHost(wrappedHost(false).host);
+		cliExited.prepareReview({ taskId: TASK, operationId: "op-exited-plain", root, snapshotPrompt: "brief", maxTurns: 4 });
+		const vExited = cliExited.prepareVerification({
+			taskId: TASK, operationId: "op-exited-plain", prompt: "packet", model: "m", writePacket: writeTestReviewPacket,
+		}) as { verification_session: ReviewSessionSpec };
+		writeFileSync(join(dirname(vExited.verification_session.output_path), "session-await.json"), JSON.stringify({ ok: true, transition: "exited" }));
+		const exitedObs = cliExited.inspectVerification(vExited as never) as { reason?: string };
+		expect(exitedObs.reason).toContain("verification_session_aborted");
+		expect(exitedObs.reason).not.toContain("session_idle_without_result");
+	});
 });

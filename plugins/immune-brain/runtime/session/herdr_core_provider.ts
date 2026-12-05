@@ -52,6 +52,8 @@ export const HOST_STATUS_MINIMUM: Record<ExecutorHostKind, { binary: string; ver
 export const OWNER_LABEL = "imm-session";
 /** Bound for the Host's first status report after start. */
 export const HERDR_CORE_READY_TIMEOUT_MS = 30_000;
+/** Bound for soft `hc interrupt` before falling through to `hc kill` in `stopSession`. */
+export const HERDR_CORE_INTERRUPT_TIMEOUT_MS = 3_000;
 /** Lines of history above the screen for a `scrollback` read. */
 export const SCROLLBACK_LINES = 200;
 
@@ -78,6 +80,7 @@ export interface HerdrCoreProviderOptions {
 	env: Record<string, string | undefined>;
 	exec?: CommandExec;
 	readyTimeoutMs?: number;
+	interruptTimeoutMs?: number;
 	pollMs?: number;
 	sleep?: (ms: number) => Promise<void>;
 	/** Opens a tab the user can watch a session in; absent outside Herdr. */
@@ -144,6 +147,7 @@ function newToken(): string {
 export function createHerdrCoreSessionProvider(options: HerdrCoreProviderOptions): SupervisedSessionPort {
 	const exec: CommandExec = options.exec ?? ((command, args, signal) => runCommand(options.env, command, args, signal));
 	const readyTimeoutMs = options.readyTimeoutMs ?? HERDR_CORE_READY_TIMEOUT_MS;
+	const interruptTimeoutMs = options.interruptTimeoutMs ?? HERDR_CORE_INTERRUPT_TIMEOUT_MS;
 	const pollMs = options.pollMs ?? 250;
 	const sleep = options.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
 	const isRefusal = (value: unknown): value is Refusal => typeof value === "object" && value !== null && (value as Refusal).ok === false;
@@ -371,8 +375,22 @@ export function createHerdrCoreSessionProvider(options: HerdrCoreProviderOptions
 			const found = await owned(handle);
 			if (isRefusal(found)) return found;
 			if (pick(found.terminal, ["state"]) === "finished") return { ok: true };
-			// Soft interrupt first; its outcome does not prevent the hard stop.
-			await hc(HC_CLI.interrupt(found.ids.address));
+			// Soft interrupt first, bounded so a hung interrupt never prevents the hard stop.
+			const interruptController = new AbortController();
+			const interruptTimer = setTimeout(() => interruptController.abort(), interruptTimeoutMs);
+			try {
+				await Promise.race([
+					hc(HC_CLI.interrupt(found.ids.address), interruptController.signal),
+					new Promise<void>(resolve => {
+						if (interruptController.signal.aborted) resolve();
+						else interruptController.signal.addEventListener("abort", () => resolve(), { once: true });
+					}),
+				]);
+			} catch {
+				// Soft interrupt errors never block the hard stop.
+			} finally {
+				clearTimeout(interruptTimer);
+			}
 			const killed = await hc(HC_CLI.kill(found.ids.address));
 			if (isRefusal(killed)) return killed;
 			if (killed.code !== 0 && hcErrorKind(killed) !== "finished") return refuse("provider_error", `hc kill failed: ${failure(killed)}`, handle);

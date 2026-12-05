@@ -132,6 +132,7 @@ export interface AssuranceVerdict {
 		kind: "blocking" | "advisory";
 		acceptance_id: string | null;
 		summary: string;
+		failure_kind?: QaFailureKind;
 		/**
 		 * Derived by `parseAssuranceVerdict` for every Review-role finding, the
 		 * advisory notes of a pass verdict included. QA findings never carry it.
@@ -247,12 +248,22 @@ export type QaPreparationReason = "executable_or_cwd_unavailable" | "process_lau
 	| "protected_input_or_output_drift" | "execution_metadata_limit_exceeded" | "timeout" | "output_limit" | "nonzero_exit"
 	| "execution_failed" | "command_identity_changed" | "delivery_cleanup_failed" | "delivery_unavailable";
 
+export const QA_FAILURE_KINDS = ["timeout", "nonzero_exit", "output_limit"] as const;
+
+export type QaFailureKind = (typeof QA_FAILURE_KINDS)[number];
+
+export function qaFailureKindForOutcome(outcome: QaCheckDiagnostic["outcome"]): QaFailureKind | undefined {
+	if (outcome === "timeout" || outcome === "output_limit" || outcome === "nonzero_exit") return outcome;
+	return undefined;
+}
+
 export interface QaCheckDiagnostic {
 	acceptance_id: string;
 	descriptor_ref: string;
 	descriptor_digest: string;
 	stage: "resolution" | "prepare" | "check" | "integrity";
 	outcome: "running" | "passed" | QaPreparationReason;
+	failure_kind?: QaFailureKind;
 	elapsed_ms: number;
 	exit_code: number | null;
 	stdout_bytes: number | null;
@@ -270,11 +281,13 @@ export function qaDiagnosticMetadata(d: QaCheckDiagnostic): QaCheckDiagnostic {
 	if (typeof d.acceptance_id !== "string" || !d.acceptance_id
 		|| !/^acceptance\/\d{1,6}\/verification\/(command|environment\/prepare)$/.test(d.descriptor_ref)
 		|| !/^sha256:[a-f0-9]{64}$/.test(d.descriptor_digest) || !QA_STAGES.includes(d.stage) || !QA_OUTCOMES.includes(d.outcome)
+		|| (d.failure_kind !== undefined && !(QA_FAILURE_KINDS as readonly string[]).includes(d.failure_kind))
 		|| !Number.isFinite(d.elapsed_ms) || d.elapsed_ms < 0
 		|| [d.stdout_bytes, d.stderr_bytes].some(n => n !== null && (!Number.isSafeInteger(n) || n < 0))
 		|| (d.exit_code !== null && !Number.isSafeInteger(d.exit_code))) throw new Error("invalid QA diagnostic metadata");
-	const safe = { acceptance_id: d.acceptance_id, descriptor_ref: d.descriptor_ref, descriptor_digest: d.descriptor_digest,
-		stage: d.stage, outcome: d.outcome, elapsed_ms: d.elapsed_ms, exit_code: d.exit_code, stdout_bytes: d.stdout_bytes, stderr_bytes: d.stderr_bytes };
+	const safe: QaCheckDiagnostic = { acceptance_id: d.acceptance_id, descriptor_ref: d.descriptor_ref, descriptor_digest: d.descriptor_digest,
+		stage: d.stage, outcome: d.outcome, ...(d.failure_kind ? { failure_kind: d.failure_kind } : {}),
+		elapsed_ms: d.elapsed_ms, exit_code: d.exit_code, stdout_bytes: d.stdout_bytes, stderr_bytes: d.stderr_bytes };
 	if (Buffer.byteLength(JSON.stringify(safe)) > 16_384) throw new QaPreparationError("prepare", [], "execution_metadata_limit_exceeded");
 	return safe;
 }
@@ -455,7 +468,15 @@ export function deriveAssuranceRecovery(taskId: string, fresh: AssuranceProjecti
 		|| p.unresolved_user_decision_ids.length > 0 || p.replan_required_ids.length > 0 || p.authorization.state !== "none";
 	const repair = unstaged || p.next_obligation === "resolve_findings" || p.blocking_finding_ids.length > 0;
 	if (!authority && !repair && !result.environment_failure && !reviewPreparation) return null;
-	const affected = findings.filter(f => f.status === "open" && f.id && findingIds.includes(f.id) && f.acceptance_id).map(f => f.acceptance_id!);
+	const openFindings = findings.filter(f => f.status === "open" && f.id && findingIds.includes(f.id));
+	const affected = openFindings.filter(f => f.acceptance_id).map(f => f.acceptance_id!);
+	const hasTimeoutFailure = Boolean(
+		result.diagnostics?.some(d => d.outcome === "timeout" || d.failure_kind === "timeout")
+		|| openFindings.some(f => {
+			const summary = (f as { summary?: unknown }).summary;
+			return typeof summary === "string" && summary.includes("failure_kind=timeout");
+		}),
+	);
 	const category = authority ? "authorization" : repair ? "repair" : "environment";
 	return { category, task_id: taskId, run_id: p.run_id ?? null, record_revision: p.record_revision,
 		next_obligation: p.next_obligation, finding_ids: findingIds,
@@ -465,6 +486,7 @@ export function deriveAssuranceRecovery(taskId: string, fresh: AssuranceProjecti
 			: category === "authorization"
 			? p.authorization.blocked ? "inspect authority state" : p.next_obligation === "revise_intent" ? "route Planner for the required Intent revision and native gate" : "request_authorization"
 			: unstaged ? "Stage only the scoped implementation changes, then call advance_assurance."
+			: category === "repair" && hasTimeoutFailure ? "One or more QA verification checks timed out (failure_kind: timeout): check for hangs or slow setup, or raise command.timeout_ms via revise_intent; dispose findings by resolve_finding, then run fresh advance_assurance."
 			: category === "repair" ? "Route foreground Executor to repair and verify the identified findings; dispose each by resolve_finding or evidence-bound refute_finding, then run fresh advance_assurance."
 			: reviewPreparation ? "Repair the Review evidence environment, then call advance_assurance to resume run_review; retain fresh QA."
 			: "Repair the identified verification environment, then call advance_assurance; a local check is non-attesting.",

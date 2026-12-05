@@ -7030,6 +7030,12 @@ function reviewAdvisoryRecords(verdict) {
   }));
 }
 var REVIEW_INCOMPLETE_RECOVERY = "Inspect the incomplete Review coverage, request_authorization may offer one snapshot-bound retry under a changed Review contract (legacy unknown contract requires explicit disclosure); otherwise reduce the change or revise the TaskIntent. Never redispatch without Kernel authorization.";
+var QA_FAILURE_KINDS = ["timeout", "nonzero_exit", "output_limit"];
+function qaFailureKindForOutcome(outcome) {
+  if (outcome === "timeout" || outcome === "output_limit" || outcome === "nonzero_exit")
+    return outcome;
+  return;
+}
 var QA_STAGES = ["resolution", "prepare", "check", "integrity"];
 var QA_OUTCOMES = [
   "running",
@@ -7048,7 +7054,7 @@ var QA_OUTCOMES = [
   "delivery_unavailable"
 ];
 function qaDiagnosticMetadata(d) {
-  if (typeof d.acceptance_id !== "string" || !d.acceptance_id || !/^acceptance\/\d{1,6}\/verification\/(command|environment\/prepare)$/.test(d.descriptor_ref) || !/^sha256:[a-f0-9]{64}$/.test(d.descriptor_digest) || !QA_STAGES.includes(d.stage) || !QA_OUTCOMES.includes(d.outcome) || !Number.isFinite(d.elapsed_ms) || d.elapsed_ms < 0 || [d.stdout_bytes, d.stderr_bytes].some((n) => n !== null && (!Number.isSafeInteger(n) || n < 0)) || d.exit_code !== null && !Number.isSafeInteger(d.exit_code))
+  if (typeof d.acceptance_id !== "string" || !d.acceptance_id || !/^acceptance\/\d{1,6}\/verification\/(command|environment\/prepare)$/.test(d.descriptor_ref) || !/^sha256:[a-f0-9]{64}$/.test(d.descriptor_digest) || !QA_STAGES.includes(d.stage) || !QA_OUTCOMES.includes(d.outcome) || d.failure_kind !== undefined && !QA_FAILURE_KINDS.includes(d.failure_kind) || !Number.isFinite(d.elapsed_ms) || d.elapsed_ms < 0 || [d.stdout_bytes, d.stderr_bytes].some((n) => n !== null && (!Number.isSafeInteger(n) || n < 0)) || d.exit_code !== null && !Number.isSafeInteger(d.exit_code))
     throw new Error("invalid QA diagnostic metadata");
   const safe = {
     acceptance_id: d.acceptance_id,
@@ -7056,6 +7062,7 @@ function qaDiagnosticMetadata(d) {
     descriptor_digest: d.descriptor_digest,
     stage: d.stage,
     outcome: d.outcome,
+    ...d.failure_kind ? { failure_kind: d.failure_kind } : {},
     elapsed_ms: d.elapsed_ms,
     exit_code: d.exit_code,
     stdout_bytes: d.stdout_bytes,
@@ -7173,7 +7180,12 @@ function deriveAssuranceRecovery(taskId, fresh, result, findings = []) {
   const repair = unstaged || p.next_obligation === "resolve_findings" || p.blocking_finding_ids.length > 0;
   if (!authority && !repair && !result.environment_failure && !reviewPreparation)
     return null;
-  const affected = findings.filter((f) => f.status === "open" && f.id && findingIds.includes(f.id) && f.acceptance_id).map((f) => f.acceptance_id);
+  const openFindings = findings.filter((f) => f.status === "open" && f.id && findingIds.includes(f.id));
+  const affected = openFindings.filter((f) => f.acceptance_id).map((f) => f.acceptance_id);
+  const hasTimeoutFailure = Boolean(result.diagnostics?.some((d) => d.outcome === "timeout" || d.failure_kind === "timeout") || openFindings.some((f) => {
+    const summary = f.summary;
+    return typeof summary === "string" && summary.includes("failure_kind=timeout");
+  }));
   const category = authority ? "authorization" : repair ? "repair" : "environment";
   return {
     category,
@@ -7183,7 +7195,7 @@ function deriveAssuranceRecovery(taskId, fresh, result, findings = []) {
     next_obligation: p.next_obligation,
     finding_ids: findingIds,
     acceptance_ids: [...new Set(affected.length ? affected : result.diagnostics?.length ? result.diagnostics.map((d) => d.acceptance_id) : reviewPreparation ? p.fresh_acceptance_ids : p.missing_acceptance_ids)],
-    next_action: scope ? "Reconcile the listed paths with the TaskIntent scope: unstage unrelated changes or submit the required native Intent revision." : migration ? "route Planner for the verification descriptor v2 Intent revision and native gate" : category === "authorization" ? p.authorization.blocked ? "inspect authority state" : p.next_obligation === "revise_intent" ? "route Planner for the required Intent revision and native gate" : "request_authorization" : unstaged ? "Stage only the scoped implementation changes, then call advance_assurance." : category === "repair" ? "Route foreground Executor to repair and verify the identified findings; dispose each by resolve_finding or evidence-bound refute_finding, then run fresh advance_assurance." : reviewPreparation ? "Repair the Review evidence environment, then call advance_assurance to resume run_review; retain fresh QA." : "Repair the identified verification environment, then call advance_assurance; a local check is non-attesting."
+    next_action: scope ? "Reconcile the listed paths with the TaskIntent scope: unstage unrelated changes or submit the required native Intent revision." : migration ? "route Planner for the verification descriptor v2 Intent revision and native gate" : category === "authorization" ? p.authorization.blocked ? "inspect authority state" : p.next_obligation === "revise_intent" ? "route Planner for the required Intent revision and native gate" : "request_authorization" : unstaged ? "Stage only the scoped implementation changes, then call advance_assurance." : category === "repair" && hasTimeoutFailure ? "One or more QA verification checks timed out (failure_kind: timeout): check for hangs or slow setup, or raise command.timeout_ms via revise_intent; dispose findings by resolve_finding, then run fresh advance_assurance." : category === "repair" ? "Route foreground Executor to repair and verify the identified findings; dispose each by resolve_finding or evidence-bound refute_finding, then run fresh advance_assurance." : reviewPreparation ? "Repair the Review evidence environment, then call advance_assurance to resume run_review; retain fresh QA." : "Repair the identified verification environment, then call advance_assurance; a local check is non-attesting."
   };
 }
 function reviewReadyDispatch(reservation) {
@@ -15818,7 +15830,7 @@ import { join as join25 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/cli_review.ts
 import { execFileSync as execFileSync13 } from "node:child_process";
-import { accessSync as accessSync3, constants as constants7, existsSync as existsSync12, readFileSync as readFileSync15, realpathSync as realpathSync16, rmSync as rmSync9, writeFileSync as writeFileSync8 } from "node:fs";
+import { accessSync as accessSync3, closeSync as closeSync8, constants as constants7, existsSync as existsSync12, fstatSync as fstatSync7, openSync as openSync8, readFileSync as readFileSync15, readSync as readSync4, realpathSync as realpathSync16, rmSync as rmSync9, writeFileSync as writeFileSync8 } from "node:fs";
 import { createHash as createHash23 } from "node:crypto";
 import { delimiter as delimiter2, dirname as dirname11, join as join22, resolve as resolve18 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
@@ -16083,6 +16095,37 @@ function sessionSpec(transport, label, input) {
     stop_command: command("stop", "<handle>")
   };
 }
+var SESSION_OUTPUT_TAIL_MAX_CHARS = 512;
+function boundedSessionOutputTail(raw) {
+  if (typeof raw !== "string")
+    return null;
+  const cleaned = raw.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g, "").replace(/\s+/g, " ").trim();
+  if (!cleaned)
+    return null;
+  return cleaned.length <= SESSION_OUTPUT_TAIL_MAX_CHARS ? cleaned : `...${cleaned.slice(-(SESSION_OUTPUT_TAIL_MAX_CHARS - 3))}`;
+}
+function readBoundedSiblingOutputTail(awaitRecord) {
+  const outputFile = join22(dirname11(awaitRecord), "session-output.txt");
+  let fd;
+  try {
+    fd = openSync8(outputFile, constants7.O_RDONLY);
+    const size = fstatSync7(fd).size;
+    if (size <= 0)
+      return null;
+    const chunkBytes = Math.min(size, 8192);
+    const buffer = Buffer.alloc(chunkBytes);
+    readSync4(fd, buffer, 0, chunkBytes, size - chunkBytes);
+    return boundedSessionOutputTail(buffer.toString("utf8"));
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync8(fd);
+      } catch {}
+    }
+  }
+}
 function sessionAwaitOutcome(awaitRecord) {
   let record;
   try {
@@ -16092,15 +16135,18 @@ function sessionAwaitOutcome(awaitRecord) {
   }
   if (!record || typeof record !== "object")
     return null;
-  const { ok, transition, state } = record;
+  const { ok, transition, state, output_tail, scrollback_tail, output } = record;
   if (ok !== true)
     return null;
+  const outputTail = boundedSessionOutputTail(output_tail ?? scrollback_tail ?? output) ?? readBoundedSiblingOutputTail(awaitRecord);
   if (transition === "exited")
-    return { ended: `exited, state ${typeof state === "string" ? state : "unknown"}` };
+    return { ended: `exited, state ${typeof state === "string" ? state : "unknown"}`, idle: false, outputTail };
   if (transition !== "changed")
     return null;
-  if (state === "idle" || state === "done")
-    return { ended: `changed, state ${state}` };
+  if (state === "idle")
+    return { ended: "changed, state idle", idle: true, outputTail };
+  if (state === "done")
+    return { ended: "changed, state done", idle: false, outputTail };
   return state === "blocked" ? { blocked: true } : null;
 }
 function sessionPending(outcome, role, submit) {
@@ -16108,8 +16154,11 @@ function sessionPending(outcome, role, submit) {
     return `${role} session is blocked on a dialog: relay it to the user; once they answered it in the session's tab, run \`resume_command\` once if \`create_command\` printed \`entry_submitted: false\` (the entry was never delivered), then \`await_command\` again, then ${submit} once`;
   return `${role === "reviewer" ? "review" : "verification"} session still running; await it with \`imm-kernel session await\`, then ${submit} once`;
 }
-function sessionAborted(code, ended) {
-  return `${code}: the session ended (${ended}) without submitting its receipt; inspect its tab for a denied or failed tool call before dispatching another session`;
+function sessionAborted(code, outcome) {
+  const codeLabel = outcome.idle ? `${code} (session_idle_without_result)` : code;
+  const tailNote = outcome.outputTail ? ` output_tail=${JSON.stringify(outcome.outputTail)}` : outcome.idle ? " output_tail=(none recorded; run `imm-kernel session read <handle> --source scrollback`)" : "";
+  const resendGuard = outcome.idle ? " (do not auto-resend without inspecting output)" : "";
+  return `${codeLabel}: the session ended (${outcome.ended}) without submitting its receipt; inspect its tab for a denied or failed tool call before dispatching another session${resendGuard}${tailNote}`;
 }
 function writeToOutput(output) {
   return `Write the one JSON object you owe to ${output} as that file's whole content, in a single write, then stop.` + " It is the ignored result slot of this session and the only path you may create; print no verdict.";
@@ -16223,7 +16272,7 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
         return {
           ok: false,
           release: true,
-          reason: sessionAborted("verification_session_aborted", outcome.ended)
+          reason: sessionAborted("verification_session_aborted", outcome)
         };
       return { ok: false, release: false, reason: sessionPending(outcome, "verifier", "submit_verification") };
     }
@@ -16333,7 +16382,7 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
         return {
           ok: false,
           release: true,
-          reason: sessionAborted("review_session_aborted", outcome.ended)
+          reason: sessionAborted("review_session_aborted", outcome)
         };
       return { ok: false, release: false, reason: sessionPending(outcome, "reviewer", "submit_review") };
     }
@@ -16633,6 +16682,9 @@ function deliveryTreeForSnapshot(snapshot) {
     throw new Error("QA delivery identity does not match the frozen snapshot");
   return writeDeliveryTree(snapshot.root, captured);
 }
+function classifyQaFailureKind(result) {
+  return result.timed_out ? "timeout" : result.output_limited ? "output_limit" : "nonzero_exit";
+}
 async function runDeterministicQa(snapshot, descriptors, options = {}) {
   if (snapshot.role !== "qa")
     throw new Error("deterministic QA requires qa role");
@@ -16723,17 +16775,21 @@ async function runDeterministicQa(snapshot, descriptors, options = {}) {
     live();
     const ids = group.map((item) => item.id);
     const environment = group[0].descriptor.environment;
-    const diagnostics = (stage, outcome, affected = group, commandStage = "check", elapsed = 0, result) => affected.map((item) => ({
-      acceptance_id: item.id,
-      descriptor_ref: `acceptance/${item.index}/verification/${commandStage === "prepare" ? "environment/prepare" : "command"}`,
-      descriptor_digest: `sha256:${createHash25("sha256").update(JSON.stringify(item.descriptor)).digest("hex")}`,
-      stage,
-      outcome,
-      elapsed_ms: elapsed,
-      exit_code: result?.exit_code ?? null,
-      stdout_bytes: result ? Buffer.byteLength(result.stdout) : null,
-      stderr_bytes: result ? Buffer.byteLength(result.stderr) : null
-    }));
+    const diagnostics = (stage, outcome, affected = group, commandStage = "check", elapsed = 0, result) => {
+      const failureKind = qaFailureKindForOutcome(outcome);
+      return affected.map((item) => ({
+        acceptance_id: item.id,
+        descriptor_ref: `acceptance/${item.index}/verification/${commandStage === "prepare" ? "environment/prepare" : "command"}`,
+        descriptor_digest: `sha256:${createHash25("sha256").update(JSON.stringify(item.descriptor)).digest("hex")}`,
+        stage,
+        outcome,
+        ...failureKind ? { failure_kind: failureKind } : {},
+        elapsed_ms: elapsed,
+        exit_code: result?.exit_code ?? null,
+        stdout_bytes: result ? Buffer.byteLength(result.stdout) : null,
+        stderr_bytes: result ? Buffer.byteLength(result.stderr) : null
+      }));
+    };
     const clean = () => {
       let paths;
       try {
@@ -16809,11 +16865,16 @@ async function runDeterministicQa(snapshot, descriptors, options = {}) {
       const failed = result.exit_code !== 0 || result.timed_out || result.output_limited;
       progress(failed ? "failed" : "passed", result.timed_out ? "timeout" : result.output_limited ? "output_limit" : failed ? "nonzero_exit" : "passed", result);
       if (failed) {
+        const failureKind = classifyQaFailureKind(result);
+        const prefix = item.baseline ? `baseline check ${item.baseline} ` : "";
+        const baseSummary = `${prefix}verification failed (exit ${result.exit_code}${result.timed_out ? ", timed out" : ""}${result.output_limited ? ", output limit" : ""}) stdout=${Buffer.byteLength(result.stdout)}B stderr=${Buffer.byteLength(result.stderr)}B`;
+        const summary = failureKind === "timeout" ? `${baseSummary}; failure_kind=timeout — command exceeded timeout_ms=${item.descriptor.command.timeout_ms}; check for hangs or slow setup, or raise command.timeout_ms in the verification descriptor` : failureKind === "output_limit" ? `${baseSummary}; failure_kind=output_limit — command output exceeded max_output_bytes=${item.descriptor.command.max_output_bytes}; reduce noisy output or raise command.max_output_bytes in the verification descriptor` : baseSummary;
         const finding = {
           id: item.baseline ? qaBaselineFindingId(item.baseline, snapshotDigest(snapshot)) : qaFindingId(item.id, snapshotDigest(snapshot)),
           kind: "blocking",
           acceptance_id: item.baseline ? null : item.id,
-          summary: `${item.baseline ? `baseline check ${item.baseline} ` : ""}verification failed (exit ${result.exit_code}${result.timed_out ? ", timed out" : ""}${result.output_limited ? ", output limit" : ""}) stdout=${Buffer.byteLength(result.stdout)}B stderr=${Buffer.byteLength(result.stderr)}B`,
+          failure_kind: failureKind,
+          summary,
           findings_digest: ""
         };
         findings.push(finding);

@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runDeterministicQa, QaPreparationError, type QaVerificationProgressInput } from "../plugins/immune-brain/runtime/assurance/qa";
-import { snapshotDigest, type SnapshotDescriptor } from "../plugins/immune-brain/runtime/assurance/coordinator";
+import { deriveAssuranceRecovery, qaDiagnosticMetadata, snapshotDigest, type AssuranceProjectionResult, type SnapshotDescriptor } from "../plugins/immune-brain/runtime/assurance/coordinator";
 import { VerificationAbortedError, VerificationCleanupError, VerificationLaunchError } from "../plugins/immune-brain/runtime/assurance/verification";
 import { parseVerificationDescriptor } from "../plugins/immune-brain/runtime/verification_descriptor";
 import { inScopeTrackedDrift } from "../plugins/immune-brain/runtime/workspace_scope";
@@ -294,5 +294,65 @@ describe("project QA baseline", () => {
 		expect(verdict.decision).toBe("pass");
 		expect(verdict.approval?.summary).toStartWith("all 1 project verification check(s) passed;");
 		expect(verdict.findings).toBeUndefined();
+	});
+});
+
+describe("QA failure_kind classification and timeout recovery (S4-AC2)", () => {
+	test("classifies timeout, output_limit, and nonzero_exit cleanly and tailors timeout recovery guidance", async () => {
+		const items = [{ id: "A1" }, { id: "A2" }, { id: "A3" }];
+		const s = snapshot("qa-failure-kind", items);
+		const progress: QaVerificationProgressInput[] = [];
+		const verdict = await runDeterministicQa(s, descriptors(s, items), injection({
+			onProgress: item => progress.push(item),
+			_runFixedVerification: async (_root, command) => {
+				const id = command.argv[0];
+				if (id === "A1") return { exit_code: 124, timed_out: true, output_limited: false, stdout: "", stderr: "" };
+				if (id === "A2") return { exit_code: 1, timed_out: false, output_limited: true, stdout: "big", stderr: "" };
+				return { exit_code: 2, timed_out: false, output_limited: false, stdout: "", stderr: "" };
+			},
+		}));
+		expect(verdict.findings?.map(f => ({ id: f.acceptance_id, failure_kind: f.failure_kind }))).toEqual([
+			{ id: "A1", failure_kind: "timeout" },
+			{ id: "A2", failure_kind: "output_limit" },
+			{ id: "A3", failure_kind: "nonzero_exit" },
+		]);
+		expect(verdict.findings?.[0].summary).toContain("failure_kind=timeout");
+		expect(verdict.findings?.[0].summary).toContain("timeout_ms=1000");
+		expect(verdict.findings?.[1].summary).toContain("failure_kind=output_limit");
+		expect(verdict.findings?.[1].summary).toContain("max_output_bytes=8192");
+		expect(verdict.findings?.[2].summary).toBe("verification failed (exit 2) stdout=0B stderr=0B");
+
+		const failedDiags = progress.filter(p => p.phase === "failed").map(p => p.diagnostic!);
+		expect(failedDiags.map(d => ({ id: d.acceptance_id, failure_kind: d.failure_kind }))).toEqual([
+			{ id: "A1", failure_kind: "timeout" },
+			{ id: "A2", failure_kind: "output_limit" },
+			{ id: "A3", failure_kind: "nonzero_exit" },
+		]);
+		expect(qaDiagnosticMetadata(failedDiags[0]!)).toMatchObject({ outcome: "timeout", failure_kind: "timeout" });
+		expect(() => qaDiagnosticMetadata({ ...failedDiags[0]!, failure_kind: "bogus" as never })).toThrow("invalid QA diagnostic metadata");
+
+		const freshProjection = {
+			contract: "assurance_kernel/assurance_projection/v1",
+			task_id: "qa-failure-kind",
+			error: null,
+			claim: { task_id: "qa-failure-kind" },
+			projection: {
+				lifecycle: "active",
+				next_obligation: "resolve_findings",
+				run_id: "run-1",
+				record_revision: "rev-1",
+				blocking_finding_ids: [verdict.findings![0].id],
+				unresolved_user_decision_ids: [],
+				replan_required_ids: [],
+				fresh_acceptance_ids: [],
+				missing_acceptance_ids: ["A1"],
+				authorization: { state: "none", blocked: null },
+			},
+		} as unknown as AssuranceProjectionResult;
+		const timeoutRecovery = deriveAssuranceRecovery("qa-failure-kind", freshProjection, { diagnostics: [failedDiags[0]!] });
+		expect(timeoutRecovery?.next_action).toContain("failure_kind: timeout");
+		expect(timeoutRecovery?.next_action).toContain("command.timeout_ms");
+		const exitRecovery = deriveAssuranceRecovery("qa-failure-kind", freshProjection, { diagnostics: [failedDiags[2]!] });
+		expect(exitRecovery?.next_action).toContain("Route foreground Executor to repair");
 	});
 });
