@@ -69,13 +69,16 @@ jobs:
             echo "E2E_CLAUDE_MIN_BIN=/tmp/e2e-claude-min/node_modules/.bin/claude" >> "$GITHUB_ENV"
           fi
 
+      # The tracked Antigravity mirror is refreshed at release. Pack a fresh build for L1.
+      - name: Build the Antigravity plugin for e2e
+        if: steps.bump.outputs.changed == 'true'
+        run: bun scripts/build-antigravity-plugin.ts
+
       - name: Run the e2e journeys
         id: e2e
         if: steps.bump.outputs.changed == 'true'
         continue-on-error: true
-        run: |
-          bun scripts/build-antigravity-plugin.ts
-          bun run e2e
+        run: bun run e2e
 
       - name: Open or refresh the bump pull request
         if: steps.bump.outputs.changed == 'true'

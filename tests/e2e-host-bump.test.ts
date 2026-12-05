@@ -119,7 +119,7 @@ describe("e2e-host-bump workflow", () => {
 	});
 
 	test("only changed pins install, run L1 and open a pull request", () => {
-		for (const step of steps.filter((candidate) => /npm install|bun run e2e|gh pr create/.test(candidate.run ?? ""))) {
+		for (const step of steps.filter((candidate) => /npm install|build-antigravity-plugin\.ts|bun run e2e|gh pr create/.test(candidate.run ?? ""))) {
 			expect(step.if).toContain("steps.bump.outputs.changed == 'true'");
 		}
 	});
