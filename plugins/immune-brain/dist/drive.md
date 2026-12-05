@@ -18,9 +18,8 @@ non-terminal TaskRecord holds the workspace, both Hosts add a read-only notice
 to ordinary input (Pi `before_agent_start`, Claude Code `UserPromptSubmit`)
 naming the task, its next obligation and its scope: before committing or
 modifying files inside that scope, read `status` and tell the user the task is
-active and what it waits for. The notice resumes nothing. Read the current
-Host's `status` projection first and verify the exact active backend claim,
-TaskIntent, and TaskRecord. Invalid or contradictory projections fail closed. A
+active and what it waits for. The notice resumes nothing. Read the current Host's `status` projection first (pass `task_id`, or omit it to inspect the active workspace task) and verify the exact active backend claim,
+TaskIntent, and TaskRecord. If `status` reports `blocked_by: "plugin_bundle_stale"` (or a `plugin_bundle_stale` warning), halt immediately before calling `enroll` or any other authority tool and report the exact `/mcp` reconnect recovery action. Invalid or contradictory projections fail closed. A
 candidate TaskIntent is not Enrollment authority. A Parent Issue is not a
 `drive` target: no batch runs inside Immune-Brain (ADR 0043 Slice 3), so for
 single-task routing name its first unblocked Child instead and drive each Child
@@ -238,7 +237,7 @@ A Slice ends at its own terminal proof.
    explicit cancellation, or a failure without a safe projected action.
 
 Read `status` after interruption, ambiguous mutation results, absent
-projections, or suspected external changes. Do not poll or create detached jobs.
+projections, or suspected external changes. Do not poll or create detached jobs; when resuming an interrupted Review or Verification session, reattach with `imm-kernel session await` on the recorded handle instead of polling `imm-kernel session read` in a loop.
 
 ## Decisions and Recovery
 

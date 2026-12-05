@@ -130,11 +130,11 @@ interface McpHostProfileBase {
 }
 
 export const TOOLS = [
-	{ name: "status", description: "Read the Kernel Assurance Projection for an exact task.", privileged: false },
-	{ name: "advance_assurance", description: "Advance frozen Assurance through deterministic QA and Review reservation.", privileged: false },
+	{ name: "status", description: "Read the Kernel Assurance Projection for an exact task, or omit task_id to inspect the active workspace task.", privileged: false },
+	{ name: "advance_assurance", description: "Advance frozen Assurance through deterministic QA and Review reservation. Stage in-scope task changes before calling.", privileged: false },
 	{ name: "submit_review", description: "Submit the Review verdict; omit the verdict to apply the correlated reviewer receipt, or relay the reviewer's structured verdict for fingerprint comparison.", privileged: false },
 	{ name: "submit_verification", description: "Submit the reserved verifier result; omit result to use the Host-observed receipt.", privileged: false },
-	{ name: "enroll", description: "Enroll one validated TaskIntent in place in this workspace under the literal-user drive entry.", privileged: true },
+	{ name: "enroll", description: "Enroll one validated TaskIntent in place in this workspace under the literal-user drive entry. Provide task_id, or initiative_slug alone to enroll the first queued Slice.", privileged: true },
 	{ name: "request_authorization", description: "Apply exact literal-user authorization.", privileged: true },
 	{ name: "revise_intent", description: "Apply a compatible TaskIntent revision.", privileged: false },
 	{ name: "approve_breaking_intent_revision", description: "Approve a breaking TaskIntent revision.", privileged: true },
@@ -146,6 +146,69 @@ export const TOOLS = [
 	{ name: "submit_session_result", description: "Write one supervised session's JSON result into its allocated result slot.", privileged: false },
 ] as const;
 
+const NEXT_INTENT_SCHEMA = {
+	type: "object",
+	additionalProperties: false,
+	required: ["contract", "task_id", "owner", "goal", "acceptance", "scope_hint", "risk", "revision"],
+	properties: {
+		contract: { type: "string", enum: ["assurance_kernel/task_intent/v1"] },
+		task_id: { type: "string" },
+		owner: { type: "string", enum: ["user"] },
+		goal: { type: "string" },
+		risk: { type: "string", enum: ["routine", "material", "critical"] },
+		revision: { type: "integer", minimum: 1 },
+		scope_hint: { type: "array", items: { type: "string" } },
+		scope_size_reason: { type: "string" },
+		acceptance: {
+			type: "array",
+			items: {
+				type: "object",
+				required: ["id", "assertion", "verification"],
+				properties: {
+					id: { type: "string" },
+					assertion: { type: "string" },
+					verification: { type: "string" },
+				},
+			},
+		},
+	},
+} as const;
+
+const REVIEW_VERDICT_SCHEMA = {
+	type: "object",
+	required: ["contract", "role", "task_id", "snapshot_digest", "decision"],
+	properties: {
+		contract: { type: "string", enum: ["assurance_kernel/assurance_verdict/v2"] },
+		role: { type: "string", enum: ["review"] },
+		task_id: { type: "string" },
+		snapshot_digest: { type: "string" },
+		decision: { type: "string", enum: ["pass", "rework"] },
+		approval: {
+			type: "object",
+			properties: {
+				kind: { type: "string" },
+				authority_role: { type: "string" },
+				summary: { type: "string" },
+				inspected_paths: { type: "array", items: { type: "string" } },
+			},
+		},
+		findings: {
+			type: "array",
+			items: {
+				type: "object",
+				required: ["id", "kind", "summary", "evidence"],
+				properties: {
+					id: { type: "string" },
+					kind: { type: "string", enum: ["blocking", "advisory"] },
+					acceptance_id: { type: ["string", "null"] },
+					summary: { type: "string" },
+					evidence: { type: "object" },
+				},
+			},
+		},
+	},
+} as const;
+
 export function listMcpTools() {
 	return TOOLS.map((tool) => ({
 		name: tool.name,
@@ -156,7 +219,7 @@ export function listMcpTools() {
 				...(tool.name === "submit_session_result" ? {} : { task_id: { type: "string" } }),
 				...(tool.name === "enroll" ? { initiative_slug: { type: "string" } } : {}),
 				...(tool.name === "submit_session_result" ? { slot_id: { type: "string" }, result: { type: "string" } } : {}),
-				...(tool.name === "approve_breaking_intent_revision" || tool.name === "revise_intent" ? { next_intent: { type: "object" } } : {}),
+				...(tool.name === "approve_breaking_intent_revision" || tool.name === "revise_intent" ? { next_intent: NEXT_INTENT_SCHEMA } : {}),
 				...(tool.name === "stop" || tool.name === "request_authorization" ? { reason: { type: "string" } } : {}),
 				...(tool.name === "request_authorization"
 					? {
@@ -167,20 +230,22 @@ export function listMcpTools() {
 					: {}),
 				// An optional TaskRecord revision; a record that moved since is refused as stale.
 				...(tool.name === "request_authorization" || tool.name === "approve_breaking_intent_revision" || tool.name === "stop" ? { record_revision: { type: "string" } } : {}),
-				...(tool.name === "submit_review" ? { verdict: { type: "object" } } : {}),
+				...(tool.name === "submit_review" ? { verdict: REVIEW_VERDICT_SCHEMA } : {}),
 				...(tool.name === "submit_verification" ? { result: { type: "string" } } : {}),
 				...(tool.name === "resolve_finding" ? { finding_id: { type: "string" } } : {}),
 				...(tool.name === "refute_finding" ? { finding_id: { type: "string" }, attestation_id: { type: "string" } } : {}),
 			},
 			required: tool.name === "submit_session_result"
 				? ["slot_id", "result"]
-				: tool.name === "resolve_finding"
-					? ["task_id", "finding_id"]
-					: tool.name === "refute_finding"
-						? ["task_id", "finding_id", "attestation_id"]
-						: tool.name === "revise_intent"
-							? ["task_id", "next_intent"]
-							: ["task_id"],
+				: tool.name === "status" || tool.name === "enroll"
+					? []
+					: tool.name === "resolve_finding"
+						? ["task_id", "finding_id"]
+						: tool.name === "refute_finding"
+							? ["task_id", "finding_id", "attestation_id"]
+							: tool.name === "revise_intent"
+								? ["task_id", "next_intent"]
+								: ["task_id"],
 		},
 		annotations: tool.privileged ? privilegedAnnotations() : { readOnlyHint: tool.name === "status" },
 	}));
@@ -236,6 +301,69 @@ export function withCompletionDelivery<T>(taskId: string, result: T, root: strin
 	} catch {
 		return result;
 	}
+}
+
+function deduplicateWarnings(warnings: unknown): Array<Record<string, unknown>> {
+	if (!Array.isArray(warnings)) return [];
+	const seen = new Set<string>();
+	const out: Array<Record<string, unknown>> = [];
+	for (const entry of warnings) {
+		if (!entry || typeof entry !== "object") continue;
+		const w = entry as Record<string, unknown>;
+		const key = `${String(w.code ?? "")}:${String(w.message ?? "")}:${JSON.stringify(w.paths ?? [])}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push(w);
+	}
+	return out;
+}
+
+function compactStatusResult(raw: Record<string, unknown>): Record<string, unknown> {
+	const next: Record<string, unknown> = { ...raw };
+	if (Array.isArray(next.warnings)) {
+		next.warnings = deduplicateWarnings(next.warnings);
+	}
+	const config = next.config;
+	if (config && typeof config === "object" && !Array.isArray(config)) {
+		const cfg = { ...(config as Record<string, unknown>) };
+		const agents = cfg.agents;
+		if (agents && typeof agents === "object" && !Array.isArray(agents)) {
+			const agentsObj = { ...(agents as Record<string, unknown>) };
+			const profiles = agentsObj.profiles;
+			if (profiles && typeof profiles === "object" && !Array.isArray(profiles)) {
+				const prof = profiles as { value?: unknown; source?: unknown };
+				if (prof.value && typeof prof.value === "object" && !Array.isArray(prof.value)) {
+					const names = Object.keys(prof.value as Record<string, unknown>).sort();
+					agentsObj.profiles = {
+						count: names.length,
+						names,
+						...(prof.source !== undefined ? { source: prof.source } : {}),
+					};
+				}
+			}
+			cfg.agents = agentsObj;
+		}
+		next.config = cfg;
+	}
+	return next;
+}
+
+function compactAdvanceResult<T>(raw: T): T {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+	const obj = { ...(raw as Record<string, unknown>) };
+	if (Array.isArray(obj.warnings)) {
+		obj.warnings = deduplicateWarnings(obj.warnings);
+	}
+	if (Array.isArray(obj.diagnostics)) {
+		obj.diagnostics = obj.diagnostics.map((entry) => {
+			if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+			const diag = entry as Record<string, unknown>;
+			if (diag.outcome !== "passed") return diag;
+			const { descriptor_ref: _ref, descriptor_digest: _digest, ...compact } = diag;
+			return compact;
+		});
+	}
+	return obj as T;
 }
 
 export function createMcpRuntime(profile: McpHostProfile, options: McpRuntimeOptions = {}) {
@@ -391,25 +519,55 @@ export function createMcpRuntime(profile: McpHostProfile, options: McpRuntimeOpt
 				if (typeof args.result !== "string") throw new Error("result is required");
 				return { contract: "immune_brain/session_result/v1", slot_id: args.slot_id, sha256: writeSlotResult(workspace, args.slot_id, args.result) };
 			}
-			const taskId = String(args.task_id ?? "");
-			if (!taskId) throw new Error("task_id is required");
-			refuseSuppliedAuthority(args);
-			// Enrollment is admitted by the literal drive entry and still opens its own native gate (ADR 0025).
+			// Read-only status must stay usable without trusted Host evidence, so it
+			// is dispatched before the capability probe rejects unversioned hosts.
+			// Omitted task_id resolves the active workspace task or reports idle.
+			if (name === "status") {
+				refuseSuppliedAuthority(args);
+				const explicitTaskId = typeof args.task_id === "string" ? args.task_id.trim() : "";
+				const activeTaskId = explicitTaskId ? null : runtime.resolveActiveTaskId();
+				const targetTaskId = explicitTaskId || activeTaskId;
+				const baseResult = targetTaskId
+					? await runtime.status(targetTaskId)
+					: {
+							contract: "assurance_kernel/assurance_projection/v1",
+							task_id: null,
+							active_task: null,
+							error: null,
+							claim: null,
+							projection: null,
+						};
+				const result = compactStatusResult({
+					plugin_version: PLUGIN_VERSION,
+					...baseResult,
+					...(!explicitTaskId && activeTaskId ? { active_task: activeTaskId } : {}),
+					loaded_bundle: { path: bundle.path, sha256_prefix: bundle.sha256?.slice(0, 12) ?? null },
+				});
+				if (!bundle.stale()) return result;
+				const warnings = deduplicateWarnings(result.warnings);
+				const recoveryAction = "reconnect the immune-brain MCP server (/mcp, then reconnect immune-brain) so it loads the current bundle, then retry in the current Host";
+				return {
+					...result,
+					blocked_by: "plugin_bundle_stale",
+					recovery_action: recoveryAction,
+					warnings: [...warnings, { code: "plugin_bundle_stale", paths: [bundle.path], message: `${staleBundleMessage()}; authority calls refuse until the immune-brain MCP server is reconnected` }],
+				};
+			}
+			// Enrollment accepts task_id, or initiative_slug alone (auto-resolving the first queued Slice).
 			if (name === "enroll") {
+				refuseSuppliedAuthority(args);
 				if (args.initiative_slug !== undefined && (typeof args.initiative_slug !== "string" || !args.initiative_slug.trim())) {
 					throw new Error("initiative_slug must be a non-empty string");
 				}
 				const initiativeSlug = typeof args.initiative_slug === "string" ? args.initiative_slug.trim() : undefined;
+				const rawTaskId = typeof args.task_id === "string" ? args.task_id.trim() : "";
+				const taskId = rawTaskId || (initiativeSlug ? await runtime.resolveInitiativeFirstTaskId(initiativeSlug) : "");
+				if (!taskId) throw new Error("task_id or initiative_slug is required");
 				return runtime.enroll(taskId, gatedToolMeta(name, taskId, workspace, { ...meta, ...(initiativeSlug ? { initiativeSlug } : {}) }));
 			}
-			// Read-only status must stay usable without trusted Host evidence, so it
-			// is dispatched before the capability probe rejects unversioned hosts.
-			if (name === "status") {
-				const result = { plugin_version: PLUGIN_VERSION, ...(await runtime.status(taskId)), loaded_bundle: { path: bundle.path, sha256_prefix: bundle.sha256?.slice(0, 12) ?? null } } as Record<string, unknown>;
-				if (!bundle.stale()) return result;
-				const warnings = Array.isArray(result.warnings) ? result.warnings : [];
-				return { ...result, warnings: [...warnings, { code: "plugin_bundle_stale", paths: [bundle.path], message: `${staleBundleMessage()}; authority calls refuse until the immune-brain MCP server is reconnected` }] };
-			}
+			const taskId = String(args.task_id ?? "");
+			if (!taskId) throw new Error("task_id is required");
+			refuseSuppliedAuthority(args);
 			// The environment version fallback is disabled on this connection:
 			// only a version bound from the trusted initialize handshake may
 			// reach authority-mutating tools. Automatic stale-claim repair is
@@ -424,7 +582,7 @@ export function createMcpRuntime(profile: McpHostProfile, options: McpRuntimeOpt
 				interactive: meta.interactive ?? options.interactive ?? negotiatedInteractive,
 				signal: meta.signal,
 			};
-			if (name === "advance_assurance") return withCompletionDelivery(taskId, await runtime.advance(taskId, toolMeta.signal, toolMeta), workspace);
+			if (name === "advance_assurance") return compactAdvanceResult(withCompletionDelivery(taskId, await runtime.advance(taskId, toolMeta.signal, toolMeta), workspace));
 			if (name === "submit_review") {
 				// ADR 0017: an absent verdict is the receipt-bound submission.
 				return withCompletionDelivery(taskId, await runtime.submitReview(taskId, Object.hasOwn(args, "verdict") ? args.verdict : undefined, toolMeta), workspace);

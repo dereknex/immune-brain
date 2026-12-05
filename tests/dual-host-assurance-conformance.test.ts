@@ -4,7 +4,7 @@ import { parseReviewPacketHandle } from "../plugins/immune-brain/runtime/assuran
 import type { VerdictAuthority } from "../plugins/immune-brain/runtime/assurance/verdict_authority";
 import { afterAll, describe, expect, mock, setDefaultTimeout, spyOn, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -2500,5 +2500,104 @@ describe("MCP host profile", () => {
 			params: { name: "enroll", arguments: { task_id: "profile-task" } },
 		}, claude);
 		expect(reply?.error?.data).toEqual({ reason_code: "correlation_missing", recovery_action: "retry through a fresh native gate in the current Host" });
+	});
+
+	test("status({}) resolves active/idle workspace, surfaces top-level plugin_bundle_stale, enroll({ initiative_slug }) resolves first Slice, and drive.md guides recovery", async () => {
+		const root = mkdtempSync(join(tmpdir(), "dual-host-s2-"));
+		try {
+			const git = (...args: string[]) => {
+				const res = execFileSync("git", args, { cwd: root, encoding: "utf8" });
+				return res;
+			};
+			mkdirSync(join(root, "docs", "plans"), { recursive: true });
+			mkdirSync(join(root, "docs", "initiatives"), { recursive: true });
+			mkdirSync(join(root, ".imm"), { recursive: true });
+			writeFileSync(join(root, ".gitignore"), ".imm/\n");
+			writeFileSync(
+				join(root, "docs", "plans", "s2-init-a.intent.json"),
+				JSON.stringify({
+					contract: "assurance_kernel/task_intent/v1",
+					task_id: "s2-init-a",
+					owner: "user",
+					goal: "Slice A",
+					acceptance: [{ id: "A1", assertion: "ok", verification: JSON.stringify({ contract: "assurance_kernel/verification_descriptor/v2", command: { executable: "sh", argv: ["-c", "true"], cwd: ".", timeout_ms: 60000, max_output_bytes: 65536 }, environment: { prepare: null, writable_paths: [] } }) }],
+					scope_hint: ["a.txt"],
+					risk: "routine",
+					revision: 1,
+				}, null, 2),
+			);
+			writeFileSync(join(root, "docs", "initiatives", "s2-init.md"), "# S2 Init\n\n## S1: Slice A\nTasks:\n- s2-init-a\n");
+			writeFileSync(join(root, "a.txt"), "baseline\n");
+			git("init", "-q");
+			git("config", "user.email", "test@example.com");
+			git("config", "user.name", "Test");
+			git("add", ".");
+			git("commit", "-qm", "init");
+
+			const bundlePath = join(root, "bundle.mjs");
+			writeFileSync(bundlePath, "v1\n");
+			let stale = false;
+			const confirmations: Array<Record<string, unknown>> = [];
+			const mcp = createMcpRuntimeUngated({
+				cwd: root,
+				env: { CLAUDE_CODE_VERSION: "2.1.236" },
+				interactive: true,
+				bundleIdentity: { path: bundlePath, sha256: "abc123456789", stale: () => stale },
+				consumePhaseAdmission: () => ({ entry_token: "tok-1", workspace: realpathSync(root), session_id: "sess-1" }),
+				requestConfirmation: async (input) => {
+					confirmations.push(input as unknown as Record<string, unknown>);
+					return { decision: "accept", requestId: "req-s2-1" };
+				},
+			});
+			await initialize(mcp, { name: "claude-code", version: "2.1.236" });
+
+			// Idle workspace status({}) returns active_task: null.
+			const idleStatus = await mcp.callTool("status", {});
+			expect(idleStatus.active_task).toBeNull();
+			expect(idleStatus.task_id).toBeNull();
+			expect(idleStatus.blocked_by).toBeUndefined();
+
+			// enroll({ initiative_slug }) without task_id resolves the first queued Slice and enrolls it.
+			const enrolled = await mcp.callTool("enroll", { initiative_slug: "s2-init" }, { toolCallId: "enroll-1", admissionId: "enroll-1" });
+			expect(enrolled.state).toBe("enrolled");
+			expect(enrolled.task_id).toBe("s2-init-a");
+			expect(confirmations.length).toBe(1);
+
+			// Active workspace status({}) resolves s2-init-a automatically and summarizes config.agents.profiles.
+			const activeStatus = await mcp.callTool("status", {});
+			expect(activeStatus.task_id).toBe("s2-init-a");
+			expect(activeStatus.active_task).toBe("s2-init-a");
+			const profilesSummary = (activeStatus.config as { agents?: { profiles?: { count?: number; names?: string[]; value?: unknown } } })?.agents?.profiles;
+			expect(profilesSummary?.names).toBeDefined();
+			expect(typeof profilesSummary?.count).toBe("number");
+			expect(profilesSummary?.value).toBeUndefined();
+
+			// Compact advance_assurance omits descriptor_ref/descriptor_digest on passed checks.
+			writeFileSync(join(root, "a.txt"), "updated\n");
+			git("add", "a.txt");
+			const advanced = await mcp.callTool("advance_assurance", { task_id: "s2-init-a" }, { toolCallId: "adv-1", admissionId: "adv-1" }) as {
+				state: string;
+				diagnostics?: Array<{ acceptance_id?: string; outcome?: string; descriptor_ref?: string; descriptor_digest?: string }>;
+			};
+			expect(advanced.state).toBe("completed");
+			const passedDiag = advanced.diagnostics?.find((d) => d.acceptance_id === "A1" && d.outcome === "passed");
+			expect(passedDiag).toBeDefined();
+			expect(passedDiag?.descriptor_ref).toBeUndefined();
+			expect(passedDiag?.descriptor_digest).toBeUndefined();
+
+			// Stale bundle surfaces top-level blocked_by & recovery_action on status({}) and blocks authority calls.
+			stale = true;
+			const staleStatus = await mcp.callTool("status", {});
+			expect(staleStatus.blocked_by).toBe("plugin_bundle_stale");
+			expect(typeof staleStatus.recovery_action).toBe("string");
+			expect(staleStatus.warnings).toContainEqual(expect.objectContaining({ code: "plugin_bundle_stale" }));
+			await expect(mcp.callTool("advance_assurance", { task_id: "s2-init-a" })).rejects.toThrow("bundle");
+
+			const driveDoc = readFileSync(resolve(import.meta.dir, "../plugins/immune-brain/dist/drive.md"), "utf8");
+			expect(driveDoc).toContain("plugin_bundle_stale");
+			expect(driveDoc).toContain("imm-kernel session await");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 });

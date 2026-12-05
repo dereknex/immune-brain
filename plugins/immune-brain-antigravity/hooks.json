@@ -3,7 +3,7 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "node \"./dist/antigravity/mcp-server.mjs\" --hook"
+        "command": "./bin/imm-node \"./dist/antigravity/mcp-server.mjs\" --hook"
       }
     ],
     "PreToolUse": [
@@ -12,7 +12,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"./dist/antigravity/mcp-server.mjs\" --hook",
+            "command": "./bin/imm-node \"./dist/antigravity/mcp-server.mjs\" --hook",
             "timeout": 120
           }
         ]
@@ -24,7 +24,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"./dist/antigravity/mcp-server.mjs\" --hook"
+            "command": "./bin/imm-node \"./dist/antigravity/mcp-server.mjs\" --hook"
           }
         ]
       }
@@ -32,7 +32,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "node \"./dist/antigravity/mcp-server.mjs\" --hook"
+        "command": "./bin/imm-node \"./dist/antigravity/mcp-server.mjs\" --hook"
       }
     ]
   }

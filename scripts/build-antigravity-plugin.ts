@@ -428,7 +428,8 @@ export function artifactClosureErrors(artifact: string): string[] {
 
 	const hooks = resolve(base, "hooks.json");
 	if (existsSync(hooks)) {
-		for (const match of readFileSync(hooks, "utf8").matchAll(/node \\"\.\/([^"\\]+)\\"/g)) requireFile(resolve(base, match[1]), "hook command");
+		const hookText = readFileSync(hooks, "utf8");
+		for (const match of hookText.matchAll(/(?:\.\/)([^"\s\\]+)/g)) requireFile(resolve(base, match[1]), "hook command");
 	}
 	const mcp = resolve(base, "mcp_config.json");
 	if (existsSync(mcp)) {

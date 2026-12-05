@@ -18,13 +18,13 @@ import { deriveAuthorizationOperation, reviewRetryNotice } from "../authorizatio
 import { runGithubTrackerOperation } from "../github_issue_tracker";
 import { canonicalActorId, LITERAL_USER_ACTOR_ID } from "../kernel/actor_identity";
 import type { ReworkChoice, ReworkExitsReadiness } from "../kernel/assurance_projection";
-import { readTaskTombstone } from "../kernel/backend_claim";
+import { readBackendClaim, readTaskTombstone } from "../kernel/backend_claim";
 import { EnrollmentRehearsalError, enrollTask, singleTaskEnrollmentDirt } from "../kernel/enrollment";
 import type { EnrollmentCapabilityBinding } from "../kernel/enrollment_authority";
 import { canonicalIntentHash, classifyIntentRevision, isLocalIntentPath, localIntentSidecarPath, parseProjectTaskIntent, readTaskIntent } from "../kernel/intent";
 import { applyScopeRiskFloor, readRiskFloor } from "../kernel/risk_floor";
 import { inspectSpecBinding } from "../kernel/spec_binding";
-import { readTaskRecordRaw, reconcileKernelAuthority, repairKernelAuthority } from "../kernel/storage";
+import { readTaskRecordRaw, readWorkspaceStateRaw, reconcileKernelAuthority, repairKernelAuthority } from "../kernel/storage";
 import { normalizeInitiativeSlug, observeInitiative, planSerialInitiativeQueue, type SerialInitiativePlan } from "../local_initiative";
 import { currentReviewContractHash } from "../role_prompt_bridge";
 import { captureStagedIntent, restoreStagedIntent as restoreStagedIntentShared } from "../staged_intent";
@@ -790,6 +790,46 @@ export class HostRuntime extends HostRuntimeBase {
 			this.serialInitiative.halted = { reason: "stopped", task_id: taskId, detail: stopReason(extra.reason) };
 		}
 		return this.withTerminalTracker(taskId, committed);
+	}
+
+	/** Resolve the currently active task id from backend claim or workspace state, or null when idle. */
+	resolveActiveTaskId(): string | null {
+		try {
+			const claim = readBackendClaim(this.cwd);
+			if (claim?.task_id) return claim.task_id;
+		} catch {
+			// Fall back to workspace working pointer.
+		}
+		try {
+			return readWorkspaceStateRaw(this.cwd).state.current_working ?? null;
+		} catch {
+			return null;
+		}
+	}
+
+	/** Resolve the first enrollable Slice task id for an Initiative slug when task_id is omitted. */
+	async resolveInitiativeFirstTaskId(initiativeSlug: string): Promise<string> {
+		const slug = normalizeInitiativeSlug(initiativeSlug);
+		const workspace = realpathSync(this.cwd);
+		let existing = this.serialInitiative;
+		if (existing && (existing.halted || existing.cursor >= existing.queue.length)) {
+			existing = null;
+		}
+		if (existing && existing.initiative_id === slug && existing.workspace === workspace) {
+			const next = existing.queue[existing.cursor];
+			if (next) return next.task_id;
+		}
+		const observation = await observeInitiative(this.cwd, slug);
+		const plan = planSerialInitiativeQueue(this.cwd, observation);
+		if (plan.queue.length === 0) {
+			if (plan.halted_at?.status === "critical_stop") {
+				throw new EnrollmentRehearsalError([
+					`critical_slice_requires_human: critical Slice ${plan.halted_at.slice_id} (${plan.halted_at.task_id}) requires explicit single-task human confirmation`,
+				]);
+			}
+			throw new EnrollmentRehearsalError([plan.halted_at?.reason ?? `Initiative ${slug} has no enrollable non-critical Slice`]);
+		}
+		return plan.queue[0]!.task_id;
 	}
 
 	async previewAuthorization(taskId: string, operation: string, meta: ToolMeta, extra: Record<string, unknown> = {}) {

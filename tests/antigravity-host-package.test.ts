@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { enrollTaskForTest } from "./helpers/kernel-enroll";
 import {
@@ -53,12 +53,12 @@ afterAll(() => {
 	for (const dir of scratch) rmSync(dir, { recursive: true, force: true });
 });
 
-/** Copy only the artifact into a path with spaces and no repository sibling. */
+/** Copy only a freshly built artifact into a path with spaces and no repository sibling. */
 function relocate(): string {
 	const parent = join(scratchDir("reloc"), "install dir with spaces");
 	mkdirSync(parent);
 	const dest = join(parent, "immune-brain-antigravity");
-	cpSync(ARTIFACT, dest, { recursive: true });
+	cpSync(freshArtifact(), dest, { recursive: true });
 	return dest;
 }
 
@@ -228,7 +228,7 @@ describe("Antigravity configured executable paths (AC2)", () => {
 		expect(commands.map((entry) => entry.event).sort()).toEqual(["PostToolUse", "PreInvocation", "PreToolUse", "Stop"]);
 		const workspace = scratchDir("workspace");
 		for (const { event, command } of commands) {
-			expect(command).toBe('node "./dist/antigravity/mcp-server.mjs" --hook');
+			expect(command).toBe('./bin/imm-node "./dist/antigravity/mcp-server.mjs" --hook');
 			const run = spawnSync("sh", ["-c", command], {
 				cwd: copy,
 				env: isolatedEnv(),
@@ -242,16 +242,21 @@ describe("Antigravity configured executable paths (AC2)", () => {
 			if (event === "PreInvocation") expect(result).toEqual({ injectSteps: [], terminationBehavior: "" });
 		}
 		expect(existsSync(join(workspace, ".imm"))).toBe(false);
-	});
+	}, 120_000);
 
 	it("resolves the MCP bundle through PLUGIN_ROOT interpolation and answers initialize", () => {
 		const copy = relocate();
 		const server = JSON.parse(readFileSync(join(copy, "mcp_config.json"), "utf8")).mcpServers["immune-brain"];
+		expect(server.command).toBe("${PLUGIN_ROOT}/bin/imm-node");
 		expect(server.args).toEqual(["${PLUGIN_ROOT}/dist/antigravity/mcp-server.mjs"]);
+		const cmd = server.command.replace("${PLUGIN_ROOT}", copy);
 		const bundle = server.args[0].replace("${PLUGIN_ROOT}", copy);
+		expect(existsSync(cmd)).toBe(true);
 		expect(existsSync(bundle)).toBe(true);
-		const run = spawnSync(server.command, [bundle], {
-			env: isolatedEnv(),
+		const nodeBin = Bun.which("node");
+		expect(nodeBin).toBeTruthy();
+		const run = spawnSync(cmd, [bundle], {
+			env: { ...isolatedEnv(), PATH: "/usr/bin:/bin", IMM_RUNTIME_FALLBACK_DIRS: dirname(nodeBin!) },
 			input: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) + "\n",
 			encoding: "utf8",
 		});
@@ -259,7 +264,7 @@ describe("Antigravity configured executable paths (AC2)", () => {
 		expect(JSON.parse(run.stdout.split("\n")[0]).id).toBe(1);
 	});
 
-	it("fails the launch, rather than passing, when the bundle is removed", () => {
+	it("fails the launch, rather than passing, when the bundle or wrapper is removed", () => {
 		const copy = relocate();
 		rmSync(join(copy, "dist/antigravity/mcp-server.mjs"));
 		const hook = spawnSync("sh", ["-c", hookCommands(copy)[0].command], { cwd: copy, env: isolatedEnv(), input: "{}", encoding: "utf8" });
@@ -267,6 +272,12 @@ describe("Antigravity configured executable paths (AC2)", () => {
 		const mcp = spawnSync("node", [join(copy, "dist/antigravity/mcp-server.mjs")], { env: isolatedEnv(), input: "", encoding: "utf8" });
 		expect(mcp.status).not.toBe(0);
 		expect(artifactClosureErrors(copy)).toContain("hook command: missing dist/antigravity/mcp-server.mjs");
+
+		const missingWrapper = relocate();
+		rmSync(join(missingWrapper, "bin/imm-node"));
+		const closure = artifactClosureErrors(missingWrapper);
+		expect(closure).toContain("hook command: missing bin/imm-node");
+		expect(closure).toContain("MCP server: missing bin/imm-node");
 	});
 });
 

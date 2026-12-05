@@ -117,7 +117,8 @@ describe("claude host package", () => {
     for (const path of REJECTED) expect({ path, exists: existsSync(resolve(ROOT, path)) }).toEqual({ path, exists: false });
     const mcp = JSON.parse(readFileSync(resolve(PLUGIN_ROOT, ".mcp.json"), "utf8"));
     expect(mcp.mcpServers["immune-brain"].args[0]).toBe("${CLAUDE_PLUGIN_ROOT}/dist/claude/mcp-server.mjs");
-    expect(mcp.mcpServers["immune-brain"].command).toBe("node");
+    expect(mcp.mcpServers["immune-brain"].command).toBe("${CLAUDE_PLUGIN_ROOT}/bin/imm-node");
+    expect(existsSync(resolve(PLUGIN_ROOT, "bin/imm-node"))).toBe(true);
     for (const skill of SKILLS) {
       expect(existsSync(resolve(PLUGIN_ROOT, `skills/${skill}/SKILL.md`))).toBe(true);
       expect(existsSync(resolve(PLUGIN_ROOT, `dist/${skill}.md`))).toBe(true);
@@ -128,7 +129,7 @@ describe("claude host package", () => {
     const manifest = JSON.parse(readFileSync(resolve(PLUGIN_ROOT, "hooks/hooks.json"), "utf8")) as {
       hooks: Record<string, { matcher?: string; hooks: { type: string; command: string }[] }[]>;
     };
-    const HOOK = 'node "${CLAUDE_PLUGIN_ROOT}/dist/claude/mcp-server.mjs" --hook';
+    const HOOK = '"${CLAUDE_PLUGIN_ROOT}/bin/imm-node" "${CLAUDE_PLUGIN_ROOT}/dist/claude/mcp-server.mjs" --hook';
     // Claude Code matches a tool name against the whole matcher pattern.
     const routed = (tool: string) =>
       manifest.hooks.PreToolUse.some(
@@ -289,6 +290,22 @@ describe("claude host package", () => {
       // Spec review-receipt-mcp-submission D4: appended after every pre-existing Tool.
       "submit_session_result",
     ]);
+    const tools = listMcpTools();
+    const revise = tools.find((tool) => tool.name === "revise_intent")!;
+    const approveRev = tools.find((tool) => tool.name === "approve_breaking_intent_revision")!;
+    const submitRev = tools.find((tool) => tool.name === "submit_review")!;
+    const advance = tools.find((tool) => tool.name === "advance_assurance")!;
+    const enroll = tools.find((tool) => tool.name === "enroll")!;
+    const statusTool = tools.find((tool) => tool.name === "status")!;
+    expect((revise.inputSchema.properties.next_intent as { required: string[]; properties: Record<string, unknown> }).required).toContain("acceptance");
+    expect(Object.keys((revise.inputSchema.properties.next_intent as { properties: Record<string, unknown> }).properties)).toContain("scope_hint");
+    expect((approveRev.inputSchema.properties.next_intent as { required: string[] }).required).toContain("revision");
+    expect((submitRev.inputSchema.properties.verdict as { required: string[]; properties: Record<string, unknown> }).required).toContain("decision");
+    expect(Object.keys((submitRev.inputSchema.properties.verdict as { properties: Record<string, unknown> }).properties)).toContain("findings");
+    expect(statusTool.inputSchema.required).toEqual([]);
+    expect(enroll.inputSchema.required).toEqual([]);
+    expect(advance.description.toLowerCase()).toContain("stage");
+    expect(enroll.description.toLowerCase()).not.toContain("stage");
     const init = await handleJsonRpc({ jsonrpc: "2.0", id: 1, method: "initialize" });
     expect(init?.result).toMatchObject({
       serverInfo: {

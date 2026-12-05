@@ -2577,4 +2577,51 @@ it("rejects pending bindings whose issue_number does not match the observable Is
 			expect(ambiguous.message).toContain("amend-live");
 		});
 	});
+
+	it("bin/imm-node and bin/imm-kernel resolve runtimes from fallback locations under minimal PATH and fail 127 when absent", () => {
+		const immNode = resolve(REPO_ROOT, "plugins/immune-brain/bin/imm-node");
+		const nodeBin = Bun.which("node");
+		const bunBin = Bun.which("bun");
+		expect(nodeBin).toBeTruthy();
+		expect(bunBin).toBeTruthy();
+		const fallbackRoot = mkdtempSync(join(tmpdir(), "imm-bin-fallback-"));
+		const emptyHome = mkdtempSync(join(tmpdir(), "imm-empty-home-"));
+		try {
+			const fallbackBin = join(fallbackRoot, "bin");
+			mkdirSync(fallbackBin, { recursive: true });
+			writeFileSync(join(fallbackBin, "node"), `#!/bin/sh\nexec "${nodeBin}" "$@"\n`, { mode: 0o755 });
+			writeFileSync(join(fallbackBin, "bun"), `#!/bin/sh\nexec "${bunBin}" "$@"\n`, { mode: 0o755 });
+
+			const nodeOk = spawnSync(immNode, ["-e", "process.stdout.write('imm-node-ok')"], {
+				env: { PATH: "/usr/bin:/bin", HOME: emptyHome, IMM_RUNTIME_FALLBACK_DIRS: fallbackBin },
+				encoding: "utf8",
+			});
+			expect(nodeOk.status).toBe(0);
+			expect(nodeOk.stdout).toBe("imm-node-ok");
+
+			const kernelOk = spawnSync(IMM_KERNEL_WRAPPER, ["--help"], {
+				env: { PATH: "/usr/bin:/bin", HOME: emptyHome, IMM_RUNTIME_FALLBACK_DIRS: fallbackBin },
+				encoding: "utf8",
+			});
+			expect(kernelOk.status).toBe(0);
+			expect(kernelOk.stdout).toContain("imm-kernel <command>");
+
+			const nodeMissing = spawnSync(immNode, ["--version"], {
+				env: { PATH: "/nonexistent", HOME: emptyHome, IMM_RUNTIME_FALLBACK_DIRS: "" },
+				encoding: "utf8",
+			});
+			expect(nodeMissing.status).toBe(127);
+			expect(nodeMissing.stderr).toContain("imm-node: node executable not found");
+
+			const kernelMissing = spawnSync(IMM_KERNEL_WRAPPER, ["--help"], {
+				env: { PATH: "/nonexistent", HOME: emptyHome, IMM_RUNTIME_FALLBACK_DIRS: "" },
+				encoding: "utf8",
+			});
+			expect(kernelMissing.status).toBe(127);
+			expect(kernelMissing.stderr).toContain("imm-kernel: bun executable not found");
+		} finally {
+			rmSync(fallbackRoot, { recursive: true, force: true });
+			rmSync(emptyHome, { recursive: true, force: true });
+		}
+	});
 });
