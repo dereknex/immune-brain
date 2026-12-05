@@ -1,0 +1,26 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "slim-enforceable-candidates",
+  "goal": "Let `slim` report instruction rules that a deterministic check could enforce but no current mechanism enforces, as retained `ENFORCEABLE_CANDIDATE` manifest entries and an `Enforceable candidates` report section, so maintainers can turn them into checks through separate Managed work and a later `slim` run removes the prose under the existing already-enforced rule.",
+  "acceptance": [
+    {
+      "id": "SLEC-A1",
+      "assertion": "`plugins/immune-brain/dist/slim.md` step 6 adds the `ENFORCEABLE_CANDIDATE` classification: a rule that a named deterministic mechanism (formatter, linter, type check, schema, test, Git hook, or runtime guard) could enforce but that no current repository mechanism enforces. Its text is retained unchanged, and its manifest entry names the proposed mechanism kind and the existing repository location that would own the check. The Verify and Report step lists these entries in an `Enforceable candidates` report section. The `slim` paragraph of `docs/user_manual.md` mentions this list.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun test tests/slim-contract.test.ts tests/skill-dist-consistency.test.ts && grep -q ENFORCEABLE_CANDIDATE docs/user_manual.md\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "SLEC-A2",
+      "assertion": "An `ENFORCEABLE_CANDIDATE` entry is never a mutation entry: in the same run it is not removed, rewritten, or moved to a pointer, and `slim` does not create, modify, or install any check, test, lint, hook, or CI configuration for it. The Mutation Envelope still stops on continuous validation and business-test changes, and the Invocation `no CI` boundary is unchanged. A rule already enforced by a current mechanism stays `REMOVE` under the existing step 6 rule instead of becoming a candidate; a judgment rule with no nameable deterministic mechanism is not a candidate; a hard guardrail that is a candidate stays retained. `tests/slim-contract.test.ts` pins each of these negatives.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/slim-contract.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 120000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    ".changeset/slim-enforceable-candidates.md",
+    "docs/user_manual.md",
+    "plugins/immune-brain/dist/slim.md",
+    "tests/slim-contract.test.ts"
+  ],
+  "risk": "routine",
+  "revision": 2,
+  "owner": "user"
+}
