@@ -1,3 +1,6 @@
+import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { CliReviewHost } from "../assurance/cli_review";
 import { AssuranceCoordinator, type AssuranceCoordinatorPorts, type HostContext, projectTaskStatus } from "../assurance/coordinator";
 import type { AssuranceHostPort } from "../assurance/host_port";
@@ -11,8 +14,214 @@ import { createCanaryApplication } from "../kernel/canary_application";
 import { createEnrollmentAuthorityRegistry } from "../kernel/enrollment_authority";
 import { readTaskRecordRaw } from "../kernel/storage";
 import { inspectStorageLayout } from "../kernel/storage_paths";
+import type { SerialInitiativePlan, SerialInitiativeQueueItem, SerialInitiativeSliceStatus } from "../local_initiative";
 import { evaluateNativeGate, isPrivilegedOperation, NativeAuthorityError, type NativeConfirmationInput, type NativeConfirmationPort, type NativeConfirmationResult } from "./interaction";
-import { ConfirmationPreviewSignal, classifySerialHaltFromResult, diffSnapshotOf, executeOrdinaryKernelOperation, nextScopeDiffProvider, readTaskIntentForRecord, throwIfCancelled, type HostKind, type HostProbe, type HostRuntimeOptions, type HostRuntimeProfile, type SerialInitiativeSession, type SerialInitiativeSessionSummary, type ToolMeta } from "./runtime_support";
+import { ConfirmationPreviewSignal, classifySerialHaltFromResult, diffSnapshotOf, executeOrdinaryKernelOperation, nextScopeDiffProvider, readTaskIntentForRecord, throwIfCancelled, type HostKind, type HostProbe, type HostRuntimeOptions, type HostRuntimeProfile, type SerialInitiativeCompletedSlice, type SerialInitiativeHaltReason, type SerialInitiativeSession, type SerialInitiativeSessionSummary, type ToolMeta } from "./runtime_support";
+
+export const SERIAL_INITIATIVE_STATE_RELATIVE = ".imm/state/serial-initiative.json";
+export const SERIAL_INITIATIVE_STATE_CONTRACT = "immune_brain/serial_initiative_session/v1";
+
+const VALID_HALT_REASONS = new Set<SerialInitiativeHaltReason>([
+	"qa_failed",
+	"review_rework",
+	"review_blocked",
+	"commit_failed",
+	"critical_slice",
+	"dirty_conflict",
+	"awaiting_user",
+	"user_cancelled",
+	"stopped",
+	"enrollment_refused",
+]);
+
+function safeRealpath(root: string): string | null {
+	try {
+		return realpathSync(root);
+	} catch {
+		return null;
+	}
+}
+
+export function serialInitiativeStatePath(root: string): string {
+	return join(root, SERIAL_INITIATIVE_STATE_RELATIVE);
+}
+
+function computeSerialPlanDigest(session: Pick<SerialInitiativeSession, "initiative_id" | "carrier" | "queue">): string {
+	return `sha256:${createHash("sha256")
+		.update(
+			JSON.stringify({
+				initiative_id: session.initiative_id,
+				carrier: session.carrier,
+				queue: session.queue.map((item) => ({
+					task_id: item.task_id,
+					slice_id: item.slice_id,
+					intent_path: item.intent_path,
+					intent_revision: item.intent_revision,
+					intent_content_hash: item.intent_content_hash,
+					risk: item.risk,
+				})),
+			}),
+		)
+		.digest("hex")}`;
+}
+
+function isValidQueueItem(value: unknown): value is SerialInitiativeQueueItem {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+	const item = value as Record<string, unknown>;
+	return (
+		typeof item.task_id === "string" && item.task_id.length > 0
+		&& typeof item.slice_id === "string" && item.slice_id.length > 0
+		&& Array.isArray(item.blocked_by) && item.blocked_by.every((b) => typeof b === "string")
+		&& (item.risk === "routine" || item.risk === "material")
+		&& typeof item.intent_path === "string" && item.intent_path.length > 0
+		&& typeof item.intent_revision === "number" && Number.isInteger(item.intent_revision) && item.intent_revision >= 1
+		&& typeof item.intent_content_hash === "string" && item.intent_content_hash.length > 0
+	);
+}
+
+function isValidCompletedSlice(value: unknown): value is SerialInitiativeCompletedSlice {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+	const item = value as Record<string, unknown>;
+	return (
+		typeof item.task_id === "string" && item.task_id.length > 0
+		&& typeof item.slice_id === "string" && item.slice_id.length > 0
+		&& typeof item.commit === "string" && item.commit.length > 0
+		&& Array.isArray(item.paths) && item.paths.every((p) => typeof p === "string")
+	);
+}
+
+function isValidSliceStatus(value: unknown): value is SerialInitiativeSliceStatus {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+	const item = value as Record<string, unknown>;
+	return (
+		typeof item.task_id === "string" && item.task_id.length > 0
+		&& typeof item.slice_id === "string" && item.slice_id.length > 0
+		&& Array.isArray(item.blocked_by) && item.blocked_by.every((b) => typeof b === "string")
+		&& typeof item.status === "string"
+		&& (item.reason === null || typeof item.reason === "string")
+	);
+}
+
+/**
+ * Fail-closed reader for persisted upfront-confirmed serial Initiative sessions.
+ * Returns null if absent, symlinked, malformed, bound to a different workspace,
+ * carrying a critical slice in its queue, or failing plan_digest integrity.
+ */
+export function readPersistedSerialInitiative(root: string): SerialInitiativeSession | null {
+	const expectedWorkspace = safeRealpath(root);
+	if (!expectedWorkspace) return null;
+	const filePath = serialInitiativeStatePath(root);
+	let stat;
+	try {
+		stat = lstatSync(filePath);
+	} catch {
+		return null;
+	}
+	if (stat.isSymbolicLink() || !stat.isFile()) return null;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(readFileSync(filePath, "utf8"));
+	} catch {
+		return null;
+	}
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+	const raw = parsed as Record<string, unknown>;
+	if (raw.contract !== SERIAL_INITIATIVE_STATE_CONTRACT) return null;
+	if (typeof raw.initiative_id !== "string" || !raw.initiative_id) return null;
+	if (raw.carrier !== "local" && raw.carrier !== "github") return null;
+	const carrier: "local" | "github" = raw.carrier;
+	if (typeof raw.workspace !== "string" || raw.workspace !== expectedWorkspace) return null;
+	if (typeof raw.request_id !== "string" || !raw.request_id) return null;
+	if (typeof raw.plan_digest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(raw.plan_digest)) return null;
+	if (!Array.isArray(raw.queue) || !raw.queue.every(isValidQueueItem)) return null;
+	const sessionCandidate = {
+		initiative_id: raw.initiative_id,
+		carrier,
+		queue: raw.queue,
+	};
+	if (computeSerialPlanDigest(sessionCandidate) !== raw.plan_digest) return null;
+	if (typeof raw.cursor !== "number" || !Number.isInteger(raw.cursor) || raw.cursor < 0 || raw.cursor > raw.queue.length) return null;
+	if (!Array.isArray(raw.completed) || !raw.completed.every(isValidCompletedSlice)) return null;
+	const ordered = Array.isArray(raw.ordered) && raw.ordered.every(isValidSliceStatus)
+		? raw.ordered
+		: [];
+	let haltedAt: SerialInitiativePlan["halted_at"] = null;
+	if (raw.halted_at !== null && raw.halted_at !== undefined) {
+		if (typeof raw.halted_at !== "object" || Array.isArray(raw.halted_at)) return null;
+		const h = raw.halted_at as Record<string, unknown>;
+		if (typeof h.task_id !== "string" || typeof h.slice_id !== "string" || typeof h.status !== "string" || typeof h.reason !== "string") {
+			return null;
+		}
+		haltedAt = {
+			task_id: h.task_id,
+			slice_id: h.slice_id,
+			status: h.status as SerialInitiativeSliceStatus["status"],
+			reason: h.reason,
+		};
+	}
+	let halted: SerialInitiativeSession["halted"] = null;
+	if (raw.halted !== null && raw.halted !== undefined) {
+		if (typeof raw.halted !== "object" || Array.isArray(raw.halted)) return null;
+		const h = raw.halted as Record<string, unknown>;
+		if (
+			typeof h.reason !== "string"
+			|| !VALID_HALT_REASONS.has(h.reason as SerialInitiativeHaltReason)
+			|| typeof h.task_id !== "string"
+			|| typeof h.detail !== "string"
+		) {
+			return null;
+		}
+		halted = {
+			reason: h.reason as SerialInitiativeHaltReason,
+			task_id: h.task_id,
+			detail: h.detail,
+		};
+	}
+	return {
+		initiative_id: raw.initiative_id,
+		carrier: raw.carrier,
+		workspace: raw.workspace,
+		request_id: raw.request_id,
+		plan_digest: raw.plan_digest,
+		queue: raw.queue.map((item) => ({ ...item, blocked_by: [...item.blocked_by] })),
+		ordered: ordered.map((item) => ({ ...item, blocked_by: [...item.blocked_by] })),
+		halted_at: haltedAt ? { ...haltedAt } : null,
+		cursor: raw.cursor,
+		completed: raw.completed.map((item) => ({ ...item, paths: [...item.paths] })),
+		halted,
+	};
+}
+
+export function writePersistedSerialInitiative(root: string, session: SerialInitiativeSession | null): void {
+	const filePath = serialInitiativeStatePath(root);
+	if (session === null) {
+		try {
+			const stat = lstatSync(filePath);
+			if (!stat.isSymbolicLink() && stat.isFile()) rmSync(filePath);
+		} catch {
+			// Absent: nothing to clear.
+		}
+		return;
+	}
+	mkdirSync(dirname(filePath), { recursive: true });
+	try {
+		if (lstatSync(filePath).isSymbolicLink()) throw new Error("refusing symlinked serial initiative state file");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	const payload = {
+		contract: SERIAL_INITIATIVE_STATE_CONTRACT,
+		...session,
+	};
+	const tmpPath = `${filePath}.${randomUUID()}.tmp`;
+	try {
+		writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+		renameSync(tmpPath, filePath);
+	} catch (error) {
+		try { rmSync(tmpPath, { force: true }); } catch { /* ignore cleanup */ }
+		throw error;
+	}
+}
 
 /**
  * One Host's adapter runtime. Every host-neutral step — Kernel operations and
@@ -54,6 +263,7 @@ export abstract class HostRuntimeBase {
 			host: this.reviewHost,
 			confirmationReference: this.actorConfirmationRef,
 		}, options.authorityOverrides);
+		this.rehydrateSerialInitiative();
 	}
 
 	/** The coordinator-facing confirmation reference: this Host's name over the exact actor. */
@@ -72,6 +282,25 @@ export abstract class HostRuntimeBase {
 	 */
 	bindWorkspace(cwd: string): void {
 		this.cwd = cwd;
+		this.serialInitiative = null;
+		this.rehydrateSerialInitiative();
+	}
+
+	protected rehydrateSerialInitiative(): SerialInitiativeSession | null {
+		this.serialInitiative = readPersistedSerialInitiative(this.cwd);
+		return this.serialInitiative;
+	}
+
+	protected ensureSerialInitiativeLoaded(): SerialInitiativeSession | null {
+		const workspace = safeRealpath(this.cwd);
+		if (!this.serialInitiative || (workspace && this.serialInitiative.workspace !== workspace)) {
+			return this.rehydrateSerialInitiative();
+		}
+		return this.serialInitiative;
+	}
+
+	protected persistSerialInitiative(): void {
+		writePersistedSerialInitiative(this.cwd, this.serialInitiative);
 	}
 
 	bindHostVersion(version: string | undefined): void {
@@ -103,9 +332,9 @@ export abstract class HostRuntimeBase {
 		} catch { /* Ref cleanup is transport maintenance and never blocks authority operations. */ }
 	}
 
-	/** Read-only view of the active in-memory serial Initiative session, or null. */
+	/** Read-only view of the active serial Initiative session, or null. */
 	serialInitiativeState(): SerialInitiativeSessionSummary | null {
-		const session = this.serialInitiative;
+		const session = this.ensureSerialInitiativeLoaded();
 		if (!session) return null;
 		return {
 			initiative_id: session.initiative_id,
@@ -208,14 +437,14 @@ export abstract class HostRuntimeBase {
 	}
 
 	protected isSerialAuthorizedSlice(taskId: string): boolean {
-		const session = this.serialInitiative;
+		const session = this.ensureSerialInitiativeLoaded();
 		if (!session || session.halted) return false;
 		const current = session.queue[session.cursor];
 		return current?.task_id === taskId;
 	}
 
 	protected observeSerialSliceResult<T>(taskId: string, result: T): T {
-		const session = this.serialInitiative;
+		const session = this.ensureSerialInitiativeLoaded();
 		if (!session || result === null || typeof result !== "object") return result;
 		const current = session.queue[session.cursor];
 		if (current?.task_id !== taskId) return result;
@@ -248,9 +477,13 @@ export abstract class HostRuntimeBase {
 					};
 				}
 			}
+			this.persistSerialInitiative();
 		} else {
 			const halt = classifySerialHaltFromResult(taskId, recordObj);
-			if (halt) session.halted = halt;
+			if (halt) {
+				session.halted = halt;
+				this.persistSerialInitiative();
+			}
 		}
 		return { ...recordObj, serial_initiative: this.serialInitiativeState() } as T;
 	}

@@ -48,6 +48,8 @@ import {
 export const SUPPORTED_HERDR_PROTOCOLS = [22] as const;
 /** The bound for the entry and instruction submissions: until `working` or `blocked`. */
 export const HERDR_PROMPT_TIMEOUT_MS = 30_000;
+/** Bound for polling until a started Host pane reports idle or blocked before sending the entry prompt. */
+export const HERDR_READY_TIMEOUT_MS = 30_000;
 
 /** Herdr agent kinds (CLI reference, `agent start --kind`). */
 const HOST_KIND: Record<ExecutorHostKind, string> = { "claude-code": "claude", pi: "pi", antigravity: "agy" };
@@ -101,6 +103,9 @@ export interface HerdrProviderOptions {
 	env: Record<string, string | undefined>;
 	exec?: HerdrExec;
 	promptTimeoutMs?: number;
+	readyTimeoutMs?: number;
+	pollMs?: number;
+	sleep?: (ms: number) => Promise<void>;
 }
 
 export function defaultHerdrExec(env: Record<string, string | undefined>): HerdrExec {
@@ -214,6 +219,9 @@ function protocolOf(schema: unknown): number | undefined {
 export function createHerdrSessionProvider(options: HerdrProviderOptions): SupervisedSessionPort {
 	const exec = options.exec ?? defaultHerdrExec(options.env);
 	const promptTimeoutMs = options.promptTimeoutMs ?? HERDR_PROMPT_TIMEOUT_MS;
+	const readyTimeoutMs = options.readyTimeoutMs ?? HERDR_READY_TIMEOUT_MS;
+	const pollMs = options.pollMs ?? 250;
+	const sleep = options.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
 	const workspace = options.env.HERDR_WORKSPACE_ID ?? "";
 
 	const run = async (args: string[], signal?: AbortSignal): Promise<HerdrExecResult | Refusal> => {
@@ -296,6 +304,29 @@ export function createHerdrSessionProvider(options: HerdrProviderOptions): Super
 		}
 		return refuse("start_failed", `herdr agent start failed: ${failure(started)}`, handle);
 	};
+	/** Polls until the started Host reports `idle` or `blocked` so prompts never land before TUI readiness. */
+	const awaitReady = async (handle: SessionHandle, pane: string): Promise<CreateSessionResult | null> => {
+		const deadline = Date.now() + readyTimeoutMs;
+		for (;;) {
+			const current = await observe(handle, pane);
+			if (isRefusal(current)) return { ...current, handle };
+			if (current.state === "blocked") {
+				return { ok: true, handle, entry_submitted: false, ...current };
+			}
+			if (current.state === "idle") return null;
+			if (Date.now() >= deadline) {
+				return {
+					ok: true,
+					handle,
+					entry_submitted: false,
+					state: current.state,
+					provenance: current.provenance,
+					attention: `The Executor Host did not report idle within ${readyTimeoutMs} ms and the entry was not submitted. Inspect the tab for a startup dialog or slow TUI startup, then resume this session.`,
+				};
+			}
+			await sleep(pollMs);
+		}
+	};
 
 	return {
 		provider: "herdr",
@@ -329,6 +360,8 @@ export function createHerdrSessionProvider(options: HerdrProviderOptions): Super
 					// The Host exited and its shell is back: start it again in the same pane.
 					const restarted = await startHost(handle, pane, input.label, input.host, input.hostArgs, found.ids.token);
 					if (restarted) return restarted;
+					const notReady = await awaitReady(handle, pane);
+					if (notReady) return notReady;
 				} else {
 					const current: Observation = got.code === 0 ? detected(parseHerdrState(got.stdout)) : { state: "unknown", provenance: "none" };
 					const refused = resumeRefusal(handle, current);
@@ -350,6 +383,8 @@ export function createHerdrSessionProvider(options: HerdrProviderOptions): Super
 			const handle = encodeHerdrHandle({ workspace, tab, pane, token });
 			const started = await startHost(handle, pane, input.label, input.host, input.hostArgs, token);
 			if (started) return started;
+			const notReady = await awaitReady(handle, pane);
+			if (notReady) return notReady;
 			return submitEntry(handle, pane, input.entry);
 		},
 		async sendInstruction(handle, text) {

@@ -18,6 +18,7 @@ import {
 	pathMatchesScope,
 	type GitTaskRevisionSnapshot,
 } from "../workspace_scope";
+import { readDerivedFilesAt } from "../derived_files";
 import { currentRunId } from "../kernel/storage";
 import { freshSlotDirectory } from "../session_result_slot";
 
@@ -237,15 +238,84 @@ function publishInput(
 /**
  * The facts a Review brief carries that Git cannot show the reviewer: which
  * delivered paths escape the TaskIntent estimate or keep a `routine`
- * declaration from standing (ADR 0038), and the settled QA outcomes. The
+ * declaration from standing (ADR 0038), grouped source vs declared/generated
+ * paths, `.imm/risk-floor.json` presence, and the settled QA outcomes. The
  * changed paths themselves are `git diff --name-status base review_commit`.
  */
 export interface ReviewFacts {
 	revision: ReviewRevisionCommit;
 	changed_paths: string[];
+	source_paths: string[];
+	derived_paths: string[];
+	declared_derived_paths: string[];
+	risk_floor_present: boolean;
 	beyond_estimate: string[];
 	outside_routine_allowlist: string[];
 	outcomes: Record<string, ReviewOutcome>;
+}
+
+function parseLinguistGeneratedZ(bytes: Buffer): Set<string> {
+	const result = new Set<string>();
+	if (bytes.length === 0) return result;
+	const parts = bytes.toString("utf8").split("\0");
+	if (parts.at(-1) === "") parts.pop();
+	for (let i = 0; i + 2 < parts.length; i += 3) {
+		const file = parts[i];
+		const attr = parts[i + 1];
+		const value = parts[i + 2];
+		if (file && attr === "linguist-generated" && (value === "set" || value === "true")) {
+			result.add(file);
+		}
+	}
+	return result;
+}
+
+function readLinguistGeneratedPaths(root: string, reviewCommit: string, paths: readonly string[]): Set<string> {
+	if (paths.length === 0) return new Set();
+	try {
+		return parseLinguistGeneratedZ(
+			gitEvidenceBytes(root, ["check-attr", "--source", reviewCommit, "-z", "linguist-generated", "--", ...paths]),
+		);
+	} catch {
+		try {
+			return parseLinguistGeneratedZ(
+				gitEvidenceBytes(root, ["check-attr", "-z", "linguist-generated", "--", ...paths]),
+			);
+		} catch {
+			return new Set();
+		}
+	}
+}
+
+function hasRiskFloorAt(root: string, reviewCommit: string): boolean {
+	try {
+		return gitEvidence(root, ["ls-tree", "-z", reviewCommit, "--", ".imm/risk-floor.json"]).length > 0;
+	} catch {
+		return false;
+	}
+}
+
+export function classifyReviewDerivedPaths(
+	root: string,
+	reviewCommit: string,
+	changedPaths: readonly string[],
+): {
+	source_paths: string[];
+	derived_paths: string[];
+	declared_derived_paths: string[];
+} {
+	const sortedChanged = [...changedPaths].sort(compareRevisionPaths);
+	let declaredOutputs = new Set<string>();
+	try {
+		declaredOutputs = new Set(readDerivedFilesAt(root, reviewCommit).flatMap((entry) => entry.outputs));
+	} catch {
+		declaredOutputs = new Set();
+	}
+	const attrGenerated = readLinguistGeneratedPaths(root, reviewCommit, sortedChanged);
+	const declared_derived_paths = sortedChanged.filter((path) => declaredOutputs.has(path));
+	const derived_paths = sortedChanged.filter((path) => declaredOutputs.has(path) || attrGenerated.has(path));
+	const source_paths = sortedChanged.filter((path) => !declaredOutputs.has(path) && !attrGenerated.has(path));
+	return { source_paths, derived_paths, declared_derived_paths };
 }
 
 export function captureReviewFacts(
@@ -262,9 +332,15 @@ export function captureReviewFacts(
 ): ReviewFacts {
 	const { snapshot, revision } = publishInput(root, input);
 	const changed = Object.keys(snapshot.changed_paths).sort(compareRevisionPaths);
+	const grouped = classifyReviewDerivedPaths(snapshot.repository_root, revision.review_commit, changed);
+	const risk_floor_present = hasRiskFloorAt(snapshot.repository_root, revision.review_commit);
 	return {
 		revision,
 		changed_paths: changed,
+		source_paths: grouped.source_paths,
+		derived_paths: grouped.derived_paths,
+		declared_derived_paths: grouped.declared_derived_paths,
+		risk_floor_present,
 		beyond_estimate: changed.filter(path => !snapshot.scope.some(entry => pathMatchesScope(path, entry))),
 		outside_routine_allowlist: [],
 		outcomes: Object.fromEntries(Object.entries(input.outcomes).map(([id, outcome]) => [id, { ...outcome }])),
