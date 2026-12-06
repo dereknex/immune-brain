@@ -2,8 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { inspectEnrollmentGitBase } from "../plugins/immune-brain/runtime/assurance/enrollment_git_base";
+import { join, resolve } from "node:path";
+import { inspectEnrollmentGitBase, inspectUpstreamDivergence } from "../plugins/immune-brain/runtime/assurance/enrollment_git_base";
+import { readQaBaseline } from "../plugins/immune-brain/runtime/assurance/verification";
 
 // ADR 0036: an unborn HEAD refuses drive, so this Git-base read only reports
 // which base exists. Nothing here creates a commit or a ref.
@@ -62,5 +63,63 @@ describe("inspectEnrollmentGitBase", () => {
 		git(root, "init", "-q");
 		writeFileSync(join(root, ".git/HEAD"), `${"a".repeat(40)}\n`);
 		expect(() => inspectEnrollmentGitBase(root)).toThrow();
+	});
+});
+
+describe("inspectUpstreamDivergence and repository qa-baseline", () => {
+	test("reports ahead commits against @{u} or origin/HEAD (even non-main) and returns null without error when no remote or clean", () => {
+		// Unborn or remote-less repo returns null cleanly.
+		const localOnly = fixture();
+		expect(inspectUpstreamDivergence(localOnly)).toBeNull();
+		writeFileSync(join(localOnly, "a.txt"), "1\n");
+		git(localOnly, "add", "a.txt");
+		git(localOnly, "commit", "-qm", "init");
+		expect(inspectUpstreamDivergence(localOnly)).toBeNull();
+
+		// Local bare remote with default branch named "trunk" (not main).
+		const remote = mkdtempSync(join(tmpdir(), "imm-bare-remote-"));
+		roots.push(remote);
+		git(remote, "init", "--bare", "-q", "-b", "trunk");
+
+		const clone = mkdtempSync(join(tmpdir(), "imm-clone-"));
+		roots.push(clone);
+		git(clone, "init", "-q", "-b", "trunk");
+		git(clone, "config", "user.name", "Project Author");
+		git(clone, "config", "user.email", "author@example.test");
+		writeFileSync(join(clone, "base.txt"), "base\n");
+		git(clone, "add", "base.txt");
+		git(clone, "commit", "-qm", "base");
+		git(clone, "remote", "add", "origin", remote);
+		git(clone, "push", "-u", "-q", "origin", "trunk");
+		git(clone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+
+		expect(inspectUpstreamDivergence(clone)).toBeNull();
+
+		writeFileSync(join(clone, "c1.txt"), "1\n");
+		git(clone, "add", "c1.txt");
+		git(clone, "commit", "-qm", "ahead 1");
+		writeFileSync(join(clone, "c2.txt"), "2\n");
+		git(clone, "add", "c2.txt");
+		git(clone, "commit", "-qm", "ahead 2");
+
+		expect(inspectUpstreamDivergence(clone)).toEqual({
+			upstream_ref: "origin/trunk",
+			ahead_commits: 2,
+			notice: "Advisory: local HEAD is 2 commit(s) ahead of origin/trunk (unmerged local commits exist on this branch)",
+		});
+	});
+
+	test("repository docs/agents/qa-baseline.json validates and declares typecheck and sync-dist-docs", () => {
+		const repoRoot = resolve(import.meta.dir, "..");
+		const head = git(repoRoot, "rev-parse", "HEAD");
+		// Read directly from JSON to inspect the working-tree baseline edits as well as readQaBaseline contract.
+		const workingBaseline = JSON.parse(readFileSync(join(repoRoot, "docs/agents/qa-baseline.json"), "utf8")) as {
+			contract: string;
+			checks: Array<{ id: string; verification: { command: { executable: string; argv: string[] } } }>;
+		};
+		expect(workingBaseline.contract).toBe("assurance_kernel/qa_baseline/v1");
+		expect(workingBaseline.checks.map((c) => c.id)).toEqual(["typecheck", "sync-dist-docs"]);
+		expect(workingBaseline.checks[1]!.verification.command.argv).toEqual(["scripts/sync-dist-docs.ts", "--check"]);
+		expect(readQaBaseline(repoRoot, head).checks.length).toBeGreaterThanOrEqual(1);
 	});
 });

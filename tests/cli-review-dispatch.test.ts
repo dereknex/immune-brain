@@ -24,6 +24,10 @@ import type { ReviewFacts } from "../plugins/immune-brain/runtime/assurance/revi
 import type { VerdictAuthority } from "../plugins/immune-brain/runtime/assurance/verdict_authority";
 import { writeTestReviewPacket } from "./helpers/review-packet-fixture";
 import { FAKE_HERDR_CORE_DIR } from "./helpers/fake-herdr-core";
+import { captureReviewFacts } from "../plugins/immune-brain/runtime/assurance/review_evidence";
+import { captureGitTaskRevisionSnapshot } from "../plugins/immune-brain/runtime/workspace_scope";
+import { createHash } from "node:crypto";
+import { buildReviewBrief } from "../plugins/immune-brain/runtime/assurance/coordinator";
 
 setDefaultTimeout(120_000);
 
@@ -1338,5 +1342,156 @@ describe("explicit session launch arguments", () => {
 		const profile = resolveReviewProfile(reviewRepo("pi"));
 		expect(profile).toMatchObject({ host: "pi" });
 		expect(profile).not.toHaveProperty("transport");
+	});
+
+	test("idle termination without a receipt reports session_idle_without_result with sanitized bounded output tail and zero resend (S4-AC1)", async () => {
+		const root = reviewRepo("pi");
+		const kernel = kernelFor(root);
+		const state = enterHerdr();
+		onPath([fakeReviewer("exit 0"), join(__dirname, "fixtures/fake-herdr")].join(":"));
+		const ready = await kernel.coordinator.advance(TASK, ctx(root)) as { review_session?: ReviewSessionSpec };
+		const session = ready.review_session!;
+		const created = runSessionVerb(session.create_command);
+		const slotDir = dirname(session.output_path);
+		writeFileSync(
+			join(slotDir, "session-await.json"),
+			JSON.stringify({ ok: true, transition: "changed", state: "idle", output_tail: `\u001b[31m${"a".repeat(700)}\u001b[0m TAIL_FROM_RECORD` }),
+		);
+		const fromRecord = await submitMediatedReview(kernel.coordinator, ctx(root), TASK, undefined, () => kernel.cli.inspectReview(TASK));
+		expect(fromRecord).toMatchObject({ state: "blocked" });
+		const recordReason = (fromRecord as { reason: string }).reason;
+		expect(recordReason).toContain("review_session_aborted");
+		expect(recordReason).toContain("session_idle_without_result");
+		expect(recordReason).toContain("TAIL_FROM_RECORD");
+		expect(recordReason).not.toContain("\u001b");
+		const tailMatch = /output_tail=(".*")$/.exec(recordReason);
+		expect(tailMatch).not.toBeNull();
+		expect((JSON.parse(tailMatch![1]!) as string).length).toBeLessThanOrEqual(512);
+		const panes = Object.values(JSON.parse(readFileSync(state, "utf8")).panes) as Array<{ prompts: string[] }>;
+		expect(panes[0]!.prompts).toHaveLength(1);
+
+		// Also falls back to sibling session-output.txt and stays absent on plain exited transitions.
+		onPath(fakeReviewer("exit 0"));
+		const cli = new CliReviewHost(wrappedHost(false).host);
+		cli.prepareReview({ taskId: TASK, operationId: "op-idle-file", root, snapshotPrompt: "brief", maxTurns: 4 });
+		const verification = cli.prepareVerification({
+			taskId: TASK, operationId: "op-idle-file", prompt: "packet", model: "m", writePacket: writeTestReviewPacket,
+		}) as { verification_session: ReviewSessionSpec };
+		const vDir = dirname(verification.verification_session.output_path);
+		writeFileSync(join(vDir, "session-await.json"), JSON.stringify({ ok: true, transition: "changed", state: "idle" }));
+		writeFileSync(join(vDir, "session-output.txt"), "\u001b[33mSIBLING_OUTPUT_TAIL\u001b[0m\n");
+		const fromSibling = cli.inspectVerification(verification as never) as { ok: boolean; release: boolean; reason?: string };
+		expect(fromSibling).toMatchObject({ ok: false, release: true });
+		expect(fromSibling.reason).toContain("verification_session_aborted");
+		expect(fromSibling.reason).toContain("session_idle_without_result");
+		expect(fromSibling.reason).toContain("SIBLING_OUTPUT_TAIL");
+
+		const cliExited = new CliReviewHost(wrappedHost(false).host);
+		cliExited.prepareReview({ taskId: TASK, operationId: "op-exited-plain", root, snapshotPrompt: "brief", maxTurns: 4 });
+		const vExited = cliExited.prepareVerification({
+			taskId: TASK, operationId: "op-exited-plain", prompt: "packet", model: "m", writePacket: writeTestReviewPacket,
+		}) as { verification_session: ReviewSessionSpec };
+		writeFileSync(join(dirname(vExited.verification_session.output_path), "session-await.json"), JSON.stringify({ ok: true, transition: "exited" }));
+		const exitedObs = cliExited.inspectVerification(vExited as never) as { reason?: string };
+		expect(exitedObs.reason).toContain("verification_session_aborted");
+		expect(exitedObs.reason).not.toContain("session_idle_without_result");
+	});
+
+	test("captureReviewFacts separates derived-files.json & linguist-generated outputs into derived_paths while keeping undeclared files in source_paths (S5-AC1)", () => {
+		const setupRepo = (withRiskFloor: boolean) => {
+			const root = scratchDir(withRiskFloor ? "derived-rf" : "derived-norf");
+			const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+			git("init", "-q");
+			git("config", "user.name", "test");
+			git("config", "user.email", "test@example.com");
+			mkdirSync(join(root, "docs/agents"), { recursive: true });
+			mkdirSync(join(root, "dist"), { recursive: true });
+			mkdirSync(join(root, "gen"), { recursive: true });
+			mkdirSync(join(root, "src"), { recursive: true });
+			if (withRiskFloor) {
+				mkdirSync(join(root, ".imm"), { recursive: true });
+				writeFileSync(join(root, ".imm/risk-floor.json"), `${JSON.stringify({ contract: "assurance_kernel/risk_floor/v1" })}\n`);
+			}
+			writeFileSync(
+				join(root, "docs/agents/derived-files.json"),
+				`${JSON.stringify({
+					contract: "immune_brain/derived_files/v1",
+					entries: [{
+						id: "bundle",
+						sources: ["src/**"],
+						outputs: ["dist/bundle.mjs"],
+						generate: { executable: "bun", argv: ["scripts/build.ts"] },
+						check: { executable: "bun", argv: ["scripts/build.ts", "--check"] },
+					}],
+				}, null, 2)}\n`,
+			);
+			writeFileSync(join(root, ".gitattributes"), "gen/** linguist-generated=true\n");
+			writeFileSync(join(root, "src/app.ts"), "export const v = 1;\n");
+			writeFileSync(join(root, "dist/bundle.mjs"), "// v1\n");
+			writeFileSync(join(root, "dist/undeclared.min.js"), "// u1\n");
+			writeFileSync(join(root, "gen/attr-only.txt"), "g1\n");
+			git("add", "-A");
+			git("commit", "-qm", "base");
+			const baseHead = git("rev-parse", "HEAD");
+
+			writeFileSync(join(root, "src/app.ts"), "export const v = 2;\n");
+			writeFileSync(join(root, "dist/bundle.mjs"), "// v2\n");
+			writeFileSync(join(root, "dist/undeclared.min.js"), "// u2\n");
+			writeFileSync(join(root, "gen/attr-only.txt"), "g2\n");
+			git("add", "-A");
+			const scope = ["dist/bundle.mjs", "dist/undeclared.min.js", "gen/attr-only.txt", "src/app.ts"];
+			const snap = captureGitTaskRevisionSnapshot(root, scope, baseHead, "derived-task");
+			const diffHash = `sha256:${createHash("sha256").update(JSON.stringify(snap)).digest("hex")}`;
+			const facts = captureReviewFacts(root, {
+				taskId: "derived-task",
+				baseHead,
+				scopeHint: scope,
+				expectedDiffHash: diffHash,
+				outcomes: { A1: { status: "passed", summary: "ok" } },
+			});
+			const brief = buildReviewBrief(
+				{
+					contract: "assurance_kernel/assurance_snapshot/v2",
+					task_id: "derived-task",
+					run_id: "run-1",
+					role: "review",
+					record_revision: "rec-1",
+					workspace_revision: "ws-1",
+					intent_revision: 1,
+					intent_content_hash: "sha256:intent",
+					diff_hash: diffHash,
+					lifecycle: "active",
+					artifact_state: "frozen",
+					risk: "material",
+					fresh_acceptance_ids: ["A1"],
+					missing_acceptance_ids: [],
+					stale_attestation_ids: [],
+					acceptance: [{ id: "A1", assertion: "bundle updated", verification: "{}" }],
+					dirty_files: facts.changed_paths,
+					review_revision: {
+						contract: "assurance_kernel/review_revision_identity/v2",
+						base_head: baseHead,
+						review_commit: facts.revision.review_commit,
+					},
+					root,
+				},
+				facts,
+			);
+			return { facts, brief };
+		};
+
+		const withFloor = setupRepo(true);
+		expect(withFloor.facts.risk_floor_present).toBe(true);
+		expect(withFloor.facts.declared_derived_paths).toEqual(["dist/bundle.mjs"]);
+		expect(withFloor.facts.derived_paths).toEqual(["dist/bundle.mjs", "gen/attr-only.txt"]);
+		expect(withFloor.facts.source_paths).toEqual(["dist/undeclared.min.js", "src/app.ts"]);
+		expect(withFloor.brief).toContain("Risk floor declaration (.imm/risk-floor.json): present.");
+		expect(withFloor.brief).toContain('Derived paths (2): ["dist/bundle.mjs","gen/attr-only.txt"].');
+		expect(withFloor.brief).toContain('Source paths (2): ["dist/undeclared.min.js","src/app.ts"].');
+		expect(withFloor.brief).toContain("declared derived-bundle proof");
+
+		const withoutFloor = setupRepo(false);
+		expect(withoutFloor.facts.risk_floor_present).toBe(false);
+		expect(withoutFloor.brief).toContain("Risk floor declaration (.imm/risk-floor.json): absent.");
 	});
 });

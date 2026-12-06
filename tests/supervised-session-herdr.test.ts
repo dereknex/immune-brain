@@ -40,6 +40,7 @@ describe("Herdr adapter command spelling", () => {
 		expect(herdrCalls(stateFile)).toEqual([
 			["tab", "create", "--workspace", "w-parent", "--cwd", "/lanes/slice-a", "--label", `slice-a [imm:${token}]`, "--no-focus"],
 			["agent", "start", `slice-a-${token}`, "--kind", "pi", "--pane", "p1", "--", "--model", "m1"],
+			["agent", "get", "p1"],
 			["agent", "prompt", "p1", "/drive slice-a", "--wait", "--until", "working", "--until", "blocked", "--timeout", "30000"],
 		]);
 	});
@@ -52,7 +53,7 @@ describe("Herdr adapter command spelling", () => {
 		await port.sendInstruction(created.handle, "hold the invariant");
 		control.setState(created.handle, "idle");
 		await port.awaitTransition(created.handle);
-		expect(herdrCalls(stateFile).slice(3)).toEqual([
+		expect(herdrCalls(stateFile).slice(4)).toEqual([
 			["pane", "get", "p1"], ["tab", "get", "t1"],
 			["agent", "get", "p1"],
 			["agent", "prompt", "p1", "hold the invariant", "--wait", "--until", "working", "--until", "blocked", "--timeout", "30000"],
@@ -67,7 +68,7 @@ describe("Herdr adapter command spelling", () => {
 		if (!created.ok) throw new Error(created.reason);
 		await port.stopSession(created.handle);
 		await port.closeSession(created.handle, PROOF);
-		expect(acting(herdrCalls(stateFile)).slice(3)).toEqual([
+		expect(acting(herdrCalls(stateFile)).slice(4)).toEqual([
 			["agent", "send-keys", "p1", "ctrl+c"],
 			["pane", "close", "p1"],
 			["tab", "close", "t1"],
@@ -246,7 +247,7 @@ describe("Herdr adapter ownership (K1)", () => {
 		expect(await port.observeState("herdr:w-parent/t1/p1/000000000000")).toMatchObject({ ok: false, code: "not_owned" });
 		expect(await port.observeState(`herdr:w-parent/t1/p9/${token}`)).toMatchObject({ ok: false, code: "not_owned" });
 		expect(await port.stopSession(`herdr:w-parent/t1/p9/${token}`)).toMatchObject({ ok: false, code: "not_owned" });
-		expect(acting(herdrCalls(stateFile)).slice(3)).toEqual([]);
+		expect(acting(herdrCalls(stateFile)).slice(4)).toEqual([]);
 	});
 
 	it("refuses a handle in the old three-part form", async () => {
@@ -275,10 +276,11 @@ describe("Herdr adapter resume (C-2)", () => {
 		expect(tokenOf(resumed.handle)).toBe(token);
 		expect(control.sessionCount()).toBe(1);
 		expect(control.submitted(created.handle)).toEqual([INPUT.entry, INPUT.entry]);
-		expect(acting(herdrCalls(stateFile)).slice(3)).toEqual([
+		expect(acting(herdrCalls(stateFile)).slice(4)).toEqual([
 			["agent", "get", "p1"],
 			["agent", "get", "p1"],
 			["agent", "start", herdrAgentName(INPUT.label, token), "--kind", "pi", "--pane", "p1", "--", "--model", "m1"],
+			["agent", "get", "p1"],
 			["agent", "prompt", "p1", INPUT.entry, "--wait", "--until", "working", "--until", "blocked", "--timeout", "30000"],
 		]);
 	});
@@ -513,5 +515,92 @@ describe("Herdr session_key, findSession and closeWithProof (S2)", () => {
 		expect(await port.closeWithProof!(first.handle, "rekey-1")).toMatchObject({ ok: false, code: "not_owned" });
 		expect(acting(herdrCalls(stateFile)).slice(before).some(call => call[0] === "tab" && call[1] === "close")).toBe(false);
 		expect(await port.observeState(second.handle)).toMatchObject({ ok: true, state: "working" });
+	});
+});
+
+describe("Herdr adapter readiness wait (S4-AC1)", () => {
+	const ok = (result: unknown) => ({ code: 0, stdout: JSON.stringify({ id: "x", result }), stderr: "" });
+	const paneTabOk = (args: string[], pane = "p1", tab = "t1", workspace = "w", token = "abc") => {
+		if (args[0] === "pane" && args[1] === "get") return ok({ type: "pane_info", pane: { pane_id: pane, tab_id: tab, workspace_id: workspace } });
+		if (args[0] === "tab" && args[1] === "get") return ok({ type: "tab_info", tab: { tab_id: tab, label: `a [imm:${token}]` } });
+		return undefined;
+	};
+
+	it("polls until idle before submitting the entry prompt", async () => {
+		const calls: string[][] = [];
+		const states = ["unknown", "working", "idle"] as const;
+		let getIndex = 0;
+		const port = createHerdrSessionProvider({
+			env: { HERDR_ENV: "1", HERDR_WORKSPACE_ID: "w" },
+			readyTimeoutMs: 500,
+			pollMs: 1,
+			sleep: async () => {},
+			exec: async args => {
+				calls.push(args);
+				if (args[0] === "tab" && args[1] === "create") return ok({ tab: { tab_id: "t1" }, root_pane: { pane_id: "p1" } });
+				if (args[0] === "agent" && args[1] === "start") return ok({ agent: { agent_status: "unknown" } });
+				if (args[0] === "agent" && args[1] === "get") {
+					const status = states[Math.min(getIndex++, states.length - 1)]!;
+					return ok({ agent: { agent_status: status } });
+				}
+				if (args[0] === "agent" && args[1] === "prompt") return ok({ agent: { agent_status: "working" } });
+				throw new Error(`unexpected herdr call: ${args.join(" ")}`);
+			},
+		});
+		const created = await port.createSession(INPUT);
+		expect(created).toMatchObject({ ok: true, entry_submitted: true, state: "working" });
+		const agentCalls = calls.filter(c => c[0] === "agent").map(c => c[1]);
+		expect(agentCalls).toEqual(["start", "get", "get", "get", "prompt"]);
+	});
+
+	it("returns entry_submitted: false on blocked or readiness timeout without typing the entry", async () => {
+		const makePort = (status: "blocked" | "unknown", readyTimeoutMs: number) => {
+			const calls: string[][] = [];
+			const port = createHerdrSessionProvider({
+				env: { HERDR_ENV: "1", HERDR_WORKSPACE_ID: "w" },
+				readyTimeoutMs,
+				pollMs: 1,
+				exec: async args => {
+					calls.push(args);
+					if (args[0] === "tab" && args[1] === "create") return ok({ tab: { tab_id: "t1" }, root_pane: { pane_id: "p1" } });
+					if (args[0] === "agent" && args[1] === "start") return ok({ agent: { agent_status: status } });
+					if (args[0] === "agent" && args[1] === "get") return ok({ agent: { agent_status: status } });
+					throw new Error(`unexpected herdr call: ${args.join(" ")}`);
+				},
+			});
+			return { port, calls };
+		};
+		const blocked = makePort("blocked", 500);
+		expect(await blocked.port.createSession(INPUT)).toMatchObject({ ok: true, entry_submitted: false, state: "blocked", provenance: "detected" });
+		expect(blocked.calls.some(c => c[0] === "agent" && c[1] === "prompt")).toBe(false);
+
+		const timedOut = makePort("unknown", 15);
+		const res = await timedOut.port.createSession(INPUT);
+		expect(res).toMatchObject({ ok: true, entry_submitted: false, state: "unknown", provenance: "none" });
+		if (res.ok) expect(res.attention).toContain("did not report idle");
+		expect(timedOut.calls.some(c => c[0] === "agent" && c[1] === "prompt")).toBe(false);
+	});
+
+	it("preserves escape sequences in sendInstruction and performs zero automatic resend in awaitTransition", async () => {
+		const calls: string[][] = [];
+		const port = createHerdrSessionProvider({
+			env: { HERDR_ENV: "1", HERDR_WORKSPACE_ID: "w" },
+			exec: async args => {
+				calls.push(args);
+				const owned = paneTabOk(args);
+				if (owned) return owned;
+				if (args[0] === "agent" && args[1] === "get") return ok({ agent: { agent_status: "idle" } });
+				if (args[0] === "agent" && args[1] === "prompt") return ok({ agent: { agent_status: "working" } });
+				if (args[0] === "agent" && args[1] === "wait") return ok({ agent: { agent_status: "idle" } });
+				throw new Error(`unexpected herdr call: ${args.join(" ")}`);
+			},
+		});
+		const escaped = "inspect \u001b[<35;78;24M verbatim";
+		expect(await port.sendInstruction("herdr:w/t1/p1/abc", escaped)).toMatchObject({ ok: true, state: "working" });
+		expect(calls.find(c => c[0] === "agent" && c[1] === "prompt")?.[3]).toBe(escaped);
+
+		const promptCountBeforeWait = calls.filter(c => c[1] === "prompt").length;
+		expect(await port.awaitTransition("herdr:w/t1/p1/abc")).toEqual({ ok: true, transition: "changed", state: "idle", provenance: "detected" });
+		expect(calls.filter(c => c[1] === "prompt")).toHaveLength(promptCountBeforeWait);
 	});
 });

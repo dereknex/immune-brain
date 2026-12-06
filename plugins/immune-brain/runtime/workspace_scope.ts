@@ -489,20 +489,41 @@ function assertNoPreEnrollmentScopeChanges(root: string, scopedStagedPaths: read
 		);
 }
 
-/** Refuse pre-existing staged dirt outside planning paths and unstaged/untracked dirt inside scope_hint (ADR 0044). */
-export function dirtyWorkspacePaths(root: string, planningPaths: readonly string[], scopeHint: readonly string[] = []): string[] {
+export interface ClassifiedDirtyWorkspacePaths {
+	all: string[];
+	staged_outside_task: string[];
+	unstaged_in_scope: string[];
+}
+
+/** Classify pre-existing staged dirt outside planning paths and unstaged/untracked dirt inside scope_hint (ADR 0044). */
+export function classifyDirtyWorkspacePaths(
+	root: string,
+	planningPaths: readonly string[],
+	scopeHint: readonly string[] = [],
+): ClassifiedDirtyWorkspacePaths {
 	const tracked = git(root, ["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"]);
 	const staged = git(root, ["diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD", "--"]);
 	const untracked = git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--"]);
 	if (tracked === null || staged === null || untracked === null)
 		throw new Error("cannot inspect Enrollment workspace");
 	const scope = [...scopeHint];
-	const stagedBlocking = splitNull(staged).filter((path) => !planningPaths.includes(path));
-	const worktreeBlocking = [...splitNull(tracked), ...splitNull(untracked).filter((path) => !path.startsWith(".imm/state/"))]
-		.filter((path) => !planningPaths.includes(path) && (scope.length === 0 || taskPathMatchesScope(path, scope)));
+	const staged_outside_task = [...new Set(splitNull(staged).filter((path) => !planningPaths.includes(path)))].sort(comparePaths);
+	const stagedSet = new Set(staged_outside_task);
+	const unstaged_in_scope = [
+		...new Set(
+			[...splitNull(tracked), ...splitNull(untracked).filter((path) => !path.startsWith(".imm/state/"))]
+				.filter((path) => !planningPaths.includes(path) && !stagedSet.has(path) && (scope.length === 0 || taskPathMatchesScope(path, scope))),
+		),
+	].sort(comparePaths);
 	// Enrollment creates its own store before this check, even in repositories
 	// that have not ignored it yet. Tracked authority changes still refuse.
-	return [...new Set([...stagedBlocking, ...worktreeBlocking])].sort(comparePaths);
+	const all = [...new Set([...staged_outside_task, ...unstaged_in_scope])].sort(comparePaths);
+	return { all, staged_outside_task, unstaged_in_scope };
+}
+
+/** Refuse pre-existing staged dirt outside planning paths and unstaged/untracked dirt inside scope_hint (ADR 0044). */
+export function dirtyWorkspacePaths(root: string, planningPaths: readonly string[], scopeHint: readonly string[] = []): string[] {
+	return classifyDirtyWorkspacePaths(root, planningPaths, scopeHint).all;
 }
 
 /** Batch disclosure keeps its scope-bound claim of pre-existing changes. */

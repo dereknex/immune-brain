@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "immune-brain": {
-      "command": "node",
+      "command": "${PLUGIN_ROOT}/bin/imm-node",
       "args": [
         "${PLUGIN_ROOT}/dist/antigravity/mcp-server.mjs"
       ]

@@ -11,6 +11,7 @@
 // Verification: `bun test tests/dual-host-assurance-conformance.test.ts -t 'runtime composition'`.
 
 import { projectTerminalTrackerState, TRACKER_PROJECTION_FAILURE } from "../assurance/coordinator";
+import { inspectUpstreamDivergence } from "../assurance/enrollment_git_base";
 import { preparePiCanary } from "../assurance/enrollment";
 import { stagePlanningArtifactTransition } from "../assurance/verdict_authority";
 import { withSettleCommit } from "../assurance/workflow_autocommit";
@@ -18,13 +19,13 @@ import { deriveAuthorizationOperation, reviewRetryNotice } from "../authorizatio
 import { runGithubTrackerOperation } from "../github_issue_tracker";
 import { canonicalActorId, LITERAL_USER_ACTOR_ID } from "../kernel/actor_identity";
 import type { ReworkChoice, ReworkExitsReadiness } from "../kernel/assurance_projection";
-import { readTaskTombstone } from "../kernel/backend_claim";
-import { EnrollmentRehearsalError, enrollTask, singleTaskEnrollmentDirt } from "../kernel/enrollment";
+import { readBackendClaim, readTaskTombstone } from "../kernel/backend_claim";
+import { classifySingleTaskEnrollmentDirt, EnrollmentRehearsalError, enrollTask, formatEnrollmentDirtMessage } from "../kernel/enrollment";
 import type { EnrollmentCapabilityBinding } from "../kernel/enrollment_authority";
 import { canonicalIntentHash, classifyIntentRevision, isLocalIntentPath, localIntentSidecarPath, parseProjectTaskIntent, readTaskIntent } from "../kernel/intent";
 import { applyScopeRiskFloor, readRiskFloor } from "../kernel/risk_floor";
 import { inspectSpecBinding } from "../kernel/spec_binding";
-import { readTaskRecordRaw, reconcileKernelAuthority, repairKernelAuthority } from "../kernel/storage";
+import { readTaskRecordRaw, readWorkspaceStateRaw, reconcileKernelAuthority, repairKernelAuthority } from "../kernel/storage";
 import { normalizeInitiativeSlug, observeInitiative, planSerialInitiativeQueue, type SerialInitiativePlan } from "../local_initiative";
 import { currentReviewContractHash } from "../role_prompt_bridge";
 import { captureStagedIntent, restoreStagedIntent as restoreStagedIntentShared } from "../staged_intent";
@@ -39,7 +40,36 @@ export { diffHashOf, diffSnapshotOf, executeOrdinaryKernelOperation, settledKern
 export type { HostKind, HostProbe, HostRuntimeOptions, HostRuntimeProfile, PermissionMode, SerialInitiativeCallbacks, SerialInitiativeCompletedSlice, SerialInitiativeHaltReason, SerialInitiativeRunResult, SerialInitiativeSessionSummary, ToolMeta } from "./runtime_support";
 
 /** The composed Host runtime: Enrollment, settling calls and the shared terminal tracker step over `HostRuntimeBase`. */
+export type GateWaitNotice = {
+	kind: "awaiting_native_confirmation";
+	operation: string;
+	task_id: string;
+	message: string;
+};
+
 export class HostRuntime extends HostRuntimeBase {
+	private gateWaitListener?: (notice: GateWaitNotice) => void;
+
+	bindGateWaitListener(listener: ((notice: GateWaitNotice) => void) | undefined): void {
+		this.gateWaitListener = listener;
+	}
+
+	private emitGateWaitNotice(operation: string, taskId: string): void {
+		if (this.previewing) return;
+		this.gateWaitListener?.({
+			kind: "awaiting_native_confirmation",
+			operation,
+			task_id: taskId,
+			message: `Awaiting native Enrollment confirmation for ${taskId}`,
+		});
+	}
+
+	private buildEnrollmentGitBaseNotice(goal: string, head: string | null, suffix: string): string {
+		const base = `Goal: ${goal}\nGit base: ${head} (${suffix})`;
+		const divergence = inspectUpstreamDivergence(this.cwd);
+		return divergence ? `${base}\n${divergence.notice}` : base;
+	}
+
 	private preflightSliceEnrollment(taskId: string, now: string) {
 		const preparation = preparePiCanary(this.cwd, { task_id: taskId, now });
 		// No TaskRecord exists yet, so the sidecar path comes from the preparation's own read.
@@ -54,8 +84,8 @@ export class HostRuntime extends HostRuntimeBase {
 			throw new EnrollmentRehearsalError([preparation.git_error ?? "enrollment requires a committed Git HEAD"]);
 		const binding = inspectSpecBinding(intent);
 		if (!binding.ok) throw new EnrollmentRehearsalError([binding.message]);
-		const dirt = singleTaskEnrollmentDirt(this.cwd, intent_ref.path, intent);
-		if (dirt.length > 0) throw new EnrollmentRehearsalError([`workspace_not_clean: ${dirt.join(", ")}`]);
+		const dirt = classifySingleTaskEnrollmentDirt(this.cwd, intent_ref.path, intent);
+		if (dirt.all.length > 0) throw new EnrollmentRehearsalError([formatEnrollmentDirtMessage(dirt)]);
 		const projectedRisk = applyScopeRiskFloor(intent, readRiskFloor(this.cwd)).risk;
 		return { preparation, intent, projectedRisk };
 	}
@@ -110,11 +140,12 @@ export class HostRuntime extends HostRuntimeBase {
 		if (meta.initiativeSlug) {
 			const slug = normalizeInitiativeSlug(meta.initiativeSlug);
 			const workspace = realpathSync(this.cwd);
-			let existing = this.serialInitiative;
+			let existing = this.ensureSerialInitiativeLoaded();
 			if (existing && (existing.halted || existing.cursor >= existing.queue.length)) {
 				// A finished or halted session authorizes nothing more: drop it, so this call
 				// re-plans the Initiative and opens a fresh upfront confirmation gate.
 				this.serialInitiative = null;
+				this.persistSerialInitiative();
 				existing = null;
 			}
 			if (existing && (existing.initiative_id !== slug || existing.workspace !== workspace)) {
@@ -136,6 +167,7 @@ export class HostRuntime extends HostRuntimeBase {
 						task_id: taskId,
 						detail: `critical Slice ${expected.slice_id} (${taskId}) requires explicit human confirmation`,
 					};
+					this.persistSerialInitiative();
 					throw new EnrollmentRehearsalError([`critical_slice_requires_human: ${existing.halted.detail}`]);
 				}
 				if (preflight.preparation.intent!.content_hash !== expected.intent_content_hash) {
@@ -144,6 +176,7 @@ export class HostRuntime extends HostRuntimeBase {
 						task_id: taskId,
 						detail: `TaskIntent for ${taskId} changed after upfront serial Initiative confirmation`,
 					};
+					this.persistSerialInitiative();
 					throw new EnrollmentRehearsalError([existing.halted.detail]);
 				}
 				if (this.previewing) return null as never;
@@ -188,12 +221,17 @@ export class HostRuntime extends HostRuntimeBase {
 					`critical_slice_requires_human: critical Slice ${first.slice_id} (${taskId}) requires explicit single-task human confirmation`,
 				]);
 			}
+			this.emitGateWaitNotice("enroll", taskId);
 			const gate = await this.gate("enroll", { ...meta, taskId, initiativeSlug: plan.initiative_id }, {
 				risk: preflight.projectedRisk,
 				intentRevision: preflight.preparation.intent!.revision,
 				intentContentHash: preflight.preparation.intent!.content_hash,
 				bindingDigest: preflight.preparation.digest,
-				gitBaseNotice: `Goal: ${preflight.intent.goal}\nGit base: ${preflight.preparation.git_base_head} (serial Initiative ${plan.initiative_id}: ${plan.queue.length} slice(s))`,
+				gitBaseNotice: this.buildEnrollmentGitBaseNotice(
+					preflight.intent.goal,
+					preflight.preparation.git_base_head,
+					`serial Initiative ${plan.initiative_id}: ${plan.queue.length} slice(s)`,
+				),
 				initiativeSerial: this.buildSerialConfirmationPayload(plan),
 			});
 			this.serialInitiative = {
@@ -211,8 +249,10 @@ export class HostRuntime extends HostRuntimeBase {
 			};
 			try {
 				await this.commitSliceEnrollment(taskId, preflight, gate.confirmation_ref, now, meta.signal);
+				this.persistSerialInitiative();
 			} catch (error) {
 				this.serialInitiative = null;
+				this.persistSerialInitiative();
 				throw error;
 			}
 			return {
@@ -239,12 +279,17 @@ export class HostRuntime extends HostRuntimeBase {
 				bindingDigest: preparation.digest,
 			});
 		} else {
+			this.emitGateWaitNotice("enroll", taskId);
 			const gate = await this.gate("enroll", { ...meta, taskId }, {
 				risk: intent.risk,
 				intentRevision: preparation.intent!.revision,
 				intentContentHash: preparation.intent!.content_hash,
 				bindingDigest: preparation.digest,
-				gitBaseNotice: `Goal: ${intent.goal}\nGit base: ${preparation.git_base_head} (implemented in this workspace)`,
+				gitBaseNotice: this.buildEnrollmentGitBaseNotice(
+					intent.goal,
+					preparation.git_base_head,
+					"implemented in this workspace",
+				),
 			});
 			confirmationRef = gate.confirmation_ref;
 		}
@@ -302,7 +347,7 @@ export class HostRuntime extends HostRuntimeBase {
 		callbacks: SerialInitiativeCallbacks,
 	): Promise<SerialInitiativeRunResult> {
 		const slug = normalizeInitiativeSlug(initiativeId);
-		const live = this.serialInitiative;
+		const live = this.ensureSerialInitiativeLoaded();
 		if (live && !live.halted && live.cursor < live.queue.length) {
 			throw new EnrollmentRehearsalError([
 				`serial_initiative_conflict: active serial session owns ${live.initiative_id}; halt or finish it before starting ${slug}`,
@@ -404,6 +449,7 @@ export class HostRuntime extends HostRuntimeBase {
 			halted: null,
 		};
 		this.serialInitiative = session;
+		this.persistSerialInitiative();
 
 		try {
 			for (let index = 0; index < plan.queue.length; index += 1) {
@@ -521,7 +567,10 @@ export class HostRuntime extends HostRuntimeBase {
 				remaining: [],
 			};
 		} finally {
-			if (this.serialInitiative === session) this.serialInitiative = null;
+			if (this.serialInitiative === session) {
+				this.serialInitiative = null;
+				this.persistSerialInitiative();
+			}
 		}
 	}
 
@@ -786,10 +835,52 @@ export class HostRuntime extends HostRuntimeBase {
 		// Pi Host does after its own settlement. It runs once the mutation's own
 		// try/catch has closed, so observation can never roll the staged intent back
 		// or turn a committed mutation into an exception.
+		this.ensureSerialInitiativeLoaded();
 		if (op === "stop" && this.serialInitiative && this.serialInitiative.queue[this.serialInitiative.cursor]?.task_id === taskId) {
 			this.serialInitiative.halted = { reason: "stopped", task_id: taskId, detail: stopReason(extra.reason) };
+			this.persistSerialInitiative();
 		}
 		return this.withTerminalTracker(taskId, committed);
+	}
+
+	/** Resolve the currently active task id from backend claim or workspace state, or null when idle. */
+	resolveActiveTaskId(): string | null {
+		try {
+			const claim = readBackendClaim(this.cwd);
+			if (claim?.task_id) return claim.task_id;
+		} catch {
+			// Fall back to workspace working pointer.
+		}
+		try {
+			return readWorkspaceStateRaw(this.cwd).state.current_working ?? null;
+		} catch {
+			return null;
+		}
+	}
+
+	/** Resolve the first enrollable Slice task id for an Initiative slug when task_id is omitted. */
+	async resolveInitiativeFirstTaskId(initiativeSlug: string): Promise<string> {
+		const slug = normalizeInitiativeSlug(initiativeSlug);
+		const workspace = realpathSync(this.cwd);
+		let existing = this.ensureSerialInitiativeLoaded();
+		if (existing && (existing.halted || existing.cursor >= existing.queue.length)) {
+			existing = null;
+		}
+		if (existing && existing.initiative_id === slug && existing.workspace === workspace) {
+			const next = existing.queue[existing.cursor];
+			if (next) return next.task_id;
+		}
+		const observation = await observeInitiative(this.cwd, slug);
+		const plan = planSerialInitiativeQueue(this.cwd, observation);
+		if (plan.queue.length === 0) {
+			if (plan.halted_at?.status === "critical_stop") {
+				throw new EnrollmentRehearsalError([
+					`critical_slice_requires_human: critical Slice ${plan.halted_at.slice_id} (${plan.halted_at.task_id}) requires explicit single-task human confirmation`,
+				]);
+			}
+			throw new EnrollmentRehearsalError([plan.halted_at?.reason ?? `Initiative ${slug} has no enrollable non-critical Slice`]);
+		}
+		return plan.queue[0]!.task_id;
 	}
 
 	async previewAuthorization(taskId: string, operation: string, meta: ToolMeta, extra: Record<string, unknown> = {}) {

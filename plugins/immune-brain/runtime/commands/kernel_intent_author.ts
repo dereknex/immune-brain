@@ -9,11 +9,105 @@ import { inspectRoutingPolicy } from "../managed_task_routing_policy";
 import { canonicalDescriptorBytes, expandVerificationShorthand, parseVerificationDescriptor } from "../verification_descriptor";
 import { closeSync, constants as fsConstants, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { INTENT_SIDECAR_PREFIX, errorResult, intentActiveOwner, intentSidecarPath, journalFor, jsonResult, readBoundedStdin, sourceFailure } from "./kernel_core";
+import { INTENT_SIDECAR_PREFIX, StdinInputError, errorResult, intentActiveOwner, intentSidecarPath, journalFor, jsonResult, readBoundedCandidateFile, readBoundedStdin, sourceFailure } from "./kernel_core";
 import type { KernelExecution } from "./kernel_core";
 
+function parseAuthorFlags(args: string[]): {
+	local: boolean;
+	stdin: boolean;
+	fromFile: string | null;
+	nonFlags: string[];
+	error?: KernelExecution;
+} {
+	let local = false;
+	let stdin = false;
+	let fromFile: string | null = null;
+	const nonFlags: string[] = [];
+	const reject = (code: string, message: string): KernelExecution => ({
+		result: errorResult(code, message, 2),
+		journal: journalFor(
+			"intent",
+			null,
+			"rejected",
+			"invalid_command",
+			null,
+			"Run imm-kernel intent author [<path>] [--local] (--from <file> | --stdin) --json.",
+		),
+	});
+	for (let i = 0; i < args.length; i += 1) {
+		const arg = args[i]!;
+		if (arg === "--local") {
+			local = true;
+			continue;
+		}
+		if (arg === "--stdin") {
+			stdin = true;
+			continue;
+		}
+		if (arg === "--json") continue;
+		if (arg === "--from") {
+			const next = args[i + 1];
+			if (!next || next.startsWith("-")) {
+				return {
+					local,
+					stdin,
+					fromFile,
+					nonFlags,
+					error: reject("invalid_command", "imm-kernel intent author --from requires a file path"),
+				};
+			}
+			if (fromFile !== null) {
+				return {
+					local,
+					stdin,
+					fromFile,
+					nonFlags,
+					error: reject("invalid_command", "imm-kernel intent author accepts at most one --from option"),
+				};
+			}
+			fromFile = next;
+			i += 1;
+			continue;
+		}
+		if (arg.startsWith("--from=")) {
+			const value = arg.slice("--from=".length);
+			if (!value) {
+				return {
+					local,
+					stdin,
+					fromFile,
+					nonFlags,
+					error: reject("invalid_command", "imm-kernel intent author --from requires a non-empty file path"),
+				};
+			}
+			if (fromFile !== null) {
+				return {
+					local,
+					stdin,
+					fromFile,
+					nonFlags,
+					error: reject("invalid_command", "imm-kernel intent author accepts at most one --from option"),
+				};
+			}
+			fromFile = value;
+			continue;
+		}
+		if (arg.startsWith("-")) {
+			return {
+				local,
+				stdin,
+				fromFile,
+				nonFlags,
+				error: reject("invalid_command", `unsupported intent author option: ${arg}`),
+			};
+		}
+		nonFlags.push(arg);
+	}
+	return { local, stdin, fromFile, nonFlags };
+}
+
 /**
- * Canonical `imm-kernel intent author [<path>] [--local] --stdin --json`.
+ * Canonical `imm-kernel intent author [<path>] [--local] (--stdin | --from <file>) --json`.
  * Host-neutral TaskIntent draft creation: strict parsing, verification
  * descriptor/shorthand canonicalization, and exclusive no-overwrite creation of
  * one draft (under `docs/plans/` or, with `--local`, untracked under
@@ -21,8 +115,9 @@ import type { KernelExecution } from "./kernel_core";
  * journal, or overwrites.
  */
 export function runIntentAuthor(args: string[], root: string): KernelExecution {
-	const local = args.includes("--local");
-	const nonFlags = args.filter((arg) => !arg.startsWith("-"));
+	const flags = parseAuthorFlags(args);
+	if (flags.error) return flags.error;
+	const { local, stdin, fromFile, nonFlags } = flags;
 	if (local ? nonFlags.length > 1 : nonFlags.length !== 1)
 		return {
 			result: errorResult(
@@ -38,14 +133,14 @@ export function runIntentAuthor(args: string[], root: string): KernelExecution {
 				"rejected",
 				"invalid_command",
 				null,
-				"Run imm-kernel intent author [<path>] [--local] --stdin --json.",
+				"Run imm-kernel intent author [<path>] [--local] (--from <file> | --stdin) --json.",
 			),
 		};
-	if (!args.includes("--stdin"))
+	if (stdin && fromFile !== null)
 		return {
 			result: errorResult(
-				"stdin_required",
-				"imm-kernel intent author requires --stdin for the bounded candidate input",
+				"invalid_command",
+				"imm-kernel intent author --stdin and --from are mutually exclusive",
 				2,
 			),
 			journal: journalFor(
@@ -54,22 +149,23 @@ export function runIntentAuthor(args: string[], root: string): KernelExecution {
 				"rejected",
 				"invalid_command",
 				null,
-				"Run imm-kernel intent author [<path>] [--local] --stdin --json.",
+				"Pass either --from <file> or --stdin, not both.",
 			),
 		};
-	const unsupported = args.filter(
-		(arg) => arg.startsWith("-") && !["--stdin", "--json", "--local"].includes(arg),
-	);
-	if (unsupported.length > 0)
+	if (!stdin && fromFile === null)
 		return {
-			result: errorResult("invalid_command", `unsupported intent author option: ${unsupported[0]}`, 2),
+			result: errorResult(
+				"stdin_required",
+				"imm-kernel intent author requires --stdin or --from <file> for the bounded candidate input",
+				2,
+			),
 			journal: journalFor(
 				"intent",
 				null,
 				"rejected",
 				"invalid_command",
 				null,
-				"Run imm-kernel intent author [<path>] [--local] --stdin --json.",
+				"Run imm-kernel intent author [<path>] [--local] (--from <file> | --stdin) --json.",
 			),
 		};
 	const pathArg = nonFlags[0];
@@ -219,24 +315,40 @@ export function runIntentAuthor(args: string[], root: string): KernelExecution {
 			),
 		};
 
-	// Bounded stdin candidate, then strict parsing.
+	// Bounded stdin or file candidate, then authoring defaults + strict parsing.
 	let candidate: string;
 	try {
-		candidate = readBoundedStdin(INTENT_MAX_BYTES);
+		candidate =
+			fromFile !== null
+				? readBoundedCandidateFile(root, fromFile, INTENT_MAX_BYTES)
+				: readBoundedStdin(INTENT_MAX_BYTES);
 	} catch (error) {
+		const code = error instanceof StdinInputError ? error.code : "candidate_oversize";
+		const message =
+			error instanceof Error ? error.message : String(error);
+		const journalReason =
+			code === "candidate_oversize"
+				? "input_oversize"
+				: code === "invalid_command"
+					? "invalid_command"
+					: "input_invalid";
 		return {
 			result: errorResult(
-				"candidate_oversize",
-				`candidate stdin exceeds the TaskIntent bound: ${error instanceof Error ? error.message : error}`,
-				1,
+				code,
+				code === "candidate_oversize" && fromFile === null
+					? `candidate stdin exceeds the TaskIntent bound: ${message}`
+					: message,
+				code === "invalid_command" ? 2 : 1,
 			),
 			journal: journalFor(
 				"intent",
 				null,
 				"rejected",
-				"input_oversize",
+				journalReason,
 				null,
-				"Reduce the candidate below the TaskIntent byte bound.",
+				fromFile !== null
+					? "Provide a readable regular TaskIntent JSON file within the TaskIntent byte bound."
+					: "Pass --from <file> or pipe a non-empty TaskIntent JSON payload via stdin.",
 			),
 		};
 	}
@@ -260,59 +372,63 @@ export function runIntentAuthor(args: string[], root: string): KernelExecution {
 			),
 		};
 	}
-	// Expand verification shorthands (argv array or metacharacter-free command
-	// string) into canonical verification_descriptor/v2 JSON before strict parse.
+	// Apply authoring defaults (`owner: "user"`, `revision: 1`) when omitted
+	// during authoring only; `parseTaskIntentV1` stays strict for persisted files.
 	let normalizedCandidate: unknown = parsed;
-	if (
-		parsed !== null &&
-		typeof parsed === "object" &&
-		!Array.isArray(parsed) &&
-		Array.isArray((parsed as Record<string, unknown>).acceptance)
-	) {
+	if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
 		const record = parsed as Record<string, unknown>;
-		const expandedAcceptance: unknown[] = [];
-		for (const item of record.acceptance as unknown[]) {
-			if (item !== null && typeof item === "object" && !Array.isArray(item) && Object.hasOwn(item, "verification")) {
-				const itemObj = item as Record<string, unknown>;
-				try {
-					const canonical = canonicalDescriptorBytes(expandVerificationShorthand(itemObj.verification));
-					expandedAcceptance.push({ ...itemObj, verification: canonical });
-				} catch (error) {
-					const message = error instanceof Error ? error.message : String(error);
-					if (message.includes("verification_shorthand_unsafe")) {
+		const withDefaults: Record<string, unknown> = {
+			...record,
+			...(!Object.hasOwn(record, "owner") || record.owner === undefined ? { owner: "user" } : {}),
+			...(!Object.hasOwn(record, "revision") || record.revision === undefined ? { revision: 1 } : {}),
+		};
+		if (Array.isArray(withDefaults.acceptance)) {
+			const expandedAcceptance: unknown[] = [];
+			for (const item of withDefaults.acceptance as unknown[]) {
+				if (item !== null && typeof item === "object" && !Array.isArray(item) && Object.hasOwn(item, "verification")) {
+					const itemObj = item as Record<string, unknown>;
+					try {
+						const canonical = canonicalDescriptorBytes(expandVerificationShorthand(itemObj.verification));
+						expandedAcceptance.push({ ...itemObj, verification: canonical });
+					} catch (error) {
+						const message = error instanceof Error ? error.message : String(error);
+						if (message.includes("verification_shorthand_unsafe")) {
+							return {
+								result: errorResult("verification_shorthand_unsafe", message, 1),
+								journal: journalFor(
+									"intent",
+									null,
+									"rejected",
+									"intent_invalid",
+									null,
+									"Use an argv array, a metacharacter-free command string, or a canonical verification_descriptor/v2 JSON object.",
+								),
+							};
+						}
 						return {
-							result: errorResult("verification_shorthand_unsafe", message, 1),
+							result: errorResult(
+								"intent_invalid",
+								`candidate acceptance verification failed strict verification_descriptor/v2 parsing: ${message}`,
+								1,
+							),
 							journal: journalFor(
 								"intent",
 								null,
 								"rejected",
 								"intent_invalid",
 								null,
-								"Use an argv array, a metacharacter-free command string, or a canonical verification_descriptor/v2 JSON object.",
+								"Fix the reported verification_descriptor/v2 violations and retry.",
 							),
 						};
 					}
-					return {
-						result: errorResult(
-							"intent_invalid",
-							`candidate acceptance verification failed strict verification_descriptor/v2 parsing: ${message}`,
-							1,
-						),
-						journal: journalFor(
-							"intent",
-							null,
-							"rejected",
-							"intent_invalid",
-							null,
-							"Fix the reported verification_descriptor/v2 violations and retry.",
-						),
-					};
+				} else {
+					expandedAcceptance.push(item);
 				}
-			} else {
-				expandedAcceptance.push(item);
 			}
+			normalizedCandidate = { ...withDefaults, acceptance: expandedAcceptance };
+		} else {
+			normalizedCandidate = withDefaults;
 		}
-		normalizedCandidate = { ...record, acceptance: expandedAcceptance };
 	}
 
 	let intent: ReturnType<typeof parseTaskIntentV1>;

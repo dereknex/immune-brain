@@ -1,0 +1,50 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "cross-host-ergonomics-s2-mcp-runtime-and-schema",
+  "owner": "user",
+  "goal": "Implement D2 (S2, U-5, U-7, U-8, CL-2) of docs/specs/cross-host-ergonomics.spec.md: add bin/imm-node and fallback PATH probing in bin/imm-kernel for MCP/hooks across restricted PATHs; allow status({}) without task_id and surface plugin_bundle_stale at top level; complete MCP schemas for next_intent and verdict, support enroll({ initiative_slug }), clarify advance_assurance staging scope, compact status/advance_assurance payloads, and enforce session await recovery in dist/drive.md.",
+  "acceptance": [
+    {
+      "id": "S2-AC1",
+      "assertion": "Source U-5, CL-2; meets D2.1 in docs/specs/cross-host-ergonomics.spec.md. Agreed seams: tests/claude-host-package.test.ts, tests/antigravity-host-package.test.ts, and tests/plugin-package-runtime.test.ts. Positive: bin/imm-node and bin/imm-kernel locate node/bun in fallback install paths under a stripped PATH and hooks/MCP configs invoke the wrapper rather than bare node. Negative: empty PATH with absent fallback runtimes exits 127 with diagnostic naming searched locations, and missing bin/imm-node fails package closure checks.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/claude-host-package.test.ts\",\n      \"tests/antigravity-host-package.test.ts\",\n      \"tests/plugin-package-runtime.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 300000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S2-AC2",
+      "assertion": "Source U-5, U-7, U-8, CL-2; meets D2.2 in docs/specs/cross-host-ergonomics.spec.md. Agreed seam: tests/dual-host-assurance-conformance.test.ts. Positive: MCP status({}) without task_id resolves the active workspace task or returns active_task: null when idle, and compacted status/advance_assurance responses retain required contract fields. Negative: modifying the on-disk bundle yields top-level blocked_by: plugin_bundle_stale with recovery_action on status and refuses non-status authority calls.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/dual-host-assurance-conformance.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 300000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S2-AC3",
+      "assertion": "Source U-7, U-5, CL-2; meets D2.2 and D2.3 in docs/specs/cross-host-ergonomics.spec.md. Agreed seams: tests/dual-host-assurance-conformance.test.ts and tests/claude-host-package.test.ts. Positive: tools/list exposes structured properties/required schemas for next_intent and verdict, enroll({ initiative_slug }) resolves the first queued Slice, advance_assurance documents staging in-scope work, and dist/drive.md directs halting on stale bundle and resuming via session await. Negative: enroll tool description does not instruct pre-staging files.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/dual-host-assurance-conformance.test.ts\",\n      \"tests/claude-host-package.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 300000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S2-AC4",
+      "assertion": "Source U-5, U-7, CL-2; meets D2 in docs/specs/cross-host-ergonomics.spec.md. Positive: TypeScript compilation, Claude MCP bundle check, and bundled docs sync check pass.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun run typecheck && bun scripts/build-claude-plugin.ts --check && bun scripts/sync-dist-docs.ts --check\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 300000,\n    \"max_output_bytes\": 131072\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    ".changeset/cross-host-ergonomics-s2.md",
+    "docs/plans/cross-host-ergonomics-s2-mcp-runtime-and-schema.intent.json",
+    "docs/specs/cross-host-ergonomics.spec.md",
+    "plugins/immune-brain-antigravity/hooks.json",
+    "plugins/immune-brain-antigravity/mcp_config.json",
+    "plugins/immune-brain/.mcp.json",
+    "plugins/immune-brain/bin/imm-kernel",
+    "plugins/immune-brain/bin/imm-node",
+    "plugins/immune-brain/dist/claude/mcp-server.mjs",
+    "plugins/immune-brain/dist/drive.md",
+    "plugins/immune-brain/hooks/hooks.json",
+    "plugins/immune-brain/runtime/host-core/mcp_runtime.ts",
+    "plugins/immune-brain/runtime/host-core/runtime.ts",
+    "scripts/build-antigravity-plugin.ts",
+    "tests/antigravity-host-package.test.ts",
+    "tests/claude-host-package.test.ts",
+    "tests/dual-host-assurance-conformance.test.ts",
+    "tests/plugin-package-runtime.test.ts"
+  ],
+  "risk": "material",
+  "revision": 1
+}

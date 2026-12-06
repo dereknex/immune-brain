@@ -4,7 +4,7 @@ import { parseReviewPacketHandle } from "../plugins/immune-brain/runtime/assuran
 import type { VerdictAuthority } from "../plugins/immune-brain/runtime/assurance/verdict_authority";
 import { afterAll, describe, expect, mock, setDefaultTimeout, spyOn, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -2500,5 +2500,307 @@ describe("MCP host profile", () => {
 			params: { name: "enroll", arguments: { task_id: "profile-task" } },
 		}, claude);
 		expect(reply?.error?.data).toEqual({ reason_code: "correlation_missing", recovery_action: "retry through a fresh native gate in the current Host" });
+	});
+
+	test("status({}) resolves active/idle workspace, surfaces top-level plugin_bundle_stale, enroll({ initiative_slug }) resolves first Slice, and drive.md guides recovery", async () => {
+		const root = mkdtempSync(join(tmpdir(), "dual-host-s2-"));
+		try {
+			const git = (...args: string[]) => {
+				const res = execFileSync("git", args, { cwd: root, encoding: "utf8" });
+				return res;
+			};
+			mkdirSync(join(root, "docs", "plans"), { recursive: true });
+			mkdirSync(join(root, "docs", "initiatives"), { recursive: true });
+			mkdirSync(join(root, ".imm"), { recursive: true });
+			writeFileSync(join(root, ".gitignore"), ".imm/\n");
+			writeFileSync(
+				join(root, "docs", "plans", "s2-init-a.intent.json"),
+				JSON.stringify({
+					contract: "assurance_kernel/task_intent/v1",
+					task_id: "s2-init-a",
+					owner: "user",
+					goal: "Slice A",
+					acceptance: [{ id: "A1", assertion: "ok", verification: JSON.stringify({ contract: "assurance_kernel/verification_descriptor/v2", command: { executable: "sh", argv: ["-c", "true"], cwd: ".", timeout_ms: 60000, max_output_bytes: 65536 }, environment: { prepare: null, writable_paths: [] } }) }],
+					scope_hint: ["a.txt"],
+					risk: "routine",
+					revision: 1,
+				}, null, 2),
+			);
+			writeFileSync(join(root, "docs", "initiatives", "s2-init.md"), "# S2 Init\n\n## S1: Slice A\nTasks:\n- s2-init-a\n");
+			writeFileSync(join(root, "a.txt"), "baseline\n");
+			git("init", "-q");
+			git("config", "user.email", "test@example.com");
+			git("config", "user.name", "Test");
+			git("add", ".");
+			git("commit", "-qm", "init");
+
+			const bundlePath = join(root, "bundle.mjs");
+			writeFileSync(bundlePath, "v1\n");
+			let stale = false;
+			const confirmations: Array<Record<string, unknown>> = [];
+			const mcp = createMcpRuntimeUngated({
+				cwd: root,
+				env: { CLAUDE_CODE_VERSION: "2.1.236" },
+				interactive: true,
+				bundleIdentity: { path: bundlePath, sha256: "abc123456789", stale: () => stale },
+				consumePhaseAdmission: () => ({ entry_token: "tok-1", workspace: realpathSync(root), session_id: "sess-1" }),
+				requestConfirmation: async (input) => {
+					confirmations.push(input as unknown as Record<string, unknown>);
+					return { decision: "accept", requestId: "req-s2-1" };
+				},
+			});
+			await initialize(mcp, { name: "claude-code", version: "2.1.236" });
+
+			// Idle workspace status({}) returns active_task: null.
+			const idleStatus = await mcp.callTool("status", {});
+			expect(idleStatus.active_task).toBeNull();
+			expect(idleStatus.task_id).toBeNull();
+			expect(idleStatus.blocked_by).toBeUndefined();
+
+			// enroll({ initiative_slug }) without task_id resolves the first queued Slice and enrolls it.
+			const enrolled = await mcp.callTool("enroll", { initiative_slug: "s2-init" }, { toolCallId: "enroll-1", admissionId: "enroll-1" });
+			expect(enrolled.state).toBe("enrolled");
+			expect(enrolled.task_id).toBe("s2-init-a");
+			expect(confirmations.length).toBe(1);
+
+			// Active workspace status({}) resolves s2-init-a automatically and summarizes config.agents.profiles.
+			const activeStatus = await mcp.callTool("status", {});
+			expect(activeStatus.task_id).toBe("s2-init-a");
+			expect(activeStatus.active_task).toBe("s2-init-a");
+			const profilesSummary = (activeStatus.config as { agents?: { profiles?: { count?: number; names?: string[]; value?: unknown } } })?.agents?.profiles;
+			expect(profilesSummary?.names).toBeDefined();
+			expect(typeof profilesSummary?.count).toBe("number");
+			expect(profilesSummary?.value).toBeUndefined();
+
+			// Compact advance_assurance omits descriptor_ref/descriptor_digest on passed checks.
+			writeFileSync(join(root, "a.txt"), "updated\n");
+			git("add", "a.txt");
+			const advanced = await mcp.callTool("advance_assurance", { task_id: "s2-init-a" }, { toolCallId: "adv-1", admissionId: "adv-1" }) as {
+				state: string;
+				diagnostics?: Array<{ acceptance_id?: string; outcome?: string; descriptor_ref?: string; descriptor_digest?: string }>;
+			};
+			expect(advanced.state).toBe("completed");
+			const passedDiag = advanced.diagnostics?.find((d) => d.acceptance_id === "A1" && d.outcome === "passed");
+			expect(passedDiag).toBeDefined();
+			expect(passedDiag?.descriptor_ref).toBeUndefined();
+			expect(passedDiag?.descriptor_digest).toBeUndefined();
+
+			// Stale bundle surfaces top-level blocked_by & recovery_action on status({}) and blocks authority calls.
+			stale = true;
+			const staleStatus = await mcp.callTool("status", {});
+			expect(staleStatus.blocked_by).toBe("plugin_bundle_stale");
+			expect(typeof staleStatus.recovery_action).toBe("string");
+			expect(staleStatus.warnings).toContainEqual(expect.objectContaining({ code: "plugin_bundle_stale" }));
+			await expect(mcp.callTool("advance_assurance", { task_id: "s2-init-a" })).rejects.toThrow("bundle");
+
+			const driveDoc = readFileSync(resolve(import.meta.dir, "../plugins/immune-brain/dist/drive.md"), "utf8");
+			expect(driveDoc).toContain("plugin_bundle_stale");
+			expect(driveDoc).toContain("imm-kernel session await");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("enroll emits pre-gate waiting notice, upstream-ahead advisory when ahead, and status pre-projects risk_floor presence", async () => {
+		const root = mkdtempSync(join(tmpdir(), "dual-host-s3-"));
+		const remote = mkdtempSync(join(tmpdir(), "dual-host-s3-remote-"));
+		try {
+			const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+			execFileSync("git", ["init", "--bare", "-q", "-b", "main"], { cwd: remote });
+			mkdirSync(join(root, "docs", "plans"), { recursive: true });
+			writeFileSync(join(root, ".gitignore"), ".imm/\n");
+			writeFileSync(join(root, "a.txt"), "base\n");
+			git("init", "-q", "-b", "main");
+			git("config", "user.email", "test@example.com");
+			git("config", "user.name", "Test");
+			git("add", ".");
+			git("commit", "-qm", "base");
+			git("remote", "add", "origin", remote);
+			git("push", "-u", "-q", "origin", "main");
+
+			// Add one unmerged local commit ahead of origin/main and a material TaskIntent.
+			writeFileSync(
+				join(root, "docs", "plans", "s3-notice-task.intent.json"),
+				JSON.stringify({
+					contract: "assurance_kernel/task_intent/v1",
+					task_id: "s3-notice-task",
+					owner: "user",
+					goal: "Notice test",
+					acceptance: [{ id: "A1", assertion: "ok", verification: JSON.stringify({ contract: "assurance_kernel/verification_descriptor/v2", command: { executable: "sh", argv: ["-c", "true"], cwd: ".", timeout_ms: 60000, max_output_bytes: 65536 }, environment: { prepare: null, writable_paths: [] } }) }],
+					scope_hint: ["a.txt"],
+					risk: "material",
+					revision: 1,
+				}, null, 2),
+			);
+			git("add", "docs/plans/s3-notice-task.intent.json");
+			git("commit", "-qm", "local ahead commit");
+
+			const events: string[] = [];
+			const notices: Array<{ gitBaseNotice?: string }> = [];
+			const mcp = createMcpRuntimeUngated({
+				cwd: root,
+				env: { CLAUDE_CODE_VERSION: "2.1.236" },
+				interactive: true,
+				onGateWait: (notice) => {
+					events.push(`wait:${notice.operation}:${notice.task_id}`);
+				},
+				consumePhaseAdmission: () => ({ entry_token: "tok-s3", workspace: realpathSync(root), session_id: "sess-s3" }),
+				requestConfirmation: async (input) => {
+					events.push(`confirm:${input.operation}:${input.taskId}`);
+					notices.push({ gitBaseNotice: input.gitBaseNotice });
+					return { decision: "accept", requestId: "req-s3-1" };
+				},
+			});
+			await initialize(mcp, { name: "claude-code", version: "2.1.236" });
+
+			const statusWithoutFloor = await mcp.callTool("status", {});
+			expect(statusWithoutFloor.risk_floor).toEqual({ present: false, path: ".imm/risk-floor.json" });
+
+			await mcp.callTool("enroll", { task_id: "s3-notice-task" }, { toolCallId: "enroll-s3", admissionId: "enroll-s3" });
+			expect(events).toEqual([
+				"wait:enroll:s3-notice-task",
+				"confirm:enroll:s3-notice-task",
+			]);
+			expect(notices[0]?.gitBaseNotice).toContain("1 commit(s) ahead of origin/main");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+			rmSync(remote, { recursive: true, force: true });
+		}
+	});
+
+	test("persisted serialInitiative rehydrates across HostRuntime reload and halts fail-closed on hash drift, critical floor, or stop (S5-AC2)", async () => {
+		const setupSerialRepo = (slug: string, bScope: string, withCriticalFloor = false) => {
+			const root = mkdtempSync(join(tmpdir(), `dual-host-s5-${slug}-`));
+			const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+			mkdirSync(join(root, "docs", "plans"), { recursive: true });
+			mkdirSync(join(root, "docs", "initiatives"), { recursive: true });
+			mkdirSync(join(root, "critical"), { recursive: true });
+			writeFileSync(join(root, ".gitignore"), ".imm/\n");
+			const descriptor = JSON.stringify({
+				contract: "assurance_kernel/verification_descriptor/v2",
+				command: { executable: "sh", argv: ["-c", "true"], cwd: ".", timeout_ms: 60000, max_output_bytes: 65536 },
+				environment: { prepare: null, writable_paths: [] },
+			});
+			const writeIntent = (taskId: string, goal: string, scope: string) => {
+				writeFileSync(
+					join(root, "docs", "plans", `${taskId}.intent.json`),
+					JSON.stringify({
+						contract: "assurance_kernel/task_intent/v1",
+						task_id: taskId,
+						owner: "user",
+						goal,
+						acceptance: [{ id: "A1", assertion: "ok", verification: descriptor }],
+						scope_hint: [scope],
+						risk: "routine",
+						revision: 1,
+					}, null, 2),
+				);
+			};
+			writeIntent(`${slug}-a`, "Slice A", "a.txt");
+			writeIntent(`${slug}-b`, "Slice B", bScope);
+			writeFileSync(
+				join(root, "docs", "initiatives", `${slug}.md`),
+				`# ${slug}\n\n## S1: Slice A\nTasks:\n- ${slug}-a\n\n## S2: Slice B\nTasks:\n- ${slug}-b\n`,
+			);
+			writeFileSync(join(root, "a.txt"), "base-a\n");
+			writeFileSync(join(root, bScope), "base-b\n");
+			if (withCriticalFloor) {
+				mkdirSync(join(root, ".imm"), { recursive: true });
+				writeFileSync(join(root, ".imm/risk-floor.json"), JSON.stringify({ contract: "assurance_kernel/risk_floor/v1", critical: { paths: ["critical"] } }));
+			}
+			git("init", "-q");
+			git("config", "user.email", "test@example.com");
+			git("config", "user.name", "Test");
+			git("add", ".");
+			git("commit", "-qm", "init");
+
+			const confirmations: Array<Record<string, unknown>> = [];
+			const openRuntime = async () => {
+				const mcp = createMcpRuntimeUngated({
+					cwd: root,
+					env: { CLAUDE_CODE_VERSION: "2.1.236" },
+					interactive: true,
+					consumePhaseAdmission: () => ({ entry_token: `tok-${slug}`, workspace: realpathSync(root), session_id: `sess-${slug}` }),
+					requestConfirmation: async (input) => {
+						confirmations.push(input as unknown as Record<string, unknown>);
+						return { decision: "accept", requestId: `req-${slug}-${confirmations.length}` };
+					},
+				});
+				await initialize(mcp, { name: "claude-code", version: "2.1.236" });
+				return mcp;
+			};
+			return { root, git, writeIntent, confirmations, openRuntime };
+		};
+
+		// 1) Positive reload continuity + explicit stop halt persistence.
+		const s1 = setupSerialRepo("s5c", "b.txt");
+		try {
+			const mcp1 = await s1.openRuntime();
+			const enrolledA = await mcp1.callTool("enroll", { initiative_slug: "s5c" }, { toolCallId: "e1", admissionId: "e1" });
+			expect(enrolledA.state).toBe("enrolled");
+			expect(enrolledA.task_id).toBe("s5c-a");
+			expect(s1.confirmations).toHaveLength(1);
+			const persistedPath = join(s1.root, ".imm/state/serial-initiative.json");
+			expect(existsSync(persistedPath)).toBe(true);
+
+			writeFileSync(join(s1.root, "a.txt"), "updated-a\n");
+			s1.git("add", "a.txt");
+			const advA = await mcp1.callTool("advance_assurance", { task_id: "s5c-a" }, { toolCallId: "a1", admissionId: "a1" });
+			expect(advA.state).toBe("completed");
+			expect((advA.serial_initiative as { cursor?: number } | undefined)?.cursor).toBe(1);
+
+			// Reload HostRuntime: s5c-b enrolls under upfront confirmation with 0 additional confirmations.
+			const mcp2 = await s1.openRuntime();
+			const enrolledB = await mcp2.callTool("enroll", { initiative_slug: "s5c" }, { toolCallId: "e2", admissionId: "e2" });
+			expect(enrolledB.state).toBe("enrolled");
+			expect(enrolledB.task_id).toBe("s5c-b");
+			expect(s1.confirmations).toHaveLength(1);
+
+			// Explicit stop persists halted: { reason: "stopped" } so reloaded runtime does not continue s5c-b.
+			const stoppedB = await mcp2.callTool("stop", { task_id: "s5c-b", reason: "pause queue" }, { toolCallId: "s1", admissionId: "s1" }) as { record?: { lifecycle?: string } };
+			expect(stoppedB.record?.lifecycle).toBe("stopped");
+			expect(JSON.parse(readFileSync(persistedPath, "utf8")).halted).toMatchObject({ reason: "stopped", task_id: "s5c-b" });
+		} finally {
+			rmSync(s1.root, { recursive: true, force: true });
+		}
+
+		// 2) Negative: intent_content_hash drift after reload halts fail-closed.
+		const s2 = setupSerialRepo("s5d", "b.txt");
+		try {
+			const mcp1 = await s2.openRuntime();
+			await mcp1.callTool("enroll", { initiative_slug: "s5d" }, { toolCallId: "e1", admissionId: "e1" });
+			writeFileSync(join(s2.root, "a.txt"), "updated-a\n");
+			s2.git("add", "a.txt");
+			expect((await mcp1.callTool("advance_assurance", { task_id: "s5d-a" }, { toolCallId: "a1", admissionId: "a1" })).state).toBe("completed");
+
+			s2.writeIntent("s5d-b", "Mutated Goal", "b.txt");
+			s2.git("add", "docs/plans/s5d-b.intent.json");
+			s2.git("commit", "-qm", "mutate b intent");
+			const mcp2 = await s2.openRuntime();
+			await expect(mcp2.callTool("enroll", { initiative_slug: "s5d" }, { toolCallId: "e2", admissionId: "e2" })).rejects.toThrow("changed after upfront serial Initiative confirmation");
+			expect(JSON.parse(readFileSync(join(s2.root, ".imm/state/serial-initiative.json"), "utf8")).halted).toMatchObject({ reason: "enrollment_refused", task_id: "s5d-b" });
+		} finally {
+			rmSync(s2.root, { recursive: true, force: true });
+		}
+
+		// 3) Negative: critical slice escalates and halts fail-closed on reload if risk floor changes.
+		const s3 = setupSerialRepo("s5k", "critical/k.txt", false);
+		try {
+			const mcp1 = await s3.openRuntime();
+			await mcp1.callTool("enroll", { initiative_slug: "s5k" }, { toolCallId: "e1", admissionId: "e1" });
+			writeFileSync(join(s3.root, "a.txt"), "updated-a\n");
+			s3.git("add", "a.txt");
+			expect((await mcp1.callTool("advance_assurance", { task_id: "s5k-a" }, { toolCallId: "a1", admissionId: "a1" })).state).toBe("completed");
+
+			mkdirSync(join(s3.root, ".imm"), { recursive: true });
+			writeFileSync(join(s3.root, ".imm/risk-floor.json"), JSON.stringify({ contract: "assurance_kernel/risk_floor/v1", critical: { paths: ["critical"] } }));
+			s3.git("add", "-f", ".imm/risk-floor.json");
+			s3.git("commit", "-qm", "add critical floor");
+			const mcp2 = await s3.openRuntime();
+			await expect(mcp2.callTool("enroll", { initiative_slug: "s5k" }, { toolCallId: "e2", admissionId: "e2" })).rejects.toThrow("critical_slice_requires_human");
+			expect(JSON.parse(readFileSync(join(s3.root, ".imm/state/serial-initiative.json"), "utf8")).halted).toMatchObject({ reason: "critical_slice", task_id: "s5k-b" });
+		} finally {
+			rmSync(s3.root, { recursive: true, force: true });
+		}
 	});
 });

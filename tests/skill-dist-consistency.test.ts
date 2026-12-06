@@ -416,4 +416,77 @@ describe("skill dist consistency", () => {
 			}
 		}
 	});
+
+	test("packaged skill, dist, and role-prompt contracts contain no repo-root path leaks, Pi-only skill loaders, or broken relative links", () => {
+		const pluginRoot = resolve(ROOT, "plugins/immune-brain");
+		const findPackagedPathLeaks = (filePath: string, text: string): string[] => {
+			const issues: string[] = [];
+			if (text.includes("plugins/immune-brain/")) {
+				issues.push(`${filePath}: leaks repo-root path plugins/immune-brain/`);
+			}
+			const relToPlugin = relative(pluginRoot, filePath).split(sep).join("/");
+			if (relToPlugin.startsWith("skills/") && text.includes("imm_kernel_canary")) {
+				issues.push(`${filePath}: leaks Pi-only tool name imm_kernel_canary in shared skill loader`);
+			}
+			for (const match of text.matchAll(/\[[^\]]+\]\(([^)\s]+)\)/g)) {
+				const target = match[1]!;
+				if (/^(?:https?:|mailto:|#)/.test(target)) continue;
+				const [targetPath] = target.split("#");
+				if (!targetPath) continue;
+				const resolved = resolve(dirname(filePath), targetPath);
+				const rel = relative(pluginRoot, resolved);
+				if (rel.startsWith("..") || !existsSync(resolved)) {
+					issues.push(`${filePath}: unresolved or escaping link target ${target}`);
+				}
+			}
+			for (const match of text.matchAll(/`([^`\n]+)`/g)) {
+				const token = match[1]!.trim().split(/\s+/)[0] ?? "";
+				if (/^(?:\.\.\/)+skills\//.test(token)) {
+					const resolved = resolve(dirname(filePath), token);
+					const rel = relative(pluginRoot, resolved);
+					if (rel.startsWith("..") || !existsSync(resolved)) {
+						issues.push(`${filePath}: unresolved relative script path ${token}`);
+					}
+				}
+			}
+			return issues;
+		};
+
+		const targets = [
+			...listFiles(SKILLS_DIR).filter((p) => p.endsWith(".md")),
+			...readdirSync(DIST_DIR, { withFileTypes: true })
+				.filter((d) => d.isFile() && d.name.endsWith(".md"))
+				.map((d) => join(DIST_DIR, d.name)),
+			...listFiles(join(DIST_DIR, "role-prompts")).filter((p) => p.endsWith(".md")),
+		];
+		const actualIssues = targets.flatMap((file) => findPackagedPathLeaks(file, read(file)));
+		expect(actualIssues).toEqual([]);
+
+		// Explicit ./docs/reference/ anchors on draw-up and drive packaged contracts.
+		const drawUp = read(join(DIST_DIR, "draw-up.md"));
+		expect(drawUp).toContain("./docs/reference/planning-quality-gate.md");
+		expect(drawUp).toContain("./docs/reference/subagent-dispatch-protocol.md");
+		const drive = read(join(DIST_DIR, "drive.md"));
+		expect(drive).toContain("./docs/reference/subagent-dispatch-protocol.md#authorization-authority");
+
+		// Negative controls: catch repo-root path leaks, broken relative links, and Pi-only tool leakage.
+		expect(
+			findPackagedPathLeaks(
+				join(DIST_DIR, "fix-pr.md"),
+				"Run `plugins/immune-brain/skills/fix-pr/scripts/imm-pr-diag <PR>`",
+			).some((msg) => msg.includes("plugins/immune-brain/")),
+		).toBe(true);
+		expect(
+			findPackagedPathLeaks(
+				join(DIST_DIR, "draw-up.md"),
+				"Check [gate](./docs/reference/nonexistent-gate.md) first.",
+			).some((msg) => msg.includes("nonexistent-gate.md")),
+		).toBe(true);
+		expect(
+			findPackagedPathLeaks(
+				join(SKILLS_DIR, "drive/SKILL.md"),
+				"Verify via `imm_kernel_canary` `status` first.",
+			).some((msg) => msg.includes("imm_kernel_canary")),
+		).toBe(true);
+	});
 });

@@ -25,6 +25,7 @@ import { bindRun, decideRunContinuation, scopedSourceDigest,
 	type ReviewContinuationState, type RunContinuationState } from "../assurance/run_continuation";
 import { digestOfReviewerBytes } from "../assurance/review_mediation";
 import { appendPrivate, cacheDir, ensurePrivateDir, ownedByUs, readPrivate, sessionHash } from "./private_file";
+import { readPersistedSerialInitiative } from "./runtime_base";
 
 const NATIVE_OPERATIONS = new Set(["enroll", "request_authorization", "approve_breaking_intent_revision", "request_stop", "stop"]);
 const SUSPENDED_REVIEW_OPERATIONS = new Set(["advance_assurance", "submit_review", "submit_verification"]);
@@ -300,6 +301,22 @@ export async function applyRunContinuationEvent(host: RunContinuationHost, root:
 			return { kind: "none" };
 		}
 		const response = event.response;
+		if (
+			event.operation === "enroll"
+			&& response?.state === "enrolled"
+			&& correlated.task_id
+			&& metadata.state
+			&& correlated.task_id !== metadata.state.binding.task_id
+		) {
+			const previous = await projectTaskStatus(workspace, metadata.state.binding.task_id);
+			if (!previous.claim || previous.projection.lifecycle === "done" || previous.projection.lifecycle === "stopped") {
+				const enrolled = await projectTaskStatus(workspace, correlated.task_id);
+				if (!enrolled.error && enrolled.claim?.task_id === correlated.task_id && enrolled.projection.lifecycle === "active" && enrolled.projection.run_id) {
+					metadata.state = bindRun({ kind: "task", workspace, session_id: sessionId, task_id: correlated.task_id, run_id: enrolled.projection.run_id });
+					clearReviewTracking(metadata);
+				}
+			}
+		}
 		if (!metadata.state && correlated.task_id && (event.operation === "status" || event.operation === "enroll")) {
 			const status = await projectTaskStatus(workspace, correlated.task_id);
 			if (!status.error && status.claim?.task_id === correlated.task_id && status.projection.lifecycle === "active" && status.projection.run_id)
@@ -413,8 +430,22 @@ export async function applyRunContinuationEvent(host: RunContinuationHost, root:
 		recovery_action: metadata.recovery_action ?? undefined };
 	const decision = decideRunContinuation(metadata.state, observation);
 	if (decision.action === "unbound" || decision.action === "settled") {
-		// A terminal bound run spends its entry token; the next run needs a new literal entry.
-		if (decision.action === "settled") host.revoke_entry(sessionId);
+		if (decision.action === "settled") {
+			const serial = readPersistedSerialInitiative(workspace);
+			const nextSlice = serial && !serial.halted && serial.cursor < serial.queue.length
+				? serial.queue[serial.cursor]
+				: null;
+			if (nextSlice && nextSlice.task_id !== taskId && (nextSlice.risk as string) !== "critical") {
+				drop(host, statePath(host, sessionId, root), root);
+				return {
+					kind: "continue",
+					label: nextSlice.task_id,
+					next_action: `Slice ${taskId} settled; enroll next queued serial Initiative slice ${nextSlice.task_id} (initiative ${serial!.initiative_id}) to continue.`,
+				};
+			}
+			// A terminal bound run spends its entry token; the next run needs a new literal entry.
+			host.revoke_entry(sessionId);
+		}
 		drop(host, statePath(host, sessionId, root), root);
 		return { kind: "none" };
 	}

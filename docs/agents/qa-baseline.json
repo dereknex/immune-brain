@@ -23,6 +23,23 @@
           "writable_paths": ["node_modules"]
         }
       }
+    },
+    {
+      "id": "sync-dist-docs",
+      "verification": {
+        "contract": "assurance_kernel/verification_descriptor/v2",
+        "command": {
+          "executable": "bun",
+          "argv": ["scripts/sync-dist-docs.ts", "--check"],
+          "cwd": ".",
+          "timeout_ms": 120000,
+          "max_output_bytes": 196608
+        },
+        "environment": {
+          "prepare": null,
+          "writable_paths": []
+        }
+      }
     }
   ]
 }

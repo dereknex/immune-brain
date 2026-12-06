@@ -13,7 +13,7 @@
 // retire-process-review-transport D1, D2; Spec review-transport-herdr-core D1).
 
 import { execFileSync } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -386,6 +386,42 @@ function sessionSpec(transport: ReviewTransport, label: string, input: {
 	};
 }
 
+export const SESSION_OUTPUT_TAIL_MAX_CHARS = 512;
+
+function boundedSessionOutputTail(raw: unknown): string | null {
+	if (typeof raw !== "string") return null;
+	const cleaned = raw
+		.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
+		.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "")
+		.replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g, "")
+		.replace(/\s+/g, " ")
+		.trim();
+	if (!cleaned) return null;
+	return cleaned.length <= SESSION_OUTPUT_TAIL_MAX_CHARS
+		? cleaned
+		: `...${cleaned.slice(-(SESSION_OUTPUT_TAIL_MAX_CHARS - 3))}`;
+}
+
+function readBoundedSiblingOutputTail(awaitRecord: string): string | null {
+	const outputFile = join(dirname(awaitRecord), "session-output.txt");
+	let fd: number | undefined;
+	try {
+		fd = openSync(outputFile, constants.O_RDONLY);
+		const size = fstatSync(fd).size;
+		if (size <= 0) return null;
+		const chunkBytes = Math.min(size, 8192);
+		const buffer = Buffer.alloc(chunkBytes);
+		readSync(fd, buffer, 0, chunkBytes, size - chunkBytes);
+		return boundedSessionOutputTail(buffer.toString("utf8"));
+	} catch {
+		return null;
+	} finally {
+		if (fd !== undefined) {
+			try { closeSync(fd); } catch { /* ignore close error */ }
+		}
+	}
+}
+
 /**
  * What the Parent's recorded `await` says about a session that has not written its
  * receipt. It `ended` when its process is gone (`exited`) or the agent stopped
@@ -393,17 +429,29 @@ function sessionSpec(transport: ReviewTransport, label: string, input: {
  * waits on a dialog the user answers in its tab, so the round stays open. A missing
  * record, a `timeout`, lost events or a refusal claim nothing, so the round keeps waiting.
  */
-type SessionAwaitOutcome = { ended: string } | { blocked: true } | null;
+type SessionAwaitOutcome =
+	| { ended: string; idle: boolean; outputTail: string | null }
+	| { blocked: true }
+	| null;
 
 function sessionAwaitOutcome(awaitRecord: string): SessionAwaitOutcome {
 	let record: unknown;
 	try { record = JSON.parse(readFileSync(awaitRecord, "utf8")); } catch { return null; }
 	if (!record || typeof record !== "object") return null;
-	const { ok, transition, state } = record as { ok?: unknown; transition?: unknown; state?: unknown };
+	const { ok, transition, state, output_tail, scrollback_tail, output } = record as {
+		ok?: unknown;
+		transition?: unknown;
+		state?: unknown;
+		output_tail?: unknown;
+		scrollback_tail?: unknown;
+		output?: unknown;
+	};
 	if (ok !== true) return null;
-	if (transition === "exited") return { ended: `exited, state ${typeof state === "string" ? state : "unknown"}` };
+	const outputTail = boundedSessionOutputTail(output_tail ?? scrollback_tail ?? output) ?? readBoundedSiblingOutputTail(awaitRecord);
+	if (transition === "exited") return { ended: `exited, state ${typeof state === "string" ? state : "unknown"}`, idle: false, outputTail };
 	if (transition !== "changed") return null;
-	if (state === "idle" || state === "done") return { ended: `changed, state ${state}` };
+	if (state === "idle") return { ended: "changed, state idle", idle: true, outputTail };
+	if (state === "done") return { ended: "changed, state done", idle: false, outputTail };
 	return state === "blocked" ? { blocked: true } : null;
 }
 
@@ -415,8 +463,15 @@ function sessionPending(outcome: SessionAwaitOutcome, role: "reviewer" | "verifi
 }
 
 /** The reason a session that ended without its receipt releases its round (D8). */
-function sessionAborted(code: string, ended: string): string {
-	return `${code}: the session ended (${ended}) without submitting its receipt; inspect its tab for a denied or failed tool call before dispatching another session`;
+function sessionAborted(code: string, outcome: { ended: string; idle: boolean; outputTail: string | null }): string {
+	const codeLabel = outcome.idle ? `${code} (session_idle_without_result)` : code;
+	const tailNote = outcome.outputTail
+		? ` output_tail=${JSON.stringify(outcome.outputTail)}`
+		: outcome.idle
+			? " output_tail=(none recorded; run `imm-kernel session read <handle> --source scrollback`)"
+			: "";
+	const resendGuard = outcome.idle ? " (do not auto-resend without inspecting output)" : "";
+	return `${codeLabel}: the session ended (${outcome.ended}) without submitting its receipt; inspect its tab for a denied or failed tool call before dispatching another session${resendGuard}${tailNote}`;
 }
 
 /** The one sentence that turns any role instruction into a file-only receipt on Pi (D2). */
@@ -593,7 +648,7 @@ export class CliReviewHost implements AssuranceHostPort {
 			const outcome = sessionAwaitOutcome(owned.awaitRecord);
 			if (outcome && "ended" in outcome)
 				return { ok: false, release: true,
-					reason: sessionAborted("verification_session_aborted", outcome.ended) };
+					reason: sessionAborted("verification_session_aborted", outcome) };
 			return { ok: false, release: false, reason: sessionPending(outcome, "verifier", "submit_verification") };
 		}
 		// The session's file is the authority channel, so it must be strict JSON (D2).
@@ -698,7 +753,7 @@ export class CliReviewHost implements AssuranceHostPort {
 			const outcome = sessionAwaitOutcome(reservation.awaitRecord);
 			if (outcome && "ended" in outcome)
 				return { ok: false, release: true,
-					reason: sessionAborted("review_session_aborted", outcome.ended) };
+					reason: sessionAborted("review_session_aborted", outcome) };
 			return { ok: false, release: false, reason: sessionPending(outcome, "reviewer", "submit_review") };
 		}
 		// The session's file is the authority channel, so it must be strict JSON (D2).

@@ -357,6 +357,12 @@ export default function (
 				const startGen = runtime.coordinator.sessionGenerationValue();
 				activeAuthorizeCalls.set(toolCallId, { ctx, startGen });
 				try {
+					onUpdate?.(
+						toolResult(
+							`Awaiting native Enrollment confirmation for ${taskId}...`,
+							{ state: "awaiting_native_confirmation", operation: action.op, task_id: taskId },
+						),
+					);
 					const enrolled = await runtime.enroll(taskId, {
 						sessionId: piSessionId(ctx),
 						toolCallId,

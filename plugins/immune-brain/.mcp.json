@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "immune-brain": {
-      "command": "node",
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/imm-node",
       "args": ["${CLAUDE_PLUGIN_ROOT}/dist/claude/mcp-server.mjs"]
     }
   }

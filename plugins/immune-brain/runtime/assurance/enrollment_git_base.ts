@@ -20,3 +20,54 @@ export function inspectEnrollmentGitBase(root: string): EnrollmentGitBase {
 		throw new Error("Enrollment Git HEAD is invalid; only an absent branch is read as unborn");
 	return { state: "unborn", branch };
 }
+
+export interface UpstreamDivergence {
+	upstream_ref: string;
+	ahead_commits: number;
+	notice: string;
+}
+
+/**
+ * Read-only upstream divergence probe for Enrollment advisory notices.
+ * Resolves `@{u}` first, then `refs/remotes/origin/HEAD`, and returns `null`
+ * silently when unborn, detached, absent, or not ahead.
+ */
+export function inspectUpstreamDivergence(root: string): UpstreamDivergence | null {
+	const headCheck = spawnSync("git", ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], {
+		cwd: root,
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	if (headCheck.status !== 0) return null;
+
+	const readRef = (args: string[]): string | null => {
+		const res = spawnSync("git", args, {
+			cwd: root,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		if (res.status !== 0) return null;
+		const ref = res.stdout.trim();
+		return ref || null;
+	};
+
+	const upstreamRef =
+		readRef(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]) ??
+		readRef(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+	if (!upstreamRef) return null;
+
+	const countRes = spawnSync("git", ["rev-list", "--count", `${upstreamRef}..HEAD`], {
+		cwd: root,
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	if (countRes.status !== 0) return null;
+	const ahead = Number(countRes.stdout.trim());
+	if (!Number.isSafeInteger(ahead) || ahead <= 0) return null;
+
+	return {
+		upstream_ref: upstreamRef,
+		ahead_commits: ahead,
+		notice: `Advisory: local HEAD is ${ahead} commit(s) ahead of ${upstreamRef} (unmerged local commits exist on this branch)`,
+	};
+}
