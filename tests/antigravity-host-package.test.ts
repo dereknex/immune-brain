@@ -244,24 +244,33 @@ describe("Antigravity configured executable paths (AC2)", () => {
 		expect(existsSync(join(workspace, ".imm"))).toBe(false);
 	}, 120_000);
 
-	it("resolves the MCP bundle through PLUGIN_ROOT interpolation and answers initialize", () => {
+	it("launches the MCP server the way agy does: literal command, PLUGIN_ROOT expanded only in args", () => {
 		const copy = relocate();
 		const server = JSON.parse(readFileSync(join(copy, "mcp_config.json"), "utf8")).mcpServers["immune-brain"];
-		expect(server.command).toBe("${PLUGIN_ROOT}/bin/imm-node");
-		expect(server.args).toEqual(["${PLUGIN_ROOT}/dist/antigravity/mcp-server.mjs"]);
-		const cmd = server.command.replace("${PLUGIN_ROOT}", copy);
-		const bundle = server.args[0].replace("${PLUGIN_ROOT}", copy);
-		expect(existsSync(cmd)).toBe(true);
-		expect(existsSync(bundle)).toBe(true);
+		// agy exec()s `command` verbatim and substitutes ${PLUGIN_ROOT} only inside `args`.
+		expect(server.command).not.toContain("${");
+		expect(server.command).toBe("/bin/sh");
+		expect(server.args).toEqual(["${PLUGIN_ROOT}/bin/imm-node", "${PLUGIN_ROOT}/dist/antigravity/mcp-server.mjs"]);
+		const args = (server.args as string[]).map((arg) => arg.replaceAll("${PLUGIN_ROOT}", copy));
+		for (const arg of args) expect(existsSync(arg)).toBe(true);
 		const nodeBin = Bun.which("node");
 		expect(nodeBin).toBeTruthy();
-		const run = spawnSync(cmd, [bundle], {
+		const run = spawnSync(server.command, args, {
 			env: { ...isolatedEnv(), PATH: "/usr/bin:/bin", IMM_RUNTIME_FALLBACK_DIRS: dirname(nodeBin!) },
 			input: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) + "\n",
 			encoding: "utf8",
 		});
 		expect(run.status).toBe(0);
 		expect(JSON.parse(run.stdout.split("\n")[0]).id).toBe(1);
+	});
+
+	it("rejects an MCP command that relies on variable expansion agy does not perform", () => {
+		const copy = relocate();
+		const path = join(copy, "mcp_config.json");
+		const config = JSON.parse(readFileSync(path, "utf8"));
+		config.mcpServers["immune-brain"].command = "${PLUGIN_ROOT}/bin/imm-node";
+		writeFileSync(path, JSON.stringify(config));
+		expect(artifactClosureErrors(copy)).toContain("MCP server immune-brain: command must not contain a ${...} variable");
 	});
 
 	it("fails the launch, rather than passing, when the bundle or wrapper is removed", () => {

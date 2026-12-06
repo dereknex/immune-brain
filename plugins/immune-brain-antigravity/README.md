@@ -62,7 +62,9 @@ not certified.
 ## Hooks and MCP
 
 Hook commands run from the plugin directory (`node "./dist/antigravity/mcp-server.mjs" --hook`)
-and need no `PLUGIN_ROOT`. The MCP server is resolved with `${PLUGIN_ROOT}`.
+and need no `PLUGIN_ROOT`. The MCP server is resolved with `${PLUGIN_ROOT}`, which `agy`
+expands only inside `args`: `command` stays the fixed `/bin/sh` (the MCP process may lack
+`node` on its `PATH`), and the `bin/imm-node` wrapper path is passed as its first argument.
 
 ### Managed native gates
 
