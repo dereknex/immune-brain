@@ -1,5 +1,11 @@
 # Changelog
 
+## 12.2.2
+
+### Patch Changes
+
+- [#616](https://github.com/dereknex/immune-brain/pull/616) [`7d9adde`](https://github.com/dereknex/immune-brain/commit/7d9addeaedcfa81a223878490eee7203e8045090) Thanks [@dereknex](https://github.com/dereknex)! - Fix the Antigravity MCP server failing to load (`fork/exec ${PLUGIN_ROOT}/bin/imm-node: no such file or directory`): `agy` expands `${PLUGIN_ROOT}` only inside MCP `args`, so `mcp_config.json` now launches the fixed `/bin/sh` command with the `bin/imm-node` wrapper path as its first argument, and the artifact closure check rejects a variable in an MCP `command`.
+
 ## 12.2.1
 
 ### Patch Changes
