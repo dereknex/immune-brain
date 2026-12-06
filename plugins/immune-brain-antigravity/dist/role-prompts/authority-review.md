@@ -201,6 +201,8 @@ hold:
    `git --no-pager grep -n -F -e <identifier> <review_commit> -- <bundle_path>`
    finds none of the retired identifiers the acceptance prohibits.
 
+When the brief separates `source_paths` and `derived_paths`, inspect `source_paths` first and prefer `declared derived-bundle proof` for every `derived_paths` entry backed by `docs/agents/derived-files.json` and a passing QA `check` instead of reading large generated diffs; when the brief states `.imm/risk-floor.json` is absent, do not attempt to read that file.
+
 Before listing a path proven this way in `approval.inspected_paths`, name
 `whole-file deletion proof` and/or `declared derived-bundle proof` in
 `approval.summary`. When any step cannot be proved, including through truncated

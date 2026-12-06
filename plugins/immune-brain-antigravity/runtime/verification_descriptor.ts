@@ -121,7 +121,7 @@ export function parseVerificationDescriptor(text: string): VerificationDescripto
 
 export const VERIFICATION_SHORTHAND_DEFAULTS = {
 	cwd: ".",
-	timeout_ms: 60_000,
+	timeout_ms: 180_000,
 	max_output_bytes: 65_536,
 	environment: { prepare: null, writable_paths: [] as string[] },
 } as const;

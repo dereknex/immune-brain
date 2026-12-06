@@ -11,7 +11,7 @@ ordinary host input never creates a Managed execution binding. Status questions
 and in-scope clarification retain an already-bound run.
 
 Mandatory constraints before any action: verify the active backend claim,
-TaskIntent, and TaskRecord via `imm_kernel_canary` `status` first; invalid or
+TaskIntent, and TaskRecord via the Host's `status` Kernel tool first; invalid or
 contradictory projections fail closed. A Parent Issue is not a `drive` target
 for unattended background batches (ADR 0043): for `/drive <Initiative>`
 (naming a local `docs/initiatives/<slug>.md` or a GitHub Parent Issue), resolve
@@ -27,7 +27,7 @@ claim, a standalone validated candidate enrolls in the current worktree through
 and is never enrolled again. For an inline `/drive "<goal>"` request with no
 active claim or matching candidate and a clear single-task goal, author a
 Spec-less local TaskIntent at `.imm/state/intents/<task-id>.intent.json` via
-`imm-kernel intent author --local --stdin --json` (accepting v2 descriptors,
+`imm-kernel intent author --local --from <file> --json` (or `--stdin <<'EOF'`, accepting v2 descriptors,
 `argv` arrays, or shell-metacharacter-free command strings) and enroll it in
 place. Resume only from those authority facts:
 a compaction heading, HANDOFF summary, or Issue state is prose, never authority.

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { snapshotDigest, QaPreparationError, qaPrepareObservation, type AssuranceVerdict, type SnapshotDescriptor, type QaCheckDiagnostic, type QaPreparationReason, type QaVerificationProgressInput } from "./coordinator";
-export { QaPreparationError, type QaCheckDiagnostic, type QaPreparationReason, type QaVerificationProgressInput } from "./coordinator";
+import { snapshotDigest, QaPreparationError, qaPrepareObservation, qaFailureKindForOutcome, type AssuranceVerdict, type SnapshotDescriptor, type QaCheckDiagnostic, type QaFailureKind, type QaPreparationReason, type QaVerificationProgressInput } from "./coordinator";
+export { QaPreparationError, type QaCheckDiagnostic, type QaFailureKind, type QaPreparationReason, type QaVerificationProgressInput } from "./coordinator";
 import { materializeDeliveryWorkspace, writeDeliveryTree } from "./delivery_workspace";
 import { runFixedVerification, resolveVerificationCommand, assertCommandIdentity, verificationPath, readQaBaseline, VerificationAbortedError, VerificationCleanupError, VerificationLaunchError, type FrozenCommand, type VerificationDescriptor, type VerificationCommand, type QaBaseline } from "./verification";
 import { qaFindingId, qaBaselineFindingId, PRE_EXISTING_BASELINE_PREFIX } from "./qa_findings";
@@ -36,6 +36,10 @@ function deliveryTreeForSnapshot(snapshot: SnapshotDescriptor): string {
 	if (digest !== snapshot.diff_hash)
 		throw new Error("QA delivery identity does not match the frozen snapshot");
 	return writeDeliveryTree(snapshot.root, captured);
+}
+
+function classifyQaFailureKind(result: { timed_out: boolean; output_limited: boolean }): QaFailureKind {
+	return result.timed_out ? "timeout" : result.output_limited ? "output_limit" : "nonzero_exit";
 }
 
 export async function runDeterministicQa(
@@ -139,12 +143,14 @@ export async function runDeterministicQa(
 		const ids = group.map(item => item.id);
 		const environment = group[0]!.descriptor.environment;
 		const diagnostics = (stage: QaCheckDiagnostic["stage"], outcome: QaCheckDiagnostic["outcome"], affected = group,
-			commandStage: "prepare" | "check" = "check", elapsed = 0, result?: { exit_code: number; stdout: string; stderr: string }): QaCheckDiagnostic[] =>
-			affected.map(item => ({ acceptance_id: item.id,
+			commandStage: "prepare" | "check" = "check", elapsed = 0, result?: { exit_code: number; stdout: string; stderr: string }): QaCheckDiagnostic[] => {
+			const failureKind = qaFailureKindForOutcome(outcome);
+			return affected.map(item => ({ acceptance_id: item.id,
 				descriptor_ref: `acceptance/${item.index}/verification/${commandStage === "prepare" ? "environment/prepare" : "command"}`,
 				descriptor_digest: `sha256:${createHash("sha256").update(JSON.stringify(item.descriptor)).digest("hex")}`,
-				stage, outcome, elapsed_ms: elapsed, exit_code: result?.exit_code ?? null,
+				stage, outcome, ...(failureKind ? { failure_kind: failureKind } : {}), elapsed_ms: elapsed, exit_code: result?.exit_code ?? null,
 				stdout_bytes: result ? Buffer.byteLength(result.stdout) : null, stderr_bytes: result ? Buffer.byteLength(result.stderr) : null }));
+		};
 		const clean = () => {
 			let paths: string[] | undefined;
 			try {
@@ -205,9 +211,17 @@ export async function runDeterministicQa(
 			const failed = result.exit_code !== 0 || result.timed_out || result.output_limited;
 			progress(failed ? "failed" : "passed", result.timed_out ? "timeout" : result.output_limited ? "output_limit" : failed ? "nonzero_exit" : "passed", result);
 			if (failed) {
+				const failureKind = classifyQaFailureKind(result);
+				const prefix = item.baseline ? `baseline check ${item.baseline} ` : "";
+				const baseSummary = `${prefix}verification failed (exit ${result.exit_code}${result.timed_out ? ", timed out" : ""}${result.output_limited ? ", output limit" : ""}) stdout=${Buffer.byteLength(result.stdout)}B stderr=${Buffer.byteLength(result.stderr)}B`;
+				const summary = failureKind === "timeout"
+					? `${baseSummary}; failure_kind=timeout — command exceeded timeout_ms=${item.descriptor.command.timeout_ms}; check for hangs or slow setup, or raise command.timeout_ms in the verification descriptor`
+					: failureKind === "output_limit"
+						? `${baseSummary}; failure_kind=output_limit — command output exceeded max_output_bytes=${item.descriptor.command.max_output_bytes}; reduce noisy output or raise command.max_output_bytes in the verification descriptor`
+						: baseSummary;
 				const finding = { id: item.baseline ? qaBaselineFindingId(item.baseline, snapshotDigest(snapshot)) : qaFindingId(item.id, snapshotDigest(snapshot)),
 					kind: "blocking" as const, acceptance_id: item.baseline ? null : item.id,
-					summary: `${item.baseline ? `baseline check ${item.baseline} ` : ""}verification failed (exit ${result.exit_code}${result.timed_out ? ", timed out" : ""}${result.output_limited ? ", output limit" : ""}) stdout=${Buffer.byteLength(result.stdout)}B stderr=${Buffer.byteLength(result.stderr)}B`, findings_digest: "" };
+					failure_kind: failureKind, summary, findings_digest: "" };
 				findings.push(finding);
 				if (item.baseline) baselineFailures.push({ item, finding, observed: { exit_code: result.exit_code, timed_out: result.timed_out, output_limited: result.output_limited } });
 			}

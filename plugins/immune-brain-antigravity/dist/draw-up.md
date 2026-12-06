@@ -215,15 +215,19 @@ remain the authority subject.
 The Planner never writes the `docs/plans/<task-id>.intent.json` artifact
 directly and never overwrites an existing TaskIntent. Under an active
 `kernel_task_intent` policy it supplies one complete candidate to the canonical
-`imm-kernel intent author <path> --stdin --json` command, which owns strict
+`imm-kernel intent author <path> --from <file> --json` (or `--stdin <<'EOF'`) command, which owns strict
 parsing, verification-descriptor canonicalization, path binding, and exclusive
-file creation; then it validates the created artifact with
+file creation (`owner` defaults to `"user"` and `revision` defaults to `1` during authoring); then it validates the created artifact with
 `imm-kernel intent validate <path> --json`. Revisions of an enrolled intent
 continue through Kernel `revise_intent` authority and are not a Planner
 overwrite path.
 
 After authoring, inspect ownership and stage only the exact Planner-produced
-Spec and TaskIntent paths before validation and handoff. Do not hand routine
+Spec and TaskIntent paths before validation and handoff. For a multi-Slice
+Initiative, do **not** leave un-enrolled sibling drafts staged in the Git index
+before single-task Enrollment: any staged path outside the enrolling task's own
+TaskIntent and bound Spec fails Enrollment with `staged_outside_task` (commit the
+planning baseline first or unstage sibling drafts). Do not hand routine
 Planner-owned staging to the user. This grants no commit, push, broad staging,
 or authority over pre-existing user changes; a mixed-change ownership conflict
 stops only the affected handoff.
@@ -447,7 +451,12 @@ already present in that working directory, such as an installed `node_modules`,
 is valid provenance. `environment.writable_paths` is still parsed and no longer
 restricts where a command may write. Prefer the highest existing observable behavioral test seam
 and the fewest sufficient seams; never use the full test suite, a build, network
-access, or redundant heavyweight checks as acceptance. Cite relevant test prior
+access, or redundant heavyweight checks as acceptance. Declare repeatable
+repository-wide static, lint, formatting, or typecheck gates once in
+`docs/agents/qa-baseline.json` (`assurance_kernel/qa_baseline/v1`, evaluated
+at Enrollment `base_head` with tolerance for pre-existing baseline failures)
+rather than duplicating them across every TaskIntent, and never hardcode or
+assume a specific language test runner. Cite relevant test prior
 art and explain how the selected seam catches the intended regression. This is
 a planning heuristic: it must not weaken acceptance-specific focused
 verification descriptors or add a mandatory user confirmation. Use the smallest
@@ -661,12 +670,12 @@ operation that may have partially succeeded is inspected before it is retried fo
 only its unfinished part. Telemetry and tool-call counts are observational: they
 never justify dropping evidence the question requires, and they are not comparable
 to another session's numbers unless the inputs and environment match.
-- **Planning Quality Gate**: For elevated-risk complex work, verify contract surfaces, compatibility, interruption recovery, rollback, verification strength, and requirement traceability in the Spec. A Medium/High risk Spec also runs the advisory false-compromise check in [docs/reference/planning-quality-gate.md](docs/reference/planning-quality-gate.md) before it is finalized. Simple TaskIntent-only work verifies those properties on the Intent. Do not invoke retired Plan mutation or State Ledger synchronization.
+- **Planning Quality Gate**: For elevated-risk complex work, verify contract surfaces, compatibility, interruption recovery, rollback, verification strength, and requirement traceability in the Spec. A Medium/High risk Spec also runs the advisory false-compromise check in [./docs/reference/planning-quality-gate.md](./docs/reference/planning-quality-gate.md) before it is finalized. Simple TaskIntent-only work verifies those properties on the Intent. Do not invoke retired Plan mutation or State Ledger synchronization.
 - **Parallel Probes**: Optional read-only probes must have bounded non-overlapping scopes, expected evidence, and no file or authority writes. They are advisory discovery, not persisted Step annotations. Probe failure falls back to inline investigation with a recorded reason.
 
 ## Research Dispatch
 
-Follow [`docs/reference/subagent-dispatch-protocol.md`](docs/reference/subagent-dispatch-protocol.md) for the full dispatch lifecycle. This section defines planner-specific optional research dispatch.
+Follow [`./docs/reference/subagent-dispatch-protocol.md`](./docs/reference/subagent-dispatch-protocol.md) for the full dispatch lifecycle. This section defines planner-specific optional research dispatch.
 
 A discovery path that leaves the repository — an external model/provider call or sending project data off-host — first checks the project's existing research channel and data scope. Architecture exploration and local reads stay on the existing channel; a new channel or data scope is a material delta with its own authorization, and documentation, mock, or local read-only evidence never substitutes for real-channel evidence.
 

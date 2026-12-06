@@ -9,8 +9,8 @@ import { currentRunId, localRunId, readAuditTaskPair, readSettledRunEvidence } f
 import { auditEvidencePaths, auditRunRecordPath, inspectStorageLayout } from "../kernel/storage_paths";
 import type { TaskIntentV1, TaskRisk } from "../kernel/types";
 import { taskDeliveryIdentity } from "../workspace_scope";
-import { readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 export interface KernelCommandResult {
 	stdout: string;
@@ -415,16 +415,99 @@ export function intentSidecarPath(taskId: string): string {
 	return `${INTENT_SIDECAR_PREFIX}${taskId}.intent.json`;
 }
 
+export class StdinInputError extends Error {
+	readonly code: string;
+	constructor(code: string, message: string) {
+		super(message);
+		this.name = "StdinInputError";
+		this.code = code;
+	}
+}
+
 /**
  * Bounded synchronous stdin read, used ONLY by the exact
  * `intent author <path> --stdin` branch. Help, validation, and all pre-existing
  * imm-kernel commands never read file descriptor 0.
  */
-export function readBoundedStdin(maxBytes: number): string {
-	const bytes = readFileSync(0);
+export function readBoundedStdin(
+	maxBytes: number,
+	options: { isTTY?: boolean; readFd?: () => Buffer } = {},
+): string {
+	const isTTY = options.isTTY ?? Boolean(process.stdin.isTTY);
+	if (isTTY) {
+		throw new StdinInputError(
+			"stdin_is_tty",
+			"stdin is a terminal (TTY); pass --from <file> or pipe TaskIntent JSON via stdin (e.g. <<'EOF')",
+		);
+	}
+	const bytes = (options.readFd ?? (() => readFileSync(0)))();
 	if (bytes.byteLength > maxBytes)
-		throw new Error(`candidate exceeds the ${maxBytes} byte TaskIntent bound`);
-	return bytes.toString("utf8");
+		throw new StdinInputError("candidate_oversize", `candidate exceeds the ${maxBytes} byte TaskIntent bound`);
+	const text = bytes.toString("utf8");
+	if (text.trim().length === 0) {
+		throw new StdinInputError(
+			"stdin_empty",
+			"stdin is empty; pass --from <file> or pipe TaskIntent JSON via stdin",
+		);
+	}
+	return text;
+}
+
+/**
+ * Bounded candidate file read for `intent author --from <file>`. Rejects
+ * missing/non-regular files, oversized files, empty files, and symlinks inside
+ * the workspace that escape the repository root.
+ */
+export function readBoundedCandidateFile(root: string, filePath: string, maxBytes: number): string {
+	if (!filePath.trim()) {
+		throw new StdinInputError("invalid_command", "imm-kernel intent author --from requires a non-empty file path");
+	}
+	const absRoot = resolve(root);
+	const realRoot = realpathSync(absRoot);
+	const candidatePath = isAbsolute(filePath) ? resolve(filePath) : resolve(absRoot, filePath);
+	const relLexical = relative(absRoot, candidatePath);
+	const relRealPrefix = relative(realRoot, candidatePath);
+	const underWorkspace =
+		(relLexical !== ".." && !relLexical.startsWith(`..${sep}`) && !isAbsolute(relLexical)) ||
+		(relRealPrefix !== ".." && !relRealPrefix.startsWith(`..${sep}`) && !isAbsolute(relRealPrefix));
+	try {
+		lstatSync(candidatePath);
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ENOENT") {
+			throw new StdinInputError("candidate_file_missing", `candidate file not found: ${filePath}`);
+		}
+		throw new StdinInputError(
+			"candidate_file_invalid",
+			`cannot inspect candidate file ${filePath}: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+	const realCandidate = realpathSync(candidatePath);
+	if (underWorkspace) {
+		const relReal = relative(realRoot, realCandidate);
+		if (relReal === ".." || relReal.startsWith(`..${sep}`) || isAbsolute(relReal)) {
+			throw new StdinInputError(
+				"candidate_path_unsafe",
+				`candidate file ${filePath} resolves via symlink outside workspace root`,
+			);
+		}
+	}
+	const st = statSync(realCandidate);
+	if (!st.isFile()) {
+		throw new StdinInputError("candidate_file_invalid", `candidate path is not a regular file: ${filePath}`);
+	}
+	if (st.size > maxBytes) {
+		throw new StdinInputError("candidate_oversize", `candidate exceeds the ${maxBytes} byte TaskIntent bound`);
+	}
+	const bytes = readFileSync(realCandidate);
+	if (bytes.byteLength > maxBytes) {
+		throw new StdinInputError("candidate_oversize", `candidate exceeds the ${maxBytes} byte TaskIntent bound`);
+	}
+	const text = bytes.toString("utf8");
+	if (text.trim().length === 0) {
+		throw new StdinInputError("candidate_empty", `candidate file is empty: ${filePath}`);
+	}
+	return text;
 }
 
 export function intentActiveOwner(root: string): { kernel: boolean; v3: boolean } {

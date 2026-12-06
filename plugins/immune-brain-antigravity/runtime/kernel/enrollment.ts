@@ -17,7 +17,7 @@ import {
 } from "./enrollment_authority";
 import type { BackendClaim } from "./backend_claim";
 import { preparePiCanary, readGitHead } from "./pi_canary_prepare";
-import { dirtyWorkspacePaths, writeEnrollmentBaseline } from "../workspace_scope";
+import { classifyDirtyWorkspacePaths, type ClassifiedDirtyWorkspacePaths, writeEnrollmentBaseline } from "../workspace_scope";
 import { enrollmentRequestDigest } from "./run_identity";
 import {
 	commitEnrollmentLocked,
@@ -48,12 +48,32 @@ export interface EnrollCanaryInput {
 
 /**
  * Spec branch-boundary-r2 D23: the dirt that refuses a single-task Enrollment,
- * everything outside the Planner-produced intent and its bound Spec. Hosts
- * check it before opening the gate so the user never confirms a refused task.
+ * everything outside the Planner-produced intent and its bound Spec, classified
+ * by staged-outside-task vs unstaged-in-scope for actionable recovery hints.
  */
-export function singleTaskEnrollmentDirt(root: string, intentPath: string, intent: TaskIntentV1): string[] {
+export function classifySingleTaskEnrollmentDirt(root: string, intentPath: string, intent: TaskIntentV1): ClassifiedDirtyWorkspacePaths {
 	const binding = inspectSpecBinding(intent);
-	return dirtyWorkspacePaths(root, [intentPath, ...(binding.ok && binding.binding ? [binding.binding.active] : [])], intent.scope_hint);
+	return classifyDirtyWorkspacePaths(root, [intentPath, ...(binding.ok && binding.binding ? [binding.binding.active] : [])], intent.scope_hint);
+}
+
+export function formatEnrollmentDirtMessage(classified: ClassifiedDirtyWorkspacePaths): string {
+	const parts: string[] = [];
+	if (classified.staged_outside_task.length > 0) {
+		parts.push(
+			`staged_outside_task: ${classified.staged_outside_task.join(", ")} (unstage with \`git reset HEAD -- ${classified.staged_outside_task.join(" ")}\`)`,
+		);
+	}
+	if (classified.unstaged_in_scope.length > 0) {
+		parts.push(
+			`unstaged_in_scope: ${classified.unstaged_in_scope.join(", ")} (inspect in-scope working-tree changes or adjust scope_hint before enrolling)`,
+		);
+	}
+	const detail = parts.length > 0 ? ` [${parts.join("; ")}]` : "";
+	return `workspace_not_clean: ${classified.all.join(", ")}${detail}`;
+}
+
+export function singleTaskEnrollmentDirt(root: string, intentPath: string, intent: TaskIntentV1): string[] {
+	return classifySingleTaskEnrollmentDirt(root, intentPath, intent).all;
 }
 
 /**
@@ -229,9 +249,9 @@ function runEnrollmentPreconditionChecks<T>(
 			try {
 				const binding = inspectSpecBinding(intent.intent);
 				claimedScopePaths = [input.intent_path, ...(binding.ok && binding.binding ? [binding.binding.active] : [])];
-				const dirty = singleTaskEnrollmentDirt(root, input.intent_path, intent.intent);
-				if (dirty.length > 0) {
-					const message = `workspace_not_clean: ${dirty.join(", ")}`;
+				const dirty = classifySingleTaskEnrollmentDirt(root, input.intent_path, intent.intent);
+				if (dirty.all.length > 0) {
+					const message = formatEnrollmentDirtMessage(dirty);
 					fail(message, new Error(message));
 				}
 			} catch (error) {

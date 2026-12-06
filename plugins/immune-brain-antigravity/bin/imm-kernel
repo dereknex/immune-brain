@@ -10,4 +10,46 @@ while [ -L "$SOURCE" ]; do
   esac
 done
 PLUGIN_ROOT=$(cd -P "$(dirname "$SOURCE")/.." && pwd)
-exec bun "$PLUGIN_ROOT/runtime/v4_runtime.ts" cli imm-kernel "$@"
+
+find_bun() {
+  if command -v bun >/dev/null 2>&1; then
+    command -v bun
+    return 0
+  fi
+  if [ "${IMM_RUNTIME_FALLBACK_DIRS+set}" = "set" ]; then
+    OLD_IFS=$IFS
+    IFS=':'
+    for dir in $IMM_RUNTIME_FALLBACK_DIRS; do
+      [ -n "$dir" ] || continue
+      if [ -x "$dir/bun" ]; then
+        IFS=$OLD_IFS
+        printf '%s\n' "$dir/bun"
+        return 0
+      fi
+    done
+    IFS=$OLD_IFS
+    return 1
+  fi
+  for dir in \
+    "$HOME/.bun/bin" \
+    /opt/homebrew/bin \
+    /usr/local/bin \
+    "$HOME/.volta/bin" \
+    "$HOME/.local/share/mise/shims" \
+    "$HOME/.asdf/shims"
+  do
+    if [ -x "$dir/bun" ]; then
+      printf '%s\n' "$dir/bun"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if ! BUN_BIN=$(find_bun); then
+  SEARCHED=${IMM_RUNTIME_FALLBACK_DIRS:-"$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.volta/bin:$HOME/.local/share/mise/shims:$HOME/.asdf/shims"}
+  printf 'imm-kernel: bun executable not found in PATH or fallback locations (%s)\n' "$SEARCHED" >&2
+  exit 127
+fi
+
+exec "$BUN_BIN" "$PLUGIN_ROOT/runtime/v4_runtime.ts" cli imm-kernel "$@"

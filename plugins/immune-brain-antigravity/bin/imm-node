@@ -1,0 +1,54 @@
+#!/bin/sh
+set -eu
+
+find_node() {
+  if command -v node >/dev/null 2>&1; then
+    command -v node
+    return 0
+  fi
+  if [ "${IMM_RUNTIME_FALLBACK_DIRS+set}" = "set" ]; then
+    OLD_IFS=$IFS
+    IFS=':'
+    for dir in $IMM_RUNTIME_FALLBACK_DIRS; do
+      [ -n "$dir" ] || continue
+      if [ -x "$dir/node" ]; then
+        IFS=$OLD_IFS
+        printf '%s\n' "$dir/node"
+        return 0
+      fi
+    done
+    IFS=$OLD_IFS
+    return 1
+  fi
+  for dir in \
+    /opt/homebrew/bin \
+    /usr/local/bin \
+    "$HOME/.volta/bin" \
+    "$HOME/.local/share/mise/shims" \
+    "$HOME/.asdf/shims" \
+    "$HOME/.fnm/current/bin" \
+    "$HOME/.local/share/fnm/aliases/default/bin"
+  do
+    if [ -x "$dir/node" ]; then
+      printf '%s\n' "$dir/node"
+      return 0
+    fi
+  done
+  if [ -d "$HOME/.nvm/versions/node" ]; then
+    for candidate in $(ls -1d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | sort -r); do
+      if [ -x "$candidate" ]; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done
+  fi
+  return 1
+}
+
+if ! NODE_BIN=$(find_node); then
+  SEARCHED=${IMM_RUNTIME_FALLBACK_DIRS:-"/opt/homebrew/bin:/usr/local/bin:$HOME/.volta/bin:$HOME/.local/share/mise/shims:$HOME/.asdf/shims:$HOME/.fnm/current/bin:$HOME/.local/share/fnm/aliases/default/bin:$HOME/.nvm/versions/node/*/bin"}
+  printf 'imm-node: node executable not found in PATH or fallback locations (%s)\n' "$SEARCHED" >&2
+  exit 127
+fi
+
+exec "$NODE_BIN" "$@"

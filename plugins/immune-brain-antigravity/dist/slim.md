@@ -81,8 +81,8 @@ commit.
    encode a hidden behavioral constraint.
 
 6. **Classify exact actions.** Classify entries as `REMOVE`, `REWRITE`,
-   `POINTER`, `KEEP`, `BLOCKED`, `BLOCKED_ACTIVE_SCOPE`, `UNVERIFIED`, or
-   `MISSING_OWNER`. Every mutation entry identifies exact file/section bytes,
+   `POINTER`, `KEEP`, `ENFORCEABLE_CANDIDATE`, `BLOCKED`,
+   `BLOCKED_ACTIVE_SCOPE`, `UNVERIFIED`, or `MISSING_OWNER`. Every mutation entry identifies exact file/section bytes,
    preserved meaning, evidence, candidate hash, and resulting text. A retained
    meaning has one instruction owner; duplicate copies are not all `KEEP` by
    default. Rules already enforced deterministically by a formatter, linter,
@@ -91,6 +91,20 @@ commit.
    and error interfaces that every host reading the target file loads—are
    `REMOVE` unless the agent still needs a non-discoverable
    recovery action, in which case use the shortest `REWRITE` or `POINTER`.
+   Apply the earlier ownership decision before classifying an enforcement
+   candidate. Only the retained instruction owner can be `ENFORCEABLE_CANDIDATE`.
+   Use that classification when a named deterministic mechanism (formatter,
+   linter, type check, schema, test, Git hook, or runtime guard) could enforce
+   the rule and no current repository mechanism does. Its text is
+   retained unchanged, and its manifest entry names the proposed mechanism kind
+   and the existing repository location that would own the check. An
+   `ENFORCEABLE_CANDIDATE` entry is never a mutation entry: in the same run it
+   is not removed, rewritten, or moved to a pointer, and this Skill does not
+   create, modify, or install any check, test, lint, hook, or CI configuration
+   for it. The check is separate Managed work. Once it lands, apply the
+   already-enforced rule above, including its exception for a non-discoverable
+   recovery action. A judgment rule with no nameable deterministic mechanism
+   is not a candidate. A hard guardrail that is a candidate stays retained.
    Rigid blanket behavioral or style bans that are non-safety workarounds,
    are not explicit user requirements, and have manifest evidence of a concrete
    conflict with legitimate task requests are `REWRITE` into brief judgment
@@ -142,8 +156,10 @@ commit.
    does not execute arbitrary documented commands, real-model success-rate
    benchmarks, or Token measurements unless the user literally requests a
    benchmark. This Skill does not commit. Report only `Removed`, `Rewritten`,
-   `Moved to pointer`, `Kept`, `Blocked`, `Unverified`, `Verification`, and
-   before/after line and byte counts. Do not translate byte changes into Token
+   `Moved to pointer`, `Kept`, `Enforceable candidates`, `Blocked`,
+   `Unverified`, `Verification`, and before/after line and byte counts. The
+   `Enforceable candidates` section lists every `ENFORCEABLE_CANDIDATE` entry
+   with its proposed mechanism kind and owning location as follow-up work. Do not translate byte changes into Token
    or task-success claims.
 
 ## Mutation Envelope
