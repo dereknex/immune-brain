@@ -433,6 +433,11 @@ export function artifactClosureErrors(artifact: string): string[] {
 	}
 	const mcp = resolve(base, "mcp_config.json");
 	if (existsSync(mcp)) {
+		// agy expands ${PLUGIN_ROOT} in MCP `args` only; a variable in `command` is exec'd literally.
+		const servers = (JSON.parse(readFileSync(mcp, "utf8")).mcpServers ?? {}) as Record<string, { command?: string }>;
+		for (const [name, server] of Object.entries(servers)) {
+			if (server.command?.includes("${")) errors.push(`MCP server ${name}: command must not contain a \${...} variable`);
+		}
 		for (const match of readFileSync(mcp, "utf8").matchAll(/\$\{PLUGIN_ROOT\}\/([^"]+)/g)) requireFile(resolve(base, match[1]), "MCP server");
 	}
 	return errors;
