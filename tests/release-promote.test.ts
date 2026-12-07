@@ -33,7 +33,9 @@ let fx: Fixture;
 
 function gitEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const key of Object.keys(env)) if (key.startsWith("GIT_") || key.startsWith("HERDR_")) delete env[key];
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("GIT_") || key.startsWith("HERDR_") || key === "GITHUB_REPOSITORY") delete env[key];
+  }
   return { ...env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.test", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.test" };
 }
 
@@ -324,6 +326,155 @@ describe("release-promote --rollback", () => {
     const result = run("--rollback");
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("release-promote refused stable_branch_missing:");
+    expect(distTagAdds()).toEqual([]);
+  });
+});
+
+const STUB_GH = `#!/bin/sh
+D="$STUB_GH_DIR"
+echo "$*" >> "$D/calls.log"
+cat "$D/response.json"
+`;
+
+function setupStubGh(payload: unknown): { ghBin: string; ghDir: string } {
+  const ghDir = join(fx.root, "gh-state");
+  mkdirSync(ghDir, { recursive: true });
+  writeFileSync(join(ghDir, "response.json"), JSON.stringify(payload));
+  writeFileSync(join(ghDir, "calls.log"), "");
+  const ghBin = join(fx.root, "gh");
+  writeFileSync(ghBin, STUB_GH);
+  chmodSync(ghBin, 0o755);
+  return { ghBin, ghDir };
+}
+
+function runWithGh(ghBin: string, ghDir: string, ...args: string[]): { status: number; stdout: string; stderr: string } {
+  const result = spawnSync("bun", [SCRIPT, ...args, "--repo", fx.work, "--npm", join(fx.root, "npm"), "--gh", ghBin], {
+    encoding: "utf8",
+    env: { ...gitEnv(), STUB_NPM_DIR: fx.npmDir, STUB_GH_DIR: ghDir },
+  });
+  return { status: result.status ?? -1, stdout: result.stdout, stderr: result.stderr };
+}
+
+describe("release-promote CI check gate (no live evidence file)", () => {
+  it("promotes when required GitHub Actions CI checks pass and a rerun writes nothing", () => {
+    pushStable("9.0.0");
+    const { ghBin, ghDir } = setupStubGh([
+      {
+        check_runs: [
+          { id: 1, name: "Typecheck, build and test", status: "completed", conclusion: "success", app: { slug: "github-actions" } },
+          { id: 2, name: "Host e2e journeys", status: "completed", conclusion: "success", app: { slug: "github-actions" } },
+        ],
+      },
+    ]);
+
+    const first = runWithGh(ghBin, ghDir, "9.1.0", "--github-repo", "owner/repo");
+    expect(first.stderr).toBe("");
+    expect(first.status).toBe(0);
+    expect(JSON.parse(first.stdout).actions).toEqual([
+      `push stable -> ${fx.commits["9.1.0"]}`,
+      "tag immune-brain-v9.1.0-stable",
+      "npm latest -> 9.1.0",
+    ]);
+    expect(readFileSync(join(ghDir, "calls.log"), "utf8")).toContain(
+      `api --paginate --slurp repos/owner/repo/commits/${fx.commits["9.1.0"]}/check-runs?per_page=100`,
+    );
+
+    const refsAfterFirst = remoteRefs();
+    const second = runWithGh(ghBin, ghDir, "9.1.0", "--github-repo", "owner/repo");
+    expect(second.status).toBe(0);
+    expect(JSON.parse(second.stdout).actions).toEqual([]);
+    expect(remoteRefs()).toBe(refsAfterFirst);
+    expect(distTagAdds()).toHaveLength(1);
+  });
+
+  it("uses the latest rerun by id and ignores non-github-actions checks", () => {
+    pushStable("9.0.0");
+    const { ghBin, ghDir } = setupStubGh({
+      check_runs: [
+        { id: 10, name: "Host e2e journeys", status: "completed", conclusion: "failure", app: { slug: "github-actions" } },
+        { id: 20, name: "Host e2e journeys", status: "completed", conclusion: "success", app: { slug: "github-actions" } },
+        { id: 30, name: "Typecheck, build and test", status: "completed", conclusion: "failure", app: { slug: "third-party-bot" } },
+        { id: 15, name: "Typecheck, build and test", status: "completed", conclusion: "success", app: { slug: "github-actions" } },
+      ],
+    });
+
+    const result = runWithGh(ghBin, ghDir, "9.1.0", "--github-repo", "owner/repo");
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    expect(latest()).toBe("9.1.0");
+  });
+
+  it("refuses with ci_check_missing before any write when Host e2e journeys is missing", () => {
+    pushStable("9.0.0");
+    const refsBefore = remoteRefs();
+    const { ghBin, ghDir } = setupStubGh({
+      check_runs: [
+        { id: 1, name: "Typecheck, build and test", status: "completed", conclusion: "success", app: { slug: "github-actions" } },
+      ],
+    });
+
+    const result = runWithGh(ghBin, ghDir, "9.1.0", "--github-repo", "owner/repo");
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("release-promote refused ci_check_missing:");
+    expect(remoteRefs()).toBe(refsBefore);
+    expect(distTagAdds()).toEqual([]);
+  });
+
+  it("refuses with ci_check_failed before any write when a check failed or is in progress", () => {
+    pushStable("9.0.0");
+    const refsBefore = remoteRefs();
+
+    const failedGh = setupStubGh({
+      check_runs: [
+        { id: 1, name: "Typecheck, build and test", status: "completed", conclusion: "success", app: { slug: "github-actions" } },
+        { id: 2, name: "Host e2e journeys", status: "completed", conclusion: "failure", app: { slug: "github-actions" } },
+      ],
+    });
+    const failed = runWithGh(failedGh.ghBin, failedGh.ghDir, "9.1.0", "--github-repo", "owner/repo");
+    expect(failed.status).toBe(2);
+    expect(failed.stderr).toContain("release-promote refused ci_check_failed:");
+    expect(remoteRefs()).toBe(refsBefore);
+    expect(distTagAdds()).toEqual([]);
+
+    const inProgressGh = setupStubGh({
+      check_runs: [
+        { id: 1, name: "Typecheck, build and test", status: "completed", conclusion: "success", app: { slug: "github-actions" } },
+        { id: 2, name: "Host e2e journeys", status: "in_progress", conclusion: null, app: { slug: "github-actions" } },
+      ],
+    });
+    const inProgress = runWithGh(inProgressGh.ghBin, inProgressGh.ghDir, "9.1.0", "--github-repo", "owner/repo");
+    expect(inProgress.status).toBe(2);
+    expect(inProgress.stderr).toContain("release-promote refused ci_check_failed:");
+    expect(remoteRefs()).toBe(refsBefore);
+    expect(distTagAdds()).toEqual([]);
+  });
+
+  it("refuses with ci_repo_unresolved before any write when remote is local and no repo slug is provided", () => {
+    pushStable("9.0.0");
+    const refsBefore = remoteRefs();
+    const { ghBin, ghDir } = setupStubGh({ check_runs: [] });
+
+    const result = runWithGh(ghBin, ghDir, "9.1.0");
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("release-promote refused ci_repo_unresolved:");
+    expect(remoteRefs()).toBe(refsBefore);
+    expect(distTagAdds()).toEqual([]);
+  });
+
+  it("refuses with evidence_missing before any write when --evidence points to a missing file", () => {
+    pushStable("9.0.0");
+    const refsBefore = remoteRefs();
+    const { ghBin, ghDir } = setupStubGh({
+      check_runs: [
+        { id: 1, name: "Typecheck, build and test", status: "completed", conclusion: "success", app: { slug: "github-actions" } },
+        { id: 2, name: "Host e2e journeys", status: "completed", conclusion: "success", app: { slug: "github-actions" } },
+      ],
+    });
+
+    const result = runWithGh(ghBin, ghDir, "9.1.0", "--github-repo", "owner/repo", "--evidence", join(fx.work, "missing.json"));
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("release-promote refused evidence_missing:");
+    expect(remoteRefs()).toBe(refsBefore);
     expect(distTagAdds()).toEqual([]);
   });
 });

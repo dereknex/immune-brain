@@ -5,17 +5,19 @@
 // (release.yml). This script, run by the manual promote workflow, is the only writer of the
 // `stable` branch, the `immune-brain-vX-stable` tags and the npm `latest` dist-tag:
 //
-//   release-promote.ts <X>             check the live evidence for X (D6: mode "live", J1 and J4
-//                                      passing on every required Host), fast-forward stable to the
-//                                      commit tagged immune-brain-vX, tag immune-brain-vX-stable,
-//                                      run npm dist-tag add ... latest
+//   release-promote.ts <X>             when docs/evidence/e2e-live/<X>.json exists (or --evidence
+//                                      is passed), check the live evidence for X (D6: mode "live",
+//                                      J1 and J4 passing on every required Host); otherwise verify
+//                                      required GitHub Actions CI checks on the immune-brain-vX
+//                                      commit via `gh`. Then fast-forward stable to that commit,
+//                                      tag immune-brain-vX-stable, run npm dist-tag add ... latest
 //   release-promote.ts --rollback      move stable and npm latest back to the newest
 //                                      immune-brain-v*-stable tag below the current stable commit
 //
 // Every refusal happens before the first write and carries a stable code. Every write is
 // preceded by a check, so a rerun after a mid-sequence failure performs only the missing steps.
-// `--git` and `--npm` replace the executables so tests run against a temp repository with a
-// bare remote and a stub npm.
+// `--git`, `--npm` and `--gh` replace the executables so tests run against a temp repository
+// with a bare remote and stub npm/gh binaries.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -40,8 +42,12 @@ export type PromoteCode =
   | "stable_branch_missing"
   | "no_previous_stable_tag"
   | "npm_version_missing"
+  | "ci_repo_unresolved"
+  | "ci_check_missing"
+  | "ci_check_failed"
   | "git_failed"
-  | "npm_failed";
+  | "npm_failed"
+  | "gh_failed";
 
 export class PromoteError extends Error {
   constructor(readonly code: PromoteCode, message: string) {
@@ -57,6 +63,8 @@ export interface PromoteOptions {
   packageName: string;
   git: string;
   npm: string;
+  gh: string;
+  githubRepo?: string;
   evidencePath?: string;
 }
 
@@ -71,6 +79,7 @@ export interface PromoteResult {
 interface Runner {
   git(args: string[], allowFailure?: boolean): { status: number; stdout: string };
   npm(args: string[], allowFailure?: boolean): { status: number; stdout: string };
+  gh(args: string[], allowFailure?: boolean): { status: number; stdout: string };
 }
 
 function makeRunner(options: PromoteOptions): Runner {
@@ -90,6 +99,7 @@ function makeRunner(options: PromoteOptions): Runner {
   return {
     git: (args, allowFailure) => run(options.git, "git_failed", args, allowFailure),
     npm: (args, allowFailure) => run(options.npm, "npm_failed", args, allowFailure),
+    gh: (args, allowFailure) => run(options.gh, "gh_failed", args, allowFailure),
   };
 }
 
@@ -229,33 +239,140 @@ function requireNpmVersion(runner: Runner, options: PromoteOptions, version: str
   }
 }
 
+/** Required GitHub Actions CI checks when promoting without a committed live-evidence file. */
+export const REQUIRED_CI_CHECKS: readonly string[] = [
+  "Typecheck, build and test",
+  "Host e2e journeys",
+];
+
+const GITHUB_REPO_SLUG_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+export function parseGithubRepo(remoteUrl: string): string | null {
+  const trimmed = remoteUrl.trim().replace(/\/+$/, "");
+  const match = /^(?:https?:\/\/(?:[^@/]+@)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?$/.exec(trimmed);
+  if (!match) return null;
+  const slug = match[1];
+  return GITHUB_REPO_SLUG_PATTERN.test(slug) ? slug : null;
+}
+
+interface CheckRunEntry {
+  id?: unknown;
+  name?: unknown;
+  status?: unknown;
+  conclusion?: unknown;
+  app?: { slug?: unknown } | null;
+}
+
+export function ciCheckFindings(
+  payload: unknown,
+  required: readonly string[] = REQUIRED_CI_CHECKS,
+): { missing: string[]; failed: string[] } {
+  const pages = Array.isArray(payload) ? payload : [payload];
+  const checkRuns: CheckRunEntry[] = [];
+  for (const page of pages) {
+    if (!page || typeof page !== "object" || !Array.isArray((page as { check_runs?: unknown }).check_runs)) {
+      throw new PromoteError("gh_failed", "GitHub check-runs response is malformed");
+    }
+    checkRuns.push(...(page as { check_runs: CheckRunEntry[] }).check_runs);
+  }
+  const missing: string[] = [];
+  const failed: string[] = [];
+  for (const name of required) {
+    const matches = checkRuns.filter((entry) => {
+      if (!entry || typeof entry !== "object" || entry.name !== name) return false;
+      const slug = entry.app && typeof entry.app === "object" ? entry.app.slug : undefined;
+      return !slug || slug === "github-actions";
+    });
+    if (!matches.length) {
+      missing.push(name);
+      continue;
+    }
+    const latest = matches.some((entry) => typeof entry.id === "number")
+      ? matches.reduce((best, current) =>
+          typeof current.id === "number" && (typeof best.id !== "number" || current.id > best.id) ? current : best,
+        )
+      : matches.at(-1)!;
+    if (latest.status !== "completed" || latest.conclusion !== "success") {
+      failed.push(`${name} (${String(latest.status ?? "unknown")}/${String(latest.conclusion ?? "none")})`);
+    }
+  }
+  return { missing, failed };
+}
+
+function resolveGithubRepo(runner: Runner, options: PromoteOptions): string {
+  const candidates = [
+    options.githubRepo?.trim(),
+    process.env.GITHUB_REPOSITORY?.trim(),
+    parseGithubRepo(runner.git(["remote", "get-url", options.remote], true).stdout),
+  ];
+  for (const candidate of candidates) {
+    if (candidate && GITHUB_REPO_SLUG_PATTERN.test(candidate)) return candidate;
+  }
+  throw new PromoteError(
+    "ci_repo_unresolved",
+    `cannot resolve GitHub repository from --github-repo, GITHUB_REPOSITORY or remote ${options.remote}`,
+  );
+}
+
+function verifyCiChecks(runner: Runner, options: PromoteOptions, releaseCommit: string): void {
+  const repoSlug = resolveGithubRepo(runner, options);
+  const out = runner.gh([
+    "api",
+    "--paginate",
+    "--slurp",
+    `repos/${repoSlug}/commits/${releaseCommit}/check-runs?per_page=100`,
+  ]).stdout;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(out);
+  } catch (error) {
+    throw new PromoteError("gh_failed", `GitHub check-runs output is not valid JSON: ${(error as Error).message}`);
+  }
+  const findings = ciCheckFindings(parsed);
+  if (findings.missing.length) {
+    throw new PromoteError(
+      "ci_check_missing",
+      `required CI checks missing on ${releaseCommit}: ${findings.missing.join(", ")}`,
+    );
+  }
+  if (findings.failed.length) {
+    throw new PromoteError(
+      "ci_check_failed",
+      `required CI checks not passing on ${releaseCommit}: ${findings.failed.join(", ")}`,
+    );
+  }
+}
+
 export function promote(version: string, options: PromoteOptions): PromoteResult {
   if (!VERSION_PATTERN.test(version)) {
     throw new PromoteError("invalid_version", `version must match ${VERSION_PATTERN}: ${JSON.stringify(version)}`);
   }
   const runner = makeRunner(options);
-  const evidencePath = options.evidencePath ?? resolve(options.repo, "docs/evidence/e2e-live", `${version}.json`);
-  const evidence = readEvidence(evidencePath);
-
   const releaseTag = `immune-brain-v${version}`;
   const stableTag = `${releaseTag}-stable`;
   const stableSha = fetchChannelState(runner, options);
   const release = localCommit(runner, `refs/tags/${releaseTag}`);
   if (!release) throw new PromoteError("release_tag_missing", `tag ${releaseTag} does not exist`);
 
-  if (evidence.commit !== release) {
-    throw new PromoteError("evidence_commit_mismatch", `evidence commit ${evidence.commit} is not the ${releaseTag} commit ${release}`);
+  const defaultEvidencePath = resolve(options.repo, "docs/evidence/e2e-live", `${version}.json`);
+  if (options.evidencePath !== undefined || existsSync(defaultEvidencePath)) {
+    const evidence = readEvidence(options.evidencePath ?? defaultEvidencePath);
+    if (evidence.commit !== release) {
+      throw new PromoteError("evidence_commit_mismatch", `evidence commit ${evidence.commit} is not the ${releaseTag} commit ${release}`);
+    }
+    if (evidence.version !== version) {
+      throw new PromoteError("evidence_version_mismatch", `evidence version ${evidence.version} is not ${version}`);
+    }
+    if (evidence.mode !== "live") {
+      throw new PromoteError("evidence_mode_unsupported", `evidence mode ${JSON.stringify(evidence.mode)} is not accepted: promote needs mode "live" evidence from bun run e2e:live`);
+    }
+    const findings = liveEvidenceFindings(evidence.record);
+    if (findings.invalid.length) throw new PromoteError("evidence_invalid", `live evidence is malformed: ${findings.invalid.join("; ")}`);
+    if (findings.missing.length) throw new PromoteError("live_journey_missing", `no live result for: ${findings.missing.join(", ")}`);
+    if (findings.failed.length) throw new PromoteError("live_journey_failed", `live journeys not passing: ${findings.failed.join(", ")}`);
+  } else {
+    verifyCiChecks(runner, options, release);
   }
-  if (evidence.version !== version) {
-    throw new PromoteError("evidence_version_mismatch", `evidence version ${evidence.version} is not ${version}`);
-  }
-  if (evidence.mode !== "live") {
-    throw new PromoteError("evidence_mode_unsupported", `evidence mode ${JSON.stringify(evidence.mode)} is not accepted: promote needs mode "live" evidence from bun run e2e:live`);
-  }
-  const findings = liveEvidenceFindings(evidence.record);
-  if (findings.invalid.length) throw new PromoteError("evidence_invalid", `live evidence is malformed: ${findings.invalid.join("; ")}`);
-  if (findings.missing.length) throw new PromoteError("live_journey_missing", `no live result for: ${findings.missing.join(", ")}`);
-  if (findings.failed.length) throw new PromoteError("live_journey_failed", `live journeys not passing: ${findings.failed.join(", ")}`);
   if (stableSha && !isAncestor(runner, stableSha, release)) {
     throw new PromoteError("stable_not_fast_forward", `${options.branch} (${stableSha}) is not an ancestor of ${release}`);
   }
@@ -314,9 +431,9 @@ export function rollback(options: PromoteOptions): PromoteResult {
 }
 
 export function parseArgs(argv: string[]): { mode: "promote" | "rollback"; version?: string; options: PromoteOptions } {
-  const options: PromoteOptions = { repo: process.cwd(), remote: "origin", branch: "stable", packageName: "immune-brain", git: "git", npm: "npm" };
+  const options: PromoteOptions = { repo: process.cwd(), remote: "origin", branch: "stable", packageName: "immune-brain", git: "git", npm: "npm", gh: "gh" };
   const flags: Record<string, keyof PromoteOptions> = {
-    "--repo": "repo", "--remote": "remote", "--branch": "branch", "--package": "packageName", "--git": "git", "--npm": "npm", "--evidence": "evidencePath",
+    "--repo": "repo", "--remote": "remote", "--branch": "branch", "--package": "packageName", "--git": "git", "--npm": "npm", "--gh": "gh", "--github-repo": "githubRepo", "--evidence": "evidencePath",
   };
   const positional: string[] = [];
   let isRollback = false;
@@ -347,7 +464,7 @@ export function main(argv: string[]): number {
   } catch (error) {
     if (!(error instanceof PromoteError)) throw error;
     process.stderr.write(`release-promote refused ${error.code}: ${error.message}\n`);
-    return error.code === "git_failed" || error.code === "npm_failed" ? 1 : 2;
+    return error.code === "git_failed" || error.code === "npm_failed" || error.code === "gh_failed" ? 1 : 2;
   }
 }
 

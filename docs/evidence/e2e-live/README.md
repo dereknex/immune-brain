@@ -8,7 +8,11 @@
 
 1. Merging the "chore: version packages" PR publishes the version to npm `next` and tags
    `immune-brain-v<version>` on the release commit. `latest` and `stable` do not move.
-2. Dogfood the version from `next`, run `bun run e2e:live` on the release tag, then commit `docs/evidence/e2e-live/<version>.json` to `main`.
+2. Dogfood the version from `next`. Either run `bun run e2e:live` on the release tag and commit
+   `docs/evidence/e2e-live/<version>.json` to `main`, or rely on the GitHub Actions CI gate
+   (when no `docs/evidence/e2e-live/<version>.json` is committed, `scripts/release-promote.ts`
+   verifies via `gh api` that `Typecheck, build and test` and `Host e2e journeys` passed on the
+   `immune-brain-v<version>` release commit — no `ANTHROPIC_API_KEY` required).
 3. Run the **Promote** workflow (`workflow_dispatch`, environment `release`) with the version.
    Rollback: run it with `rollback` checked; each run steps back one `-stable` release.
 
@@ -57,15 +61,20 @@ A journey with two failed attempts has `result: "fail"` and both attempts. `resu
 
 ## What promote accepts
 
-Promote accepts only `mode: "live"` evidence with `hosts.claude`, `hosts.pi` and `hosts.herdr`, and a
+When `docs/evidence/e2e-live/<version>.json` exists (or `--evidence <path>` is passed), promote
+validates it as `mode: "live"` evidence with `hosts.claude`, `hosts.pi` and `hosts.herdr`, and a
 passing result for every required pair: `J1` on `claude`, `J4` on `claude`, `pi` and `antigravity`
-(the batch journey `J2` retired with the unattended batch, ADR 0043 Slice 3). Checklist-mode evidence is refused, however complete. Promote refuses, before any
-write, with a named code: `invalid_version`, `evidence_missing`, `evidence_invalid` (also malformed
-journeys or missing Host versions), `evidence_commit_mismatch`, `evidence_version_mismatch`,
-`evidence_mode_unsupported` (checklist or unknown mode), `live_journey_missing`, `live_journey_failed`,
-`release_tag_missing`, `stable_not_fast_forward`, `stable_tag_conflict`, `npm_version_missing`.
-Rollback refuses with `stable_branch_missing` or `no_previous_stable_tag`. A rerun performs only the
-missing writes.
+(the batch journey `J2` retired with the unattended batch, ADR 0043 Slice 3). Checklist-mode evidence is refused, however complete.
+When no `docs/evidence/e2e-live/<version>.json` is committed and `--evidence` is not passed,
+promote queries GitHub check-runs via `gh api` and requires `Typecheck, build and test` and
+`Host e2e journeys` to be `completed`/`success` on the `immune-brain-v<version>` release commit.
+Promote refuses, before any write, with a named code: `invalid_version`, `evidence_missing`,
+`evidence_invalid` (also malformed journeys or missing Host versions), `evidence_commit_mismatch`,
+`evidence_version_mismatch`, `evidence_mode_unsupported` (checklist or unknown mode),
+`live_journey_missing`, `live_journey_failed`, `ci_repo_unresolved`, `ci_check_missing`,
+`ci_check_failed`, `release_tag_missing`, `stable_not_fast_forward`, `stable_tag_conflict`,
+`npm_version_missing`. Rollback refuses with `stable_branch_missing` or
+`no_previous_stable_tag`. A rerun performs only the missing writes.
 
 ## One-time maintainer setup (repository settings, outside the code)
 

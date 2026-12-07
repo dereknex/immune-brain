@@ -28,6 +28,7 @@ concurrency: promote
 
 permissions:
   contents: write
+  checks: read
   id-token: write
 
 jobs:
@@ -62,6 +63,7 @@ jobs:
         run: bun scripts/release-promote.ts "$VERSION"
         env:
           VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
 
       - name: Roll back
         if: ${{ inputs.rollback }}
