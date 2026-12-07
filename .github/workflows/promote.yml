@@ -6,8 +6,10 @@ name: Promote
 #
 # One-time repository setup (maintainer, outside this workflow):
 #   - Environment `release` with a required reviewer.
-#   - Secret `STABLE_PUSH_TOKEN`: a token allowed to push the protected `stable` branch and tags.
-#   - Secret `NPM_TOKEN`: an npm token allowed to run `npm dist-tag add`.
+#   - npm Trusted Publisher on npmjs.com for `promote.yml` (environment `release`) with
+#     "Allow npm dist-tag" enabled (no long-lived npm token secret).
+#   - Optional secret `STABLE_PUSH_TOKEN`: falls back to `github.token` unless `stable` branch
+#     protection/ruleset blocks the default `GITHUB_TOKEN`.
 #   - Create `stable` at the latest released commit before the first promote.
 on:
   workflow_dispatch:
@@ -26,6 +28,7 @@ concurrency: promote
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
   promote:
@@ -38,7 +41,7 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ secrets.STABLE_PUSH_TOKEN }}
+          token: ${{ secrets.STABLE_PUSH_TOKEN || github.token }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -49,17 +52,17 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
+
+      - name: Update npm for Trusted Publishing
+        # OIDC `npm dist-tag` requires npm >= 11.21.0 (or >= 12.2.0); pin major 11 to match release.yml.
+        run: npm install -g npm@11
 
       - name: Promote
         if: ${{ !inputs.rollback }}
         run: bun scripts/release-promote.ts "$VERSION"
         env:
           VERSION: ${{ inputs.version }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Roll back
         if: ${{ inputs.rollback }}
         run: bun scripts/release-promote.ts --rollback
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

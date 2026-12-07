@@ -122,6 +122,12 @@ describe("Pi-only release contract", () => {
     expect(promote).toContain("workflow_dispatch:");
     expect(promote).toContain("environment: release");
     expect(promote).toContain("bun scripts/release-promote.ts");
+    expect(promote).toContain("id-token: write");
+    expect(promote).toContain("token: ${{ secrets.STABLE_PUSH_TOKEN || github.token }}");
+    expect(promote).toContain("npm install -g npm@11");
+    expect(promote).not.toContain("registry-url:");
+    expect(promote).not.toContain("NODE_AUTH_TOKEN");
+    expect(promote).not.toContain("NPM_TOKEN");
   });
 
   it("uses Changesets as the only version and publish entrypoint", () => {
