@@ -1,9 +1,9 @@
 {
 	"claude": {
-		"pinned": "2.1.332",
+		"pinned": "2.1.337",
 		"minimum": "2.1.330"
 	},
 	"pi": {
-		"pinned": "1.7.0"
+		"pinned": "1.8.0"
 	}
 }
