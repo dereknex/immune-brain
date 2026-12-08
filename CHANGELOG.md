@@ -1,5 +1,11 @@
 # Changelog
 
+## 12.2.3
+
+### Patch Changes
+
+- [`254b5b9`](https://github.com/dereknex/immune-brain/commit/254b5b958ddcca2537f0fba299fdec7849782917) - Fix Antigravity `PreToolUse` native confirmation for `enroll({ initiative_slug })` without `task_id` by resolving the first queued Slice before previewing and issuing `force_ask`, fix cross-host Run Continuation binding/rebinding when `task_id` is omitted on `enroll`/`status` or when the workspace claim moves to the next serial Slice, and restrict Antigravity `PostToolUse` `SerialGrantCache` invalidation to `immune-brain` MCP calls.
+
 ## 12.2.2
 
 ### Patch Changes
