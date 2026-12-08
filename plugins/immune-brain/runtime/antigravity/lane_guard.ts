@@ -47,6 +47,7 @@ import {
 	antigravityRunContinuationPostToolUse,
 	antigravityRunContinuationPreToolUse,
 	isSessionPaused,
+	parseImmuneBrainTool,
 	recordPreToolUseCorrelationSync,
 } from "./run_continuation";
 
@@ -579,12 +580,15 @@ export async function antigravityPostToolUseHook(
 			dropPrivate(admissionPath(admissionId, root));
 		}
 	}
+	const immuneBrainTool = parseImmuneBrainTool(payload.toolCall.name, payload.toolCall.args ?? {});
+	const isImmuneBrainMcpCall = Boolean(immuneBrainTool && immuneBrainTool.operation !== "invoke_subagent");
 	if (
 		call?.operation === "stop"
-		|| (typeof payload.error === "string" && payload.error.length > 0)
-		|| (typeof payload.result === "string"
-			&& (/"state"\s*:\s*"(?:rework|failed|blocked|awaiting_user|stopped|halted)"/.test(payload.result)
-				|| /"halted"\s*:\s*\{/.test(payload.result)))
+		|| (isImmuneBrainMcpCall
+			&& ((typeof payload.error === "string" && payload.error.length > 0)
+				|| (typeof payload.result === "string"
+					&& (/"state"\s*:\s*"(?:rework|failed|blocked|awaiting_user|stopped|halted)"/.test(payload.result)
+						|| /"halted"\s*:\s*\{/.test(payload.result)))))
 	) {
 		dropPrivate(serialGrantPath(payload.conversationId, root));
 	}
@@ -734,8 +738,8 @@ async function prepareEnrollConfirmation(
 	locations: PhaseEntryLocations,
 ): Promise<PreToolUseHookDecision> {
 	const { call, cwd, root, stepIdx, admissionId } = sync;
-	const taskId = typeof call.opArgs.task_id === "string" ? call.opArgs.task_id : "";
-	if (!taskId || "native_decision" in call.opArgs || "entry_token" in call.opArgs) return { decision: "allow" };
+	if ("native_decision" in call.opArgs || "entry_token" in call.opArgs) return { decision: "allow" };
+	const rawTaskId = typeof call.opArgs.task_id === "string" ? call.opArgs.task_id.trim() : "";
 	let initiativeSlug: string | undefined;
 	if (typeof call.opArgs.initiative_slug === "string" && call.opArgs.initiative_slug.trim()) {
 		try {
@@ -744,43 +748,49 @@ async function prepareEnrollConfirmation(
 			return { decision: "deny", reason: error instanceof Error ? error.message : String(error) };
 		}
 	}
+	if (!rawTaskId && !initiativeSlug) return { decision: "allow" };
 	let workspaceRealpath: string;
 	try {
 		workspaceRealpath = realpathSync(cwd);
 	} catch {
 		return { decision: "allow" };
 	}
-	if (initiativeSlug) {
-		const serialPath = serialGrantPath(conversationId, root);
-		let rawSerial: string | undefined;
-		try { rawSerial = readPrivate(serialPath); } catch {}
-		if (rawSerial) {
-			try {
-				const cached = JSON.parse(rawSerial) as SerialGrantCache;
-				const idx = cached.queue.findIndex((item) => item.taskId === taskId);
-				const priorsSettled = idx > 0
-					&& cached.conversation === conversationId
-					&& cached.workspace === workspaceRealpath
-					&& cached.initiative_slug === initiativeSlug
-					&& cached.queue.slice(0, idx).every((prev) => {
-						const tombstone = readTaskTombstone(cwd, prev.taskId);
-						const active = readTaskRecordRaw(cwd, prev.taskId).record;
-						return tombstone?.terminal_lifecycle === "done" && !active;
-					});
-				if (priorsSettled) {
-					return { decision: "allow" };
-				}
-			} catch {}
-			dropPrivate(serialPath);
-		}
-	}
-	const previewRuntime = new AntigravityRuntime({
-		cwd, env: {}, interactive: true,
-		probeHost: () => ({ ok: true, version: "1.0.0", platform: process.platform }),
-	});
+	const previewRuntimeRef: { current: AntigravityRuntime | null } = { current: null };
+	const getPreviewRuntime = (): AntigravityRuntime => {
+		previewRuntimeRef.current ??= new AntigravityRuntime({
+			cwd, env: {}, interactive: true,
+			probeHost: () => ({ ok: true, version: "1.0.0", platform: process.platform }),
+		});
+		return previewRuntimeRef.current;
+	};
 	let confirmInput: NativeConfirmationInput | null;
 	try {
-		confirmInput = await previewRuntime.previewEnrollment(taskId, {
+		const taskId = rawTaskId || (await getPreviewRuntime().resolveInitiativeFirstTaskId(initiativeSlug!));
+		if (initiativeSlug) {
+			const serialPath = serialGrantPath(conversationId, root);
+			let rawSerial: string | undefined;
+			try { rawSerial = readPrivate(serialPath); } catch {}
+			if (rawSerial) {
+				try {
+					const cached = JSON.parse(rawSerial) as SerialGrantCache;
+					const idx = cached.queue.findIndex((item) => item.taskId === taskId);
+					const priorsSettled = idx > 0
+						&& cached.conversation === conversationId
+						&& cached.workspace === workspaceRealpath
+						&& cached.initiative_slug === initiativeSlug
+						&& cached.queue.slice(0, idx).every((prev) => {
+							const tombstone = readTaskTombstone(cwd, prev.taskId);
+							const active = readTaskRecordRaw(cwd, prev.taskId).record;
+							return tombstone?.terminal_lifecycle === "done" && !active;
+						});
+					if (priorsSettled) {
+						return { decision: "allow" };
+					}
+				} catch {}
+				dropPrivate(serialPath);
+			}
+		}
+		confirmInput = await getPreviewRuntime().previewEnrollment(taskId, {
 			sessionId: conversationId,
 			toolCallId: admissionId,
 			taskId,
@@ -789,7 +799,7 @@ async function prepareEnrollConfirmation(
 			...(sync.state?.token ? { entryToken: sync.state.token } : {}),
 		});
 	} finally {
-		await previewRuntime.shutdown();
+		if (previewRuntimeRef.current) await previewRuntimeRef.current.shutdown();
 	}
 	if (!confirmInput) return { decision: "allow" };
 	if (confirmInput.initiativeSerial) {

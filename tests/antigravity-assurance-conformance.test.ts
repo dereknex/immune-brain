@@ -3888,3 +3888,224 @@ describe("Antigravity allow rule provenance (AARP-A1, AARP-A2)", () => {
 		});
 	}, 60_000);
 });
+
+describe("Antigravity serial initiative enrollment without task_id", () => {
+	const dirs: string[] = [];
+	afterEach(() => {
+		for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+	});
+
+	function makeDir(label: string): string {
+		const raw = mkdtempSync(join(tmpdir(), `ag-serial-slug-${label}-`));
+		const dir = realpathSync(raw);
+		dirs.push(dir);
+		return dir;
+	}
+
+	it("opens PreToolUse force_ask for enroll({ initiative_slug }), binds/rebinds continuation, and preserves SerialGrantCache on unrelated PostToolUse errors", async () => {
+		const root = makeDir("repo");
+		const store = makeDir("store");
+		const home = makeDir("home");
+		const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+		const validVerification = JSON.stringify({
+			contract: "assurance_kernel/verification_descriptor/v2",
+			command: { executable: "sh", argv: ["-c", "exit 0"], cwd: ".", timeout_ms: 10_000, max_output_bytes: 65_536 },
+			environment: { prepare: null, writable_paths: [] },
+		});
+		const writeSliceIntent = (taskId: string, file: string) => {
+			mkdirSync(join(root, "docs", "plans"), { recursive: true });
+			writeFileSync(
+				join(root, "docs", "plans", `${taskId}.intent.json`),
+				`${JSON.stringify({
+					contract: "assurance_kernel/task_intent/v1",
+					task_id: taskId,
+					owner: "user",
+					goal: `Deliver ${taskId}`,
+					acceptance: [{ id: "AC1", assertion: `${taskId} passes`, verification: validVerification }],
+					scope_hint: [file],
+					risk: "routine",
+					revision: 1,
+				}, null, 2)}\n`,
+			);
+		};
+		mkdirSync(join(root, "docs", "initiatives"), { recursive: true });
+		writeFileSync(join(root, ".gitignore"), ".imm/\n");
+		writeFileSync(join(root, "s1.txt"), "s1-before\n");
+		writeFileSync(join(root, "s2.txt"), "s2-before\n");
+		writeSliceIntent("serial-no-task-s1", "s1.txt");
+		writeSliceIntent("serial-no-task-s2", "s2.txt");
+		writeFileSync(
+			join(root, "docs", "initiatives", "serial-no-task.md"),
+			"# Serial No Task\n\n## S1: Slice 1\nTasks:\n- serial-no-task-s1\n\n## S2: Slice 2\nBlocked by: serial-no-task-s1\nTasks:\n- serial-no-task-s2\n",
+		);
+		git("init", "-q", "-b", "main");
+		git("config", "user.email", "test@example.com");
+		git("config", "user.name", "Test User");
+		git("add", ".");
+		git("commit", "-qm", "init");
+
+		const conversationId = "conv-serial-no-task";
+		const transcriptPath = join(root, ".imm", "transcript.jsonl");
+		mkdirSync(join(root, ".imm"), { recursive: true });
+		writeFileSync(transcriptPath, `${JSON.stringify({ step_index: 1 })}\n`);
+
+		// 1. PreInvocation records live /drive entry.
+		await antigravityPreInvocationHookAsync({
+			invocationNum: 0,
+			conversationId,
+			workspacePaths: [root],
+			lastUserInput: "/immune-brain:drive docs/initiatives/serial-no-task.md",
+		}, { root: store, home });
+
+		// 2. PreToolUse for enroll({ initiative_slug }) without task_id opens force_ask with resolved first Slice task_id.
+		const s1Hook = await antigravityPreToolUseHookAsync({
+			conversationId,
+			stepIdx: 2,
+			workspacePaths: [root],
+			toolCall: {
+				name: "call_mcp_tool",
+				args: { ServerName: "immune-brain_immune-brain", ToolName: "enroll", Arguments: { initiative_slug: "serial-no-task" } },
+			},
+		}, { root: store, home });
+		expect(s1Hook.decision).toBe("force_ask");
+		expect(s1Hook.reason).toContain("First task: serial-no-task-s1");
+		expect(s1Hook.reason).toContain("Initiative: serial-no-task");
+
+		const serialCachePath = join(cacheDir(store, ANTIGRAVITY_CACHE_DIR), `${sessionHash(conversationId)}.serial-initiative`);
+		expect(existsSync(serialCachePath)).toBe(true);
+
+		// 3. MCP enroll({ initiative_slug }) consumes the PreToolUse grant and enrolls S1.
+		const mcp = createAntigravityMcpRuntime({
+			cwd: root,
+			interactive: true,
+			confirmationStoreRoot: store,
+		});
+		mcp.bindClientHandshake({ version: "v1.5.5", interactive: true, protocolVersion: "2025-06-18" });
+		const enrolledS1 = await mcp.callTool(
+			"enroll",
+			{ initiative_slug: "serial-no-task" },
+			{ toolCallId: `${conversationId}:2`, admissionId: `${conversationId}:2:enroll` },
+		) as { state?: string; task_id?: string; serial_initiative?: { initiative_id: string; cursor: number; queue_length: number } };
+		expect(enrolledS1.state).toBe("enrolled");
+		expect(enrolledS1.task_id).toBe("serial-no-task-s1");
+		expect(enrolledS1.serial_initiative).toMatchObject({ initiative_id: "serial-no-task", cursor: 0, queue_length: 2 });
+
+		// 4. PostToolUse binds Run Continuation to S1 despite task_id having been omitted from PreToolUse args.
+		await antigravityPostToolUseHook({
+			conversationId,
+			stepIdx: 2,
+			workspacePaths: [root],
+			toolCall: {
+				name: "call_mcp_tool",
+				args: { ServerName: "immune-brain_immune-brain", ToolName: "enroll", Arguments: { initiative_slug: "serial-no-task" } },
+			},
+			result: JSON.stringify(enrolledS1),
+		}, { root: store, home });
+
+		const stopAfterS1Enroll = await antigravityRunContinuationHook({
+			conversationId,
+			workspacePaths: [root],
+			transcriptPath,
+			executionNum: 1,
+		}, store);
+		expect(stopAfterS1Enroll).toMatchObject({ decision: "continue" });
+		expect(stopAfterS1Enroll.reason).toContain("serial-no-task-s1");
+
+		// 5. Unrelated call_mcp_tool PostToolUse failure must NOT drop SerialGrantCache.
+		await antigravityPostToolUseHook({
+			conversationId,
+			stepIdx: 3,
+			workspacePaths: [root],
+			toolCall: {
+				name: "call_mcp_tool",
+				args: { ServerName: "other-server", ToolName: "some_tool", Arguments: {} },
+			},
+			error: "unrelated tool failed",
+		}, { root: store, home });
+		expect(existsSync(serialCachePath)).toBe(true);
+
+		// 6. Settle S1 via advance_assurance (routine slice commits & advances serial cursor).
+		writeFileSync(join(root, "s1.txt"), "s1-after\n");
+		git("add", "s1.txt");
+		const advS1 = await mcp.callTool(
+			"advance_assurance",
+			{ task_id: "serial-no-task-s1" },
+			{ toolCallId: `${conversationId}:4`, admissionId: `${conversationId}:4:advance_assurance` },
+		) as { state?: string };
+		expect(advS1.state).toBe("completed");
+
+		// 7. S2 enroll({ initiative_slug }) without task_id hits SerialGrantCache (allow, no second force_ask) and rebinds continuation to S2.
+		const s2Hook = await antigravityPreToolUseHookAsync({
+			conversationId,
+			stepIdx: 5,
+			workspacePaths: [root],
+			toolCall: {
+				name: "call_mcp_tool",
+				args: { ServerName: "immune-brain_immune-brain", ToolName: "enroll", Arguments: { initiative_slug: "serial-no-task" } },
+			},
+		}, { root: store, home });
+		expect(s2Hook).toEqual({ decision: "allow" });
+
+		const enrolledS2 = await mcp.callTool(
+			"enroll",
+			{ initiative_slug: "serial-no-task" },
+			{ toolCallId: `${conversationId}:5`, admissionId: `${conversationId}:5:enroll` },
+		) as { state?: string; task_id?: string; serial_initiative?: { cursor: number } };
+		expect(enrolledS2.state).toBe("enrolled");
+		expect(enrolledS2.task_id).toBe("serial-no-task-s2");
+		expect(enrolledS2.serial_initiative?.cursor).toBe(1);
+
+		await antigravityPostToolUseHook({
+			conversationId,
+			stepIdx: 5,
+			workspacePaths: [root],
+			toolCall: {
+				name: "call_mcp_tool",
+				args: { ServerName: "immune-brain_immune-brain", ToolName: "enroll", Arguments: { initiative_slug: "serial-no-task" } },
+			},
+			result: JSON.stringify(enrolledS2),
+		}, { root: store, home });
+
+		writeFileSync(transcriptPath, `${JSON.stringify({ step_index: 6 })}\n`);
+		const stopAfterS2Enroll = await antigravityRunContinuationHook({
+			conversationId,
+			workspacePaths: [root],
+			transcriptPath,
+			executionNum: 2,
+		}, store);
+		expect(stopAfterS2Enroll).toMatchObject({ decision: "continue" });
+		expect(stopAfterS2Enroll.reason).toContain("serial-no-task-s2");
+
+		// 8. Also verify status({}) without task_id binds continuation from response.task_id in a fresh conversation.
+		const freshConv = "conv-status-no-task";
+		await antigravityPreInvocationHookAsync({
+			invocationNum: 0,
+			conversationId: freshConv,
+			workspacePaths: [root],
+			lastUserInput: "/immune-brain:drive serial-no-task-s2",
+		}, { root: store, home });
+		await antigravityPreToolUseHookAsync({
+			conversationId: freshConv,
+			stepIdx: 1,
+			workspacePaths: [root],
+			toolCall: { name: "call_mcp_tool", args: { ServerName: "immune-brain_immune-brain", ToolName: "status", Arguments: {} } },
+		}, { root: store, home });
+		await antigravityPostToolUseHook({
+			conversationId: freshConv,
+			stepIdx: 1,
+			workspacePaths: [root],
+			toolCall: { name: "call_mcp_tool", args: { ServerName: "immune-brain_immune-brain", ToolName: "status", Arguments: {} } },
+			result: JSON.stringify({ task_id: "serial-no-task-s2", active_task: "serial-no-task-s2" }),
+		}, { root: store, home });
+		const stopFromStatus = await antigravityRunContinuationHook({
+			conversationId: freshConv,
+			workspacePaths: [root],
+			transcriptPath,
+			executionNum: 3,
+		}, store);
+		expect(stopFromStatus).toMatchObject({ decision: "continue" });
+		expect(stopFromStatus.reason).toContain("serial-no-task-s2");
+
+		await mcp.shutdown();
+	}, 30_000);
+});

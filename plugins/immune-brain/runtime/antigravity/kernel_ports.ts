@@ -110,6 +110,10 @@ export class AntigravityRuntime {
 		return this.runtime.previewEnrollment(...args);
 	}
 
+	resolveInitiativeFirstTaskId(...args: Parameters<HostRuntime["resolveInitiativeFirstTaskId"]>): ReturnType<HostRuntime["resolveInitiativeFirstTaskId"]> {
+		return this.runtime.resolveInitiativeFirstTaskId(...args);
+	}
+
 	runSerialInitiative(...args: Parameters<HostRuntime["runSerialInitiative"]>): ReturnType<HostRuntime["runSerialInitiative"]> {
 		return this.runtime.runSerialInitiative(...args);
 	}

@@ -301,28 +301,40 @@ export async function applyRunContinuationEvent(host: RunContinuationHost, root:
 			return { kind: "none" };
 		}
 		const response = event.response;
+		const resolvedTaskId =
+			correlated.task_id
+			?? ((event.operation === "enroll" || event.operation === "status")
+				&& typeof response?.task_id === "string"
+				&& response.task_id.trim()
+				? response.task_id.trim()
+				: null);
 		if (
 			event.operation === "enroll"
 			&& response?.state === "enrolled"
-			&& correlated.task_id
+			&& resolvedTaskId
 			&& metadata.state
-			&& correlated.task_id !== metadata.state.binding.task_id
+			&& resolvedTaskId !== metadata.state.binding.task_id
 		) {
 			const previous = await projectTaskStatus(workspace, metadata.state.binding.task_id);
-			if (!previous.claim || previous.projection.lifecycle === "done" || previous.projection.lifecycle === "stopped") {
-				const enrolled = await projectTaskStatus(workspace, correlated.task_id);
-				if (!enrolled.error && enrolled.claim?.task_id === correlated.task_id && enrolled.projection.lifecycle === "active" && enrolled.projection.run_id) {
-					metadata.state = bindRun({ kind: "task", workspace, session_id: sessionId, task_id: correlated.task_id, run_id: enrolled.projection.run_id });
+			const previousClaimReleased =
+				!previous.claim
+				|| previous.projection.lifecycle === "done"
+				|| previous.projection.lifecycle === "stopped"
+				|| (previous.claim.task_id === resolvedTaskId && !readTaskRecordRaw(workspace, metadata.state.binding.task_id).record);
+			if (previousClaimReleased) {
+				const enrolled = await projectTaskStatus(workspace, resolvedTaskId);
+				if (!enrolled.error && enrolled.claim?.task_id === resolvedTaskId && enrolled.projection.lifecycle === "active" && enrolled.projection.run_id) {
+					metadata.state = bindRun({ kind: "task", workspace, session_id: sessionId, task_id: resolvedTaskId, run_id: enrolled.projection.run_id });
 					clearReviewTracking(metadata);
 				}
 			}
 		}
-		if (!metadata.state && correlated.task_id && (event.operation === "status" || event.operation === "enroll")) {
-			const status = await projectTaskStatus(workspace, correlated.task_id);
-			if (!status.error && status.claim?.task_id === correlated.task_id && status.projection.lifecycle === "active" && status.projection.run_id)
-				metadata.state = bindRun({ kind: "task", workspace, session_id: sessionId, task_id: correlated.task_id, run_id: status.projection.run_id });
+		if (!metadata.state && resolvedTaskId && (event.operation === "status" || event.operation === "enroll")) {
+			const status = await projectTaskStatus(workspace, resolvedTaskId);
+			if (!status.error && status.claim?.task_id === resolvedTaskId && status.projection.lifecycle === "active" && status.projection.run_id)
+				metadata.state = bindRun({ kind: "task", workspace, session_id: sessionId, task_id: resolvedTaskId, run_id: status.projection.run_id });
 		}
-		if (metadata.state && correlated.task_id !== metadata.state.binding.task_id) return { kind: "none" };
+		if (metadata.state && resolvedTaskId !== metadata.state.binding.task_id) return { kind: "none" };
 		if (event.operation === "advance_assurance" && response?.state === "review_ready") {
 			const reviewSession = response.review_session as { output_path?: unknown } | undefined;
 			if (typeof reviewSession?.output_path === "string" && reviewSession.output_path) {

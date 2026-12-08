@@ -16228,22 +16228,24 @@ async function applyRunContinuationEvent(host, root, session, event) {
       return { kind: "none" };
     }
     const response = event.response;
-    if (event.operation === "enroll" && response?.state === "enrolled" && correlated.task_id && metadata.state && correlated.task_id !== metadata.state.binding.task_id) {
+    const resolvedTaskId = correlated.task_id ?? ((event.operation === "enroll" || event.operation === "status") && typeof response?.task_id === "string" && response.task_id.trim() ? response.task_id.trim() : null);
+    if (event.operation === "enroll" && response?.state === "enrolled" && resolvedTaskId && metadata.state && resolvedTaskId !== metadata.state.binding.task_id) {
       const previous = await projectTaskStatus(workspace, metadata.state.binding.task_id);
-      if (!previous.claim || previous.projection.lifecycle === "done" || previous.projection.lifecycle === "stopped") {
-        const enrolled = await projectTaskStatus(workspace, correlated.task_id);
-        if (!enrolled.error && enrolled.claim?.task_id === correlated.task_id && enrolled.projection.lifecycle === "active" && enrolled.projection.run_id) {
-          metadata.state = bindRun({ kind: "task", workspace, session_id: sessionId, task_id: correlated.task_id, run_id: enrolled.projection.run_id });
+      const previousClaimReleased = !previous.claim || previous.projection.lifecycle === "done" || previous.projection.lifecycle === "stopped" || previous.claim.task_id === resolvedTaskId && !readTaskRecordRaw(workspace, metadata.state.binding.task_id).record;
+      if (previousClaimReleased) {
+        const enrolled = await projectTaskStatus(workspace, resolvedTaskId);
+        if (!enrolled.error && enrolled.claim?.task_id === resolvedTaskId && enrolled.projection.lifecycle === "active" && enrolled.projection.run_id) {
+          metadata.state = bindRun({ kind: "task", workspace, session_id: sessionId, task_id: resolvedTaskId, run_id: enrolled.projection.run_id });
           clearReviewTracking(metadata);
         }
       }
     }
-    if (!metadata.state && correlated.task_id && (event.operation === "status" || event.operation === "enroll")) {
-      const status = await projectTaskStatus(workspace, correlated.task_id);
-      if (!status.error && status.claim?.task_id === correlated.task_id && status.projection.lifecycle === "active" && status.projection.run_id)
-        metadata.state = bindRun({ kind: "task", workspace, session_id: sessionId, task_id: correlated.task_id, run_id: status.projection.run_id });
+    if (!metadata.state && resolvedTaskId && (event.operation === "status" || event.operation === "enroll")) {
+      const status = await projectTaskStatus(workspace, resolvedTaskId);
+      if (!status.error && status.claim?.task_id === resolvedTaskId && status.projection.lifecycle === "active" && status.projection.run_id)
+        metadata.state = bindRun({ kind: "task", workspace, session_id: sessionId, task_id: resolvedTaskId, run_id: status.projection.run_id });
     }
-    if (metadata.state && correlated.task_id !== metadata.state.binding.task_id)
+    if (metadata.state && resolvedTaskId !== metadata.state.binding.task_id)
       return { kind: "none" };
     if (event.operation === "advance_assurance" && response?.state === "review_ready") {
       const reviewSession = response.review_session;
@@ -18131,6 +18133,9 @@ class AntigravityRuntime {
   previewEnrollment(...args) {
     return this.runtime.previewEnrollment(...args);
   }
+  resolveInitiativeFirstTaskId(...args) {
+    return this.runtime.resolveInitiativeFirstTaskId(...args);
+  }
   runSerialInitiative(...args) {
     return this.runtime.runSerialInitiative(...args);
   }
@@ -18772,7 +18777,9 @@ async function antigravityPostToolUseHook(payload, locations = {}) {
       dropPrivate(admissionPath(admissionId, root));
     }
   }
-  if (call?.operation === "stop" || typeof payload.error === "string" && payload.error.length > 0 || typeof payload.result === "string" && (/"state"\s*:\s*"(?:rework|failed|blocked|awaiting_user|stopped|halted)"/.test(payload.result) || /"halted"\s*:\s*\{/.test(payload.result))) {
+  const immuneBrainTool = parseImmuneBrainTool(payload.toolCall.name, payload.toolCall.args ?? {});
+  const isImmuneBrainMcpCall = Boolean(immuneBrainTool && immuneBrainTool.operation !== "invoke_subagent");
+  if (call?.operation === "stop" || isImmuneBrainMcpCall && (typeof payload.error === "string" && payload.error.length > 0 || typeof payload.result === "string" && (/"state"\s*:\s*"(?:rework|failed|blocked|awaiting_user|stopped|halted)"/.test(payload.result) || /"halted"\s*:\s*\{/.test(payload.result)))) {
     dropPrivate(serialGrantPath(payload.conversationId, root));
   }
   try {
@@ -18866,9 +18873,9 @@ function issueNativeConfirmationForceAsk(conversation, stepIdx, admissionId, wor
 }
 async function prepareEnrollConfirmation(conversationId, sync, locations) {
   const { call, cwd, root, stepIdx, admissionId } = sync;
-  const taskId = typeof call.opArgs.task_id === "string" ? call.opArgs.task_id : "";
-  if (!taskId || "native_decision" in call.opArgs || "entry_token" in call.opArgs)
+  if ("native_decision" in call.opArgs || "entry_token" in call.opArgs)
     return { decision: "allow" };
+  const rawTaskId = typeof call.opArgs.task_id === "string" ? call.opArgs.task_id.trim() : "";
   let initiativeSlug;
   if (typeof call.opArgs.initiative_slug === "string" && call.opArgs.initiative_slug.trim()) {
     try {
@@ -18877,43 +18884,50 @@ async function prepareEnrollConfirmation(conversationId, sync, locations) {
       return { decision: "deny", reason: error instanceof Error ? error.message : String(error) };
     }
   }
+  if (!rawTaskId && !initiativeSlug)
+    return { decision: "allow" };
   let workspaceRealpath;
   try {
     workspaceRealpath = realpathSync18(cwd);
   } catch {
     return { decision: "allow" };
   }
-  if (initiativeSlug) {
-    const serialPath = serialGrantPath(conversationId, root);
-    let rawSerial;
-    try {
-      rawSerial = readPrivate(serialPath);
-    } catch {}
-    if (rawSerial) {
-      try {
-        const cached = JSON.parse(rawSerial);
-        const idx = cached.queue.findIndex((item) => item.taskId === taskId);
-        const priorsSettled = idx > 0 && cached.conversation === conversationId && cached.workspace === workspaceRealpath && cached.initiative_slug === initiativeSlug && cached.queue.slice(0, idx).every((prev) => {
-          const tombstone = readTaskTombstone(cwd, prev.taskId);
-          const active = readTaskRecordRaw(cwd, prev.taskId).record;
-          return tombstone?.terminal_lifecycle === "done" && !active;
-        });
-        if (priorsSettled) {
-          return { decision: "allow" };
-        }
-      } catch {}
-      dropPrivate(serialPath);
-    }
-  }
-  const previewRuntime = new AntigravityRuntime({
-    cwd,
-    env: {},
-    interactive: true,
-    probeHost: () => ({ ok: true, version: "1.0.0", platform: process.platform })
-  });
+  const previewRuntimeRef = { current: null };
+  const getPreviewRuntime = () => {
+    previewRuntimeRef.current ??= new AntigravityRuntime({
+      cwd,
+      env: {},
+      interactive: true,
+      probeHost: () => ({ ok: true, version: "1.0.0", platform: process.platform })
+    });
+    return previewRuntimeRef.current;
+  };
   let confirmInput;
   try {
-    confirmInput = await previewRuntime.previewEnrollment(taskId, {
+    const taskId = rawTaskId || await getPreviewRuntime().resolveInitiativeFirstTaskId(initiativeSlug);
+    if (initiativeSlug) {
+      const serialPath = serialGrantPath(conversationId, root);
+      let rawSerial;
+      try {
+        rawSerial = readPrivate(serialPath);
+      } catch {}
+      if (rawSerial) {
+        try {
+          const cached = JSON.parse(rawSerial);
+          const idx = cached.queue.findIndex((item) => item.taskId === taskId);
+          const priorsSettled = idx > 0 && cached.conversation === conversationId && cached.workspace === workspaceRealpath && cached.initiative_slug === initiativeSlug && cached.queue.slice(0, idx).every((prev) => {
+            const tombstone = readTaskTombstone(cwd, prev.taskId);
+            const active = readTaskRecordRaw(cwd, prev.taskId).record;
+            return tombstone?.terminal_lifecycle === "done" && !active;
+          });
+          if (priorsSettled) {
+            return { decision: "allow" };
+          }
+        } catch {}
+        dropPrivate(serialPath);
+      }
+    }
+    confirmInput = await getPreviewRuntime().previewEnrollment(taskId, {
       sessionId: conversationId,
       toolCallId: admissionId,
       taskId,
@@ -18922,7 +18936,8 @@ async function prepareEnrollConfirmation(conversationId, sync, locations) {
       ...sync.state?.token ? { entryToken: sync.state.token } : {}
     });
   } finally {
-    await previewRuntime.shutdown();
+    if (previewRuntimeRef.current)
+      await previewRuntimeRef.current.shutdown();
   }
   if (!confirmInput)
     return { decision: "allow" };

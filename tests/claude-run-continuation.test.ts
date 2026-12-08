@@ -405,4 +405,41 @@ describe("Claude run continuation", () => {
 			h.dispose();
 		}
 	});
+
+	test("status({}) and enroll({ initiative_slug }) bind and rebind continuation from response.task_id when task_id is omitted from tool_input", async () => {
+		const h = fixture();
+		const projection = spyOn(coordinator, "projectTaskStatus");
+		try {
+			await h.prompt("/drive docs/initiatives/cont-init.md");
+			const liveA = await coordinator.projectTaskStatus(h.root, "slice-a");
+			const liveB = {
+				...liveA,
+				task_id: "slice-b",
+				claim: { ...liveA.claim!, task_id: "slice-b" },
+				projection: { ...liveA.projection, task_id: "slice-b", run_id: "run-b" },
+			};
+			projection.mockImplementation(async (_workspace, taskId) => (taskId === "slice-b" ? liveB : liveA));
+
+			const statusCall = { tool_name: "mcp__plugin_immune-brain_immune-brain__status", tool_use_id: "tool-no-id-status", tool_input: {} };
+			await h.hook({ hook_event_name: "PreToolUse", ...statusCall });
+			await h.hook({ hook_event_name: "PostToolUse", ...statusCall, tool_response: { task_id: "slice-a", active_task: "slice-a" } });
+			const stopA = JSON.parse((await h.stop())!);
+			expect(stopA.decision).toBe("block");
+			expect(stopA.reason).toContain("slice-a");
+
+			// Settle slice-a in projection, then enroll({ initiative_slug }) without task_id returns task_id: "slice-b".
+			const doneA = { ...liveA, claim: null, projection: { ...liveA.projection, lifecycle: "done" as const, completion_ready: true } };
+			projection.mockImplementation(async (_workspace, taskId) => (taskId === "slice-b" ? liveB : doneA));
+
+			const enrollCall = { tool_name: "mcp__plugin_immune-brain_immune-brain__enroll", tool_use_id: "tool-no-id-enroll", tool_input: { initiative_slug: "cont-init" } };
+			await h.hook({ hook_event_name: "PreToolUse", ...enrollCall });
+			await h.hook({ hook_event_name: "PostToolUse", ...enrollCall, tool_response: { state: "enrolled", task_id: "slice-b" } });
+			const stopB = JSON.parse((await h.stop())!);
+			expect(stopB.decision).toBe("block");
+			expect(stopB.reason).toContain("slice-b");
+		} finally {
+			projection.mockRestore();
+			h.dispose();
+		}
+	});
 });
