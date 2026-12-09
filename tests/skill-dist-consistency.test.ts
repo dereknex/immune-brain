@@ -66,7 +66,7 @@ function routeLine(loader: string, prefix: string): string {
 
 // The Planner starts on the user's request, by slash command or in natural language (ADR 0020);
 // every other public packaged Skill (drive, fix-pr, pr-review, clarify, prune-docs, slim,
-// prune-tests, design-review) requires an explicit entry.
+// prune-tests, design-review, propose-issue) requires an explicit entry.
 const REQUEST_TRIGGERED: Record<string, string> = {
 	"draw-up": "Use when the user asks for an Immune-Brain Spec, Plan, or TaskIntent for a repository change.",
 };
@@ -83,6 +83,7 @@ const TRIGGER_CASES: Array<[name: string, explicit: string, ordinary: string, sc
 	["slim", "slim AGENTS.md with Immune-Brain", "is AGENTS.md too long?", "tracked AGENTS.md"],
 	["prune-tests", "prune redundant tests with Immune-Brain", "is this test redundant?", "redundant, bloated, or orphaned tests"],
 	["design-review", "run a UI design-contract review with Immune-Brain", "is this button aligned?", "design-contract review"],
+	["propose-issue", "propose a GitHub issue from this discussion with Immune-Brain", "create a file", "GitHub issue proposal"],
 ];
 
 

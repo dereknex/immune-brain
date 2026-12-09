@@ -1,8 +1,8 @@
 # Public Skill 目录与系统 Subagent 参考
 
-本页描述 Immune-Brain 的九个 user-facing Skill 入口及其内部 role/runtime 合同。
-Managed Path 入口是 `clarify`、`draw-up` 和 `drive`；`fix-pr`、`prune-docs`、`slim`、
-`prune-tests`、`revisit` 和 `design-review` 是独立 host-native 维护 Skill，逐项说明见
+本页描述 Immune-Brain 的十个 user-facing Skill 入口及其内部 role/runtime 合同。
+Managed Path 入口是 `clarify`、`draw-up` 和 `drive`；`fix-pr`、`pr-review`、`prune-docs`、`slim`、
+`prune-tests`、`revisit`、`design-review` 和 `propose-issue` 是独立 host-native 维护与工具 Skill，逐项说明见
 [`immune-brain-skills-guide.md`](immune-brain-skills-guide.md)。下文的 executor、QA、Review、explorer、advisory、
 Compounder 以及 Loop 内部 repair role 都不是额外可安装 Skill。
 
@@ -10,7 +10,7 @@ Compounder 以及 Loop 内部 repair role 都不是额外可安装 Skill。
 
 ---
 
-## 九个 public Skill 入口与内部 role 合同
+## 十个 public Skill 入口与内部 role 合同
 
 ### `clarify`
 对问题先做结构化头脑风暴，明确范围、边界和假设，并把任务转换成可规划状态。
@@ -166,7 +166,7 @@ internal executor 执行，
 
 The table below deliberately separates discoverable public Skills (the two Managed Path entries
 `draw-up` and `drive`, plus the standalone host-native `clarify`) from roles that only `drive`
-dispatches internally. The full 9-Skill inventory lives in `plugins/immune-brain/skills/registry.yaml`.
+dispatches internally. The full 10-Skill inventory lives in `plugins/immune-brain/skills/registry.yaml`.
 
 | Surface | Write boundary | Output |
 |---|---|---|

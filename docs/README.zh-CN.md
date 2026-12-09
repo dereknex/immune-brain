@@ -28,7 +28,7 @@ Pi、Claude Code 与 Antigravity（`plugins/immune-brain-antigravity/`）是支�
 - [推荐工作流：与 mattpocock/skills 组合使用](#推荐工作流与-mattpocockskills-组合使用)
 - [实战案例](#实战案例)
 - [核心设计哲学：把“判断”变成“查表”](#核心设计哲学把判断变成查表用确定性工程驾驭多模型)
-- [9 个随包 Skills（另附 `revisit` 独立示例）](#9-个随包-skills另附-revisit-独立示例)
+- [10 个随包 Skills（另附 `revisit` 独立示例）](#10-个随包-skills另附-revisit-独立示例)
 - [生命周期](#生命周期)
 - [Initiatives](#initiatives)
 - [配置](#配置)
@@ -63,7 +63,7 @@ pi update npm:immune-brain        # 升级到下一个已晋升版本
 pi install npm:immune-brain@next
 ```
 
-无需额外 server 配置，通过 Pi 安装后 9 个公开 Skill（`clarify`、`draw-up`、`drive`、`fix-pr`、`pr-review`、`prune-docs`、`slim`、`prune-tests`、`design-review`）即自动可用。
+无需额外 server 配置，通过 Pi 安装后 10 个公开 Skill（`clarify`、`draw-up`、`drive`、`fix-pr`、`pr-review`、`prune-docs`、`slim`、`prune-tests`、`design-review`、`propose-issue`）即自动可用。
 
 ### 在 Claude Code 中使用
 
@@ -160,6 +160,7 @@ Immune-Brain 提供两种清晰的工作模式：日常轻量编码走 **Host-na
 | 测试用例膨胀、重复 | `/prune-tests` | → 只读审计测试，仅合并或删除经审批、有退休或覆盖率证据的条目 |
 | 工作流在哪里遇到阻力、如何改进 | `/revisit` | → 基于会话证据诊断工作流阻力 |
 | 界面或 `DESIGN.md` 需要 UI/UX 审查 | `/design-review` | → 只读报告构图、可用性、无障碍与设计契约偏移，不改文件 |
+| 讨论或模糊想法需要提议成 GitHub Issue | `/propose-issue` | → 先查重已有 Issue，把模糊需求收敛为目标与非目标（不做具体设计与实现），确认后创建 Issue |
 
 > **核心原则：Skill 显式调用**
 > - **普通输入保持 Host-native**：自然语言提问绝不自动绑架流程或发起 Enrollment。你完全自主决定何时开启严格工程保障。
@@ -451,7 +452,7 @@ Immune-Brain 的核心假设是：**不要让弱模型做架构决策，把它�
 
 ---
 
-## 9 个随包 Skills（另附 `revisit` 独立示例）
+## 10 个随包 Skills（另附 `revisit` 独立示例）
 
 | Skill | 类型 | 何时使用 | 职责 |
 |---|---|---|---|
@@ -464,6 +465,7 @@ Immune-Brain 的核心假设是：**不要让弱模型做架构决策，把它�
 | `slim` | 独立（随包） | Agent instruction 膨胀 | 将 tracked AGENTS/CLAUDE/GEMINI.md 压到最小必要上下文 |
 | `prune-tests` | 独立（随包） | 测试膨胀或重复 | 合并、参数化或删除经审批的测试条目，不弱化断言 |
 | `design-review` | 独立（随包） | UI/UX 或设计契约审查 | 只读发现项附 `Before -> After` 修复建议；不改文件、不生成 `DESIGN.md` |
+| `propose-issue` | 独立（随包） | 基于讨论提议 GitHub Issue | 先查重已有 Issue，收敛模糊需求为清晰目标（不做设计与实现），确认后创建 Issue |
 | `revisit` | 独立示例（`examples/standalone-skills/`） | 工作流阻力诊断 | 追溯会话与审计证据，推荐一个后续步骤；不对模型排名 |
 
 用于工作流健康复盘的独立示例 `revisit` 位于 `examples/standalone-skills/revisit/`，不随插件包发布、不被识别为 phase entry，也不启动 Managed Path；需要时复制到 Host 的 Skill 目录使用。
@@ -536,6 +538,12 @@ Executor、QA、Review、Compounder 等为 `drive` 内部调度的角色，无�
 - **触发方式：** 显式要求 Immune-Brain 对代码、diff、截图、在线页面或 `DESIGN.md` 做 UI/UX、界面或设计契约审查。
 - **职责：** 按打包的评审标准检查（`DESIGN.md` 优先级与体积预算、CRAP 与 Gestalt 构图、Laws of UX、Nielsen 启发式、控件状态、动效、WCAG 2.1 AA）；整页或多文件目标最多使用两个只读子代理视角。没有渲染界面时，依赖渲染的检查列为未验证。
 - **从不做：** 修改被审文件、生成兜底 `DESIGN.md`、套用默认风格、向主机外发送项目内容，或充当 Managed Review 结论。
+
+#### `propose-issue` — 基于讨论与查重的目标级 GitHub Issue 提议
+
+- **触发方式：** 显式要求将讨论或模糊想法收敛为目标级 GitHub Issue 提议并在创建前检查已有 Issue。
+- **职责：** 通过 `gh issue list` / `gh issue view` 检索 open 与 closed Issues 并归类（`duplicate`、`overlapping`、`historical`、`clear`），提炼问题、可观测目标与非目标（支持零问题快路径或单轮只问目标不问技术的澄清），预览查重结论与完整草案，并在明确确认后通过 `gh issue create --body-file` 创建 Issue。
+- **从不做：** 输出具体技术设计、架构拆分、schema 或实现步骤；修改仓库文件；编造 label；或创建 Managed Path 状态。
 
 ---
 
@@ -656,7 +664,7 @@ Immune-Brain 读取两个 JSON 文件，Pi 与 Claude Code 共用（[ADR 0041](.
 package.json                          # Pi package manifest（skills + extensions）
 plugins/immune-brain/
 ├── .pi-extension/                    # Pi TUI + Kernel 扩展
-├── skills/                           # 9 个公开 Skills（触发 shim）
+├── skills/                           # 10 个公开 Skills（触发 shim）
 ├── dist/                             # 构建后的 skill 契约与参考文档
 ├── runtime/                          # Bun + TypeScript 运行时与 Kernel
 └── bin/                              # CLI wrappers（→ runtime/v4_runtime.ts）
@@ -674,7 +682,7 @@ docs/specs/                           # Living specs（原地更新）
 
 ## 常见问题
 
-**需要记住所有 Skill 吗？** 不需要。日常开发核心只需两个：`/draw-up`（规划与确认任务）和 `/drive`（执行与验证）。需求模糊时由 `/draw-up` 内联澄清；按需再使用随包的独立工具（`clarify`、`fix-pr`、`pr-review`、`prune-docs`、`slim`、`prune-tests`、`design-review`）或 `examples/standalone-skills/revisit/`。普通问答与即时小修改无需任何 Skill。
+**需要记住所有 Skill 吗？** 不需要。日常开发核心只需两个：`/draw-up`（规划与确认任务）和 `/drive`（执行与验证）。需求模糊时由 `/draw-up` 内联澄清；按需再使用随包的独立工具（`clarify`、`fix-pr`、`pr-review`、`prune-docs`、`slim`、`prune-tests`、`design-review`、`propose-issue`）或 `examples/standalone-skills/revisit/`。普通问答与即时小修改无需任何 Skill。
 
 **中途关闭会话会怎样？** 状态已落盘保存（`.imm/` + TaskIntent）。在 Pi 或 Claude Code 中重新输入 `/drive` 即可恢复，以 Kernel projection 状态为准。
 
@@ -694,7 +702,7 @@ docs/specs/                           # Living specs（原地更新）
 
 **为什么用两个配置文件，而不是 AGENTS.md / CLAUDE.md 里的指令行？** 配置属于插件，不属于某个 Host 的指令文件。个人选择（agent profile）写在 `~/.config/immune-brain/config.json`，跨 clone、跨 Host 生效；仓库策略（`git_integration`、载体）写在受 Git 跟踪的 `.imm/config.json`，可审阅、与协作者共享。交互语言等沟通指令仍写在 agent 指令文件里。
 
-**为什么在复杂任务中推荐用 `grill-me` 替代 `clarify` 进行决策确认？** `clarify` 是随包发布的轻量独立 Skill（自 v12.1.0 起为 9 个公开 Skill 之一），用于快速对齐顶层问题框架。而来自 `mattpocock/skills` 的 `grill-me` 则具备极具侵略性的苏格拉底式发问机制，能够沿着设计树分支主动提供带偏好的推荐方案并穷追猛打，促使开发者做出明确抉择。对于非平凡功能开发、重大架构重构或安全门禁边界，在上游先用 `grill-me` 彻底敲定决策树再输入给 `draw-up`，能产出颗粒度极高、无后顾之忧的 Living Spec，从根源上杜绝下游返工。
+**为什么在复杂任务中推荐用 `grill-me` 替代 `clarify` 进行决策确认？** `clarify` 是随包发布的轻量独立 Skill（10 个公开 Skill 之一），用于快速对齐顶层问题框架。而来自 `mattpocock/skills` 的 `grill-me` 则具备极具侵略性的苏格拉底式发问机制，能够沿着设计树分支主动提供带偏好的推荐方案并穷追猛打，促使开发者做出明确抉择。对于非平凡功能开发、重大架构重构或安全门禁边界，在上游先用 `grill-me` 彻底敲定决策树再输入给 `draw-up`，能产出颗粒度极高、无后顾之忧的 Living Spec，从根源上杜绝下游返工。
 
 **我是否必须安装 `mattpocock/skills` 才能使用 Immune-Brain？** 不是。Immune-Brain 本身是完全独立自闭环的，`draw-up` 内联澄清可以零配置直接使用。与 `mattpocock/skills` 的组合属于强烈推荐的工程进阶工作流，旨在为严谨团队提供更极致的决策防线。
 

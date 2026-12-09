@@ -41,7 +41,7 @@ const ROLES = [
 	"immune-brain-review-verifier",
 	"immune-brain-ui-review",
 ];
-const SKILLS = ["clarify", "design-review", "draw-up", "drive", "fix-pr", "pr-review", "prune-docs", "prune-tests", "slim"];
+const SKILLS = ["clarify", "design-review", "draw-up", "drive", "fix-pr", "pr-review", "propose-issue", "prune-docs", "prune-tests", "slim"];
 
 const scratch: string[] = [];
 function scratchDir(label: string): string {

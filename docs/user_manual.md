@@ -1,6 +1,6 @@
 # Immune-Brain 使用手册
 
-Immune-Brain 是一套 Skill-explicit Managed 工作流，支持 Pi、本地交互式 Claude Code 与 Antigravity。插件随包发布九个 public Skills（两个 Managed Path 入口 + 七个独立 host-native 工具）：
+Immune-Brain 是一套 Skill-explicit Managed 工作流，支持 Pi、本地交互式 Claude Code 与 Antigravity。插件随包发布十个 public Skills（两个 Managed Path 入口 + 八个独立 host-native 工具）：
 
 - `draw-up`：创建或修订 Spec、Plan 和候选 TaskIntent，并在其中内联完成实质歧义澄清。
 - `drive`：消费已验证的 Plan，协调执行、QA、Review、repair 和 settlement。
@@ -11,6 +11,7 @@ Immune-Brain 是一套 Skill-explicit Managed 工作流，支持 Pi、本地交�
 - `slim`：只读审计并按精确 manifest 精简 tracked `AGENTS.md`/`CLAUDE.md`/`GEMINI.md`。
 - `prune-tests`：只读审计并按精确 manifest 合并或清理冗余测试，不弱化断言。
 - `design-review`：只读评审 UI/UX 与 `DESIGN.md` 设计契约，不改文件、不生成 `DESIGN.md`。
+- `propose-issue`：基于讨论先检索已有 GitHub Issues 查重，将模糊需求收敛为目标级 Issue 提议（不做具体技术设计与代码实现），经确认后创建 Issue。
 
 另有面向 Immune-Brain 会话日志与审计诊断的独立指南 `revisit` 放在 `examples/standalone-skills/revisit/`（不随插件包发布，需要时复制到 Host 的 Skill 目录使用）。
 
@@ -46,6 +47,10 @@ Immune-Brain 是一套 Skill-explicit Managed 工作流，支持 Pi、本地交�
 它读取共享的 `docs/reference/` 检查清单，与内部 `ui-review` role 使用同一套标准，
 但只输出只读发现和 `Before -> After` 修复建议。它不编辑文件、不生成 `DESIGN.md`、
 不创建 Spec 或 TaskIntent，也不进入 Managed Path。
+
+### `propose-issue`
+
+独立把前期讨论或模糊需求整理为目标级 GitHub Issue 提议。它先定位目标仓库并检索 open/closed Issues 查重（归类为 `duplicate`、`overlapping`、`historical` 或 `clear`），随后只围绕问题、可观测目标与非目标做轻量澄清（不做任何技术设计或实现方案），在用户明确确认预览后的标题、标签与正文后再通过 `gh issue create --body-file` 创建 Issue，不修改仓库文件也不进入 Managed Path。
 
 Executor、QA、Review、learning 和 architecture exploration 都是
 `drive` 使用的内部 runtime roles/tools。Loop 内部同名 `fix-pr` role 与独立
