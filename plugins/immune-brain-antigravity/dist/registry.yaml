@@ -83,3 +83,12 @@ skills:
     output_artifacts: [design_review_report]
     next_actions: []
     boundary: Read-only UI/UX and design-contract critique across code, diffs, screenshots, live pages, and DESIGN.md. No source edits or Managed Path mutation.
+  - name: propose-issue
+    path: skills/propose-issue/SKILL.md
+    role: brainstorm
+    title: Propose Issue
+    role_class: framing
+    canonical: true
+    output_artifacts: [issue_proposal]
+    next_actions: []
+    boundary: Clarify vague requirements or discussion into a goal-focused GitHub issue proposal after checking existing issues; no concrete technical design, code edits, or Managed authority mutation.

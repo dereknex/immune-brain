@@ -1,5 +1,11 @@
 # Changelog
 
+## 12.3.0
+
+### Minor Changes
+
+- [#620](https://github.com/dereknex/immune-brain/pull/620) [`829b5bb`](https://github.com/dereknex/immune-brain/commit/829b5bb52e083760508d5ebc2514fd409008d8a8) Thanks [@dereknex](https://github.com/dereknex)! - Add the standalone host-native `propose-issue` Skill (`plugins/immune-brain/skills/propose-issue/SKILL.md` and `plugins/immune-brain/dist/propose-issue.md`) for Claude Code, Pi, and Antigravity. It checks existing open and closed GitHub issues via `gh` before drafting, clarifies vague ideas or discussions into goal-level issue proposals (`Problem`, `Goal`, optional `Decisions & Constraints`, `Out of scope`, and optional `Related`) without technical design or Managed Path state mutations, and creates the issue via `gh issue create --body-file` only after explicit user confirmation.
+
 ## 12.2.3
 
 ### Patch Changes
