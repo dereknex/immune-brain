@@ -3,11 +3,11 @@
 Lifecycle skills for agentic engineering: planning, execution, review, QA, and
 learning capture, backed by a deterministic TypeScript workflow runtime.
 
-Each of the nine packaged Skills is a compact `skills/<name>/SKILL.md`
+Each of the ten packaged Skills is a compact `skills/<name>/SKILL.md`
 trigger shim that loads its full instructions from `dist/<name>.md` only on
 invocation. Execution, review, QA, and learning capabilities remain internal
 runtime roles or tools, while `clarify`, `fix-pr`, `pr-review`, `prune-docs`,
-`slim`, `prune-tests`, and `design-review` are standalone host-native entries;
+`slim`, `prune-tests`, `design-review`, and `propose-issue` are standalone host-native entries;
 Loop's internal repair and review roles stay private. The Immune-Brain
 workflow-health guide (`revisit`) lives separately under
 `examples/standalone-skills/` outside the runtime package.
@@ -20,9 +20,10 @@ and repair roles; it is not a QA or style-only gate.
 
 ## Public Skill surface
 
-The package exposes nine Skills: two Managed Path entries (`draw-up` and
-`drive`) and seven standalone host-native tools (`clarify`, `fix-pr`,
-`pr-review`, `prune-docs`, `slim`, `prune-tests`, and `design-review`).
+The package exposes ten Skills: two Managed Path entries (`draw-up` and
+`drive`) and eight standalone host-native tools (`clarify`, `fix-pr`,
+`pr-review`, `prune-docs`, `slim`, `prune-tests`, `design-review`, and
+`propose-issue`).
 Standalone tools never create or mutate Managed authority and preserve any
 active `drive` owner. Internal roles are dispatched by the runtime through
 packaged prompts under `dist/role-prompts/` (including `authority-review.md`);
@@ -30,7 +31,7 @@ Skill loading never discovers them. Skills use the project's existing files and
 create only the artifacts the user explicitly requested.
 
 Managed Path starts only from explicit `draw-up` or `drive` entry; ordinary
-host input and the seven standalone Skills stay host-native and are not
+host input and the eight standalone Skills stay host-native and are not
 classified by natural-language routing. `draw-up` also starts on the user's
 request for a Spec, Plan, TaskIntent, or inline requirement clarification, by
 slash command or in natural language; `drive` starts only from a literal-user
@@ -131,10 +132,11 @@ in the next major release.
 | `slim` | execute; repair; canonical | Minimize tracked agent-instruction context after explicit manifest approval; no Managed authority mutation, contract installation, or reference-document creation. |
 | `prune-tests` | execute; repair; canonical | Audit and prune redundant tests after explicit manifest approval; no Managed authority mutation, production-source change, or assertion weakening. |
 | `design-review` | reviewer; discovery; canonical | Read-only UI/UX and design-contract critique across code, diffs, screenshots, live pages, and DESIGN.md. No source edits or Managed Path mutation. |
+| `propose-issue` | brainstorm; framing; canonical | Clarify vague requirements or discussion into a goal-focused GitHub issue proposal after checking existing issues; no concrete technical design, code edits, or Managed authority mutation. |
 <!-- END GENERATED: skill-registry-role-map -->
 
 The authoritative public role manifest is [`skills/registry.yaml`](skills/registry.yaml).
-It contains the nine user-facing Skill entries; internal role authority
+It contains the ten user-facing Skill entries; internal role authority
 and transitions live in the runtime bridge.
 
 ## Review gates

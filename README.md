@@ -28,7 +28,7 @@ Pi, Claude Code, and Antigravity (`plugins/immune-brain-antigravity/`) are the s
 - [Recommended Workflows: Composing with mattpocock/skills](#recommended-workflows-composing-with-mattpocockskills)
 - [Real-World Case Studies](#real-world-case-studies)
 - [Core Philosophy: Turn "Judgment" into "Table Lookup"](#core-philosophy-turn-judgment-into-table-lookup-harnessing-multi-model-tiers-with-determinism)
-- [The 9 Packaged Skills (+ `revisit` Standalone Example)](#the-9-packaged-skills--revisit-standalone-example)
+- [The 10 Packaged Skills (+ `revisit` Standalone Example)](#the-10-packaged-skills--revisit-standalone-example)
 - [Lifecycle](#lifecycle)
 - [Initiatives](#initiatives)
 - [Configuration](#configuration)
@@ -63,7 +63,7 @@ New versions reach the `latest` npm dist-tag only after they are promoted; insta
 pi install npm:immune-brain@next
 ```
 
-No extra server config is needed. Installing the package via Pi makes the 9 public Skills (`clarify`, `draw-up`, `drive`, `fix-pr`, `pr-review`, `prune-docs`, `slim`, `prune-tests`, `design-review`) available automatically.
+No extra server config is needed. Installing the package via Pi makes the 10 public Skills (`clarify`, `draw-up`, `drive`, `fix-pr`, `pr-review`, `prune-docs`, `slim`, `prune-tests`, `design-review`, `propose-issue`) available automatically.
 
 ### In Claude Code
 
@@ -161,6 +161,7 @@ Immune-Brain provides two clean modes: **Host-native** for daily coding, and **M
 | Test suite bloated with redundant cases | `/prune-tests` | → Audits tests read-only, then merges or deletes only approved entries backed by retirement or coverage evidence |
 | Where workflow friction occurs and what to improve | `/revisit` | → Workflow-friction diagnosis from session evidence |
 | An interface or `DESIGN.md` needs a UI/UX critique | `/design-review` | → Read-only report on composition, usability, accessibility, and design-contract drift; no file edits |
+| Rough discussion or vague idea needs a GitHub issue proposal | `/propose-issue` | → Checks existing issues for duplicates/overlap, clarifies vague asks into observable goals (no design/code), and creates a confirmed GitHub issue |
 
 > **Core Principle: Skill-Explicit Entry**
 > - **Ordinary input stays host-native**: Natural language queries never automatically start planning or task enrollment. You choose when to turn on engineering rigor.
@@ -449,7 +450,7 @@ Without explicit cost levers, multi-agent workflows compound expenses exponentia
 
 ---
 
-## The 9 Packaged Skills (+ `revisit` Standalone Example)
+## The 10 Packaged Skills (+ `revisit` Standalone Example)
 
 | Skill | Type | When to use | What it does |
 |---|---|---|---|
@@ -462,6 +463,7 @@ Without explicit cost levers, multi-agent workflows compound expenses exponentia
 | `slim` | Standalone (packaged) | Bloated agent instructions | Minimizes tracked AGENTS/CLAUDE/GEMINI.md to necessary context |
 | `prune-tests` | Standalone (packaged) | Bloated or redundant tests | Merges, parameterizes, or deletes approved test entries without weakening assertions |
 | `design-review` | Standalone (packaged) | UI/UX or design-contract critique | Read-only findings with `Before -> After` fixes; never edits files or generates `DESIGN.md` |
+| `propose-issue` | Standalone (packaged) | Propose a GitHub issue from discussion | Checks existing issues, clarifies vague asks into goals without concrete design/code, and files a confirmed GitHub issue |
 | `revisit` | Standalone example (`examples/standalone-skills/`) | Workflow-friction diagnosis | Traces session & audit evidence, recommends one next step; no model ranking |
 
 The standalone Immune-Brain workflow-health guide (`revisit`) lives in `examples/standalone-skills/revisit/`. It is not shipped in the plugin package, is not recognized as a phase entry, and never starts the Managed Path; copy it into your Host's skill directory to use it.
@@ -534,6 +536,12 @@ These review, repair, and maintenance skills are packaged as host-native tools: 
 - **Trigger:** explicit request for an Immune-Brain UI/UX, interface, or design-contract review of code, diffs, screenshots, live pages, or `DESIGN.md`.
 - **What it does:** checks the surface against the packaged rubric (`DESIGN.md` priority and size budget, CRAP and Gestalt composition, Laws of UX, Nielsen heuristics, control states, motion, WCAG 2.1 AA), using up to two read-only subagent lenses for whole-page or multi-file targets. Checks that need a rendered page are listed as unverified when none is available.
 - **What it never does:** edit reviewed files, generate a fallback `DESIGN.md`, impose a default style, send project content off the host, or act as a Managed Review verdict.
+
+#### `propose-issue` — goal-focused GitHub issue proposal
+
+- **Trigger:** explicit request to turn a discussion or vague idea into a GitHub issue proposal after checking existing issues.
+- **What it does:** checks open and closed GitHub issues (`gh issue list` / `gh issue view`) to classify duplicates, overlaps, or historical context, distills vague asks into problem, observable goal, and non-goals (zero-question fast path or one goal-only clarification round), previews the check summary and Markdown draft, and creates the issue with `gh issue create --body-file` only after explicit user confirmation.
+- **What it never does:** include concrete technical design, architecture decompositions, schemas, or implementation steps; modify repository files; invent labels; or create Managed Path state.
 
 ---
 
@@ -653,7 +661,7 @@ See [`docs/reference/immune-brain-config.md`](docs/reference/immune-brain-config
 package.json                          # Pi package manifest (skills + extensions)
 plugins/immune-brain/
 ├── .pi-extension/                    # Pi TUI + Kernel authority extension
-├── skills/                           # 9 public Skills (trigger shims)
+├── skills/                           # 10 public Skills (trigger shims)
 ├── dist/                             # Built skill contracts & references
 ├── runtime/                          # Bun + TypeScript runtime & Kernel
 └── bin/                              # CLI wrappers (→ runtime/v4_runtime.ts)
@@ -671,7 +679,7 @@ docs/specs/                           # Living specs (updated in place)
 
 ## FAQ
 
-**Do I need to learn all the skills?** No. Most of the time you only need `/draw-up` (to plan and enroll a task) and `/drive` (to build and verify it). `draw-up` clarifies ambiguous requirements inline; use the packaged standalone tools (`clarify`, `fix-pr`, `pr-review`, `prune-docs`, `slim`, `prune-tests`, `design-review`) or `examples/standalone-skills/revisit/` only when specific needs arise. Ordinary chat and simple edits don't need any skills at all.
+**Do I need to learn all the skills?** No. Most of the time you only need `/draw-up` (to plan and enroll a task) and `/drive` (to build and verify it). `draw-up` clarifies ambiguous requirements inline; use the packaged standalone tools (`clarify`, `fix-pr`, `pr-review`, `prune-docs`, `slim`, `prune-tests`, `design-review`, `propose-issue`) or `examples/standalone-skills/revisit/` only when specific needs arise. Ordinary chat and simple edits don't need any skills at all.
 
 **What if I interrupt or close the session mid-task?** State is safely stored on disk (`.imm/` + TaskIntent). In Pi or Claude Code, simply re-enter `/drive` to resume — the Kernel projection is authoritative.
 
@@ -691,7 +699,7 @@ docs/specs/                           # Living specs (updated in place)
 
 **Why two config files instead of AGENTS.md / CLAUDE.md directives?** Configuration belongs to the plugin, not to one Host's instruction file. Personal choices (agent profiles) live in `~/.config/immune-brain/config.json` and follow you across clones and Hosts; repository policy (`git_integration`, carrier) lives in the tracked `.imm/config.json`, version-controlled and shared with collaborators. Communication instructions stay in the agent instruction files.
 
-**Why do you recommend `grill-me` instead of `clarify` for complex tasks?** `clarify` is a lightweight packaged standalone skill (one of the 9 public Skills since v12.1.0) designed for quick problem framing without external dependencies. However, `grill-me` (from `mattpocock/skills`) provides an active, relentless Socratic interview that explores every branch of your design tree with opinionated recommendations. For non-trivial features, architectural refactors, or security boundaries, grilling the design with `grill-me` before passing the settled decisions to `draw-up` produces significantly tighter specifications and prevents downstream rework.
+**Why do you recommend `grill-me` instead of `clarify` for complex tasks?** `clarify` is a lightweight packaged standalone skill (one of the 10 public Skills) designed for quick problem framing without external dependencies. However, `grill-me` (from `mattpocock/skills`) provides an active, relentless Socratic interview that explores every branch of your design tree with opinionated recommendations. For non-trivial features, architectural refactors, or security boundaries, grilling the design with `grill-me` before passing the settled decisions to `draw-up` produces significantly tighter specifications and prevents downstream rework.
 
 **Do I need to install `mattpocock/skills` to use Immune-Brain?** No. Immune-Brain is completely self-contained and functions out of the box with `draw-up` inline clarification. Composing with `mattpocock/skills` is an optional, highly recommended power workflow for teams seeking maximal engineering discipline.
 

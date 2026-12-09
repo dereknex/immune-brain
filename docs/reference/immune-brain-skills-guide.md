@@ -1,6 +1,6 @@
 # Immune-Brain public Skills 与内部 roles 指南
 
-Immune-Brain 的 shipped public Skill surface 固定为九个入口：两个 Managed Path Skill 与七个 host-native 独立工具（工作流健康回顾 `revisit` 作为独立示例保存在 `examples/standalone-skills/revisit/`，不随插件打包）：
+Immune-Brain 的 shipped public Skill surface 固定为十个入口：两个 Managed Path Skill 与八个 host-native 独立工具（工作流健康回顾 `revisit` 作为独立示例保存在 `examples/standalone-skills/revisit/`，不随插件打包）：
 
 | Public Skill | 责任 | 下一步 |
 | --- | --- | --- |
@@ -13,6 +13,7 @@ Immune-Brain 的 shipped public Skill surface 固定为九个入口：两个 Man
 | `slim` | 独立 host-native agent instruction 整理；显式 manifest 批准后执行；不进入 Managed Path | host-native |
 | `prune-tests` | 独立 host-native 测试套件瘦身；显式 manifest 批准后执行；不进入 Managed Path | host-native |
 | `design-review` | 独立 host-native 只读 UI/UX 与 design-contract 评审；不编辑文件、不生成 `DESIGN.md`；不进入 Managed Path | host-native |
+| `propose-issue` | 独立 host-native GitHub Issue 提议：检索已有 Issues 查重、将模糊讨论收敛为清晰目标、不做具体设计与实现，确认后通过 `gh issue create` 创建；不进入 Managed Path | GitHub Issue / host-native |
 
 旧的 Executor、QA、Review、repair、explorer、advisory、Compounder 和 Init entry
 不再是可发现的 Skill。它们分别是 `drive` 的内部 role、runtime capability 或 TUI/Tool
@@ -81,8 +82,8 @@ Managed Path uses the project's existing structure. Explicit Skills create only
 the artifacts and parent directories needed for the current request; runtime does
 not install or validate project-wide instruction files.
 
-Pi runtime 的 public loader 应发现九个 Skill，其中两个 Managed Path 入口（`draw-up`、`drive`）与七个
-host-native 独立 Skill（`clarify`、`fix-pr`、`pr-review`、`prune-docs`、`slim`、`prune-tests` 和 `design-review`）。Canary Enrollment、Kernel evidence、
+Pi runtime 的 public loader 应发现十个 Skill，其中两个 Managed Path 入口（`draw-up`、`drive`）与八个
+host-native 独立 Skill（`clarify`、`fix-pr`、`pr-review`、`prune-docs`、`slim`、`prune-tests`、`design-review` 和 `propose-issue`）。Canary Enrollment、Kernel evidence、
 Review authorization 和 terminal settlement 通过当前 Host 的 foreground Tools/native gates 完成：
 
 - `imm_canary_enrollment`：准备、rehearsal、literal-user confirmation、revalidation、commit。

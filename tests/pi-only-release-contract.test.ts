@@ -58,7 +58,7 @@ describe("Pi-only release contract", () => {
     ]) expect(files.some((path: string) => path.startsWith(prefix))).toBe(false);
   });
 
-  it("ships 9 packaged skills (2 Managed + 7 standalone), keeps authority-review in runtime/prompts, excludes clarify from phase_entry, and keeps revisit in examples/standalone-skills", () => {
+  it("ships 10 packaged skills (2 Managed + 8 standalone), keeps authority-review in runtime/prompts, excludes clarify from phase_entry, and keeps revisit in examples/standalone-skills", () => {
     const skillDirs = (rel: string) =>
       readdirSync(resolve(ROOT, rel), { withFileTypes: true })
         .filter((d) => d.isDirectory())
@@ -71,6 +71,7 @@ describe("Pi-only release contract", () => {
       "drive",
       "fix-pr",
       "pr-review",
+      "propose-issue",
       "prune-docs",
       "prune-tests",
       "slim",

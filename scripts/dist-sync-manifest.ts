@@ -160,6 +160,14 @@ export const SKILL_OWNED_ENTRIES: PackagedContractEntry[] = [
 		skill: "pr-review",
 	},
 	{
+		packaged: "propose-issue.md",
+		source: null,
+		kind: "owned",
+		reason:
+			"Packaged contract is its own authoring source; plugins/immune-brain/skills/propose-issue/SKILL.md is a minimal loader that references it. Legitimate size difference, no byte identity.",
+		skill: "propose-issue",
+	},
+	{
 		packaged: "prune-docs.md",
 		source: null,
 		kind: "owned",
