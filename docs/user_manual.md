@@ -50,7 +50,7 @@ Immune-Brain 是一套 Skill-explicit Managed 工作流，支持 Pi、本地交�
 
 ### `propose-issue`
 
-独立把前期讨论或模糊需求整理为目标级 GitHub Issue 提议。它先定位目标仓库并检索 open/closed Issues 查重（归类为 `duplicate`、`overlapping`、`historical` 或 `clear`），随后只围绕问题、可观测目标与非目标做轻量澄清（不做任何技术设计或实现方案），在用户明确确认预览后的标题、标签与正文后再通过 `gh issue create --body-file` 创建 Issue，不修改仓库文件也不进入 Managed Path。
+独立把前期讨论或模糊需求整理为目标级 GitHub Issue 提议。它先定位目标仓库并检索 open/closed Issues 查重（撞车已有单即停并给出原单链接，相关单仅引用边界），随后围绕问题、可观测目标与实质非目标做轻量澄清（不做任何技术设计或实现方案），在用户明确确认预览后的标题、标签与正文后再通过 `gh issue create --body-file` 创建 Issue，不修改仓库文件也不进入 Managed Path。
 
 Executor、QA、Review、learning 和 architecture exploration 都是
 `drive` 使用的内部 runtime roles/tools。Loop 内部同名 `fix-pr` role 与独立

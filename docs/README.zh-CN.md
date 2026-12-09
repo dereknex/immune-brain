@@ -542,7 +542,7 @@ Executor、QA、Review、Compounder 等为 `drive` 内部调度的角色，无�
 #### `propose-issue` — 基于讨论与查重的目标级 GitHub Issue 提议
 
 - **触发方式：** 显式要求将讨论或模糊想法收敛为目标级 GitHub Issue 提议并在创建前检查已有 Issue。
-- **职责：** 通过 `gh issue list` / `gh issue view` 检索 open 与 closed Issues 并归类（`duplicate`、`overlapping`、`historical`、`clear`），提炼问题、可观测目标与非目标（支持零问题快路径或单轮只问目标不问技术的澄清），预览查重结论与完整草案，并在明确确认后通过 `gh issue create --body-file` 创建 Issue。
+- **职责：** 通过 `gh issue list` / `gh issue view` 检索 open 与 closed Issues（撞车已有 Issue 即停并提示原单，相关项在 `## Related` 引用边界），提炼问题、可观测目标与实质非目标（不做技术设计），预览草案并在明确确认后通过 `gh issue create --body-file` 创建 Issue。
 - **从不做：** 输出具体技术设计、架构拆分、schema 或实现步骤；修改仓库文件；编造 label；或创建 Managed Path 状态。
 
 ---
