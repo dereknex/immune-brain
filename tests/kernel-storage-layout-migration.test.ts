@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { runKernelCommand } from "../plugins/immune-brain/runtime/commands/kernel";
 import { canonicalIntentHash, parseTaskIntentV1 } from "../plugins/immune-brain/runtime/kernel/intent";
+import { writePersistedSerialInitiative } from "../plugins/immune-brain/runtime/host-core/runtime_base";
 import {
 	auditTaskRecordPath,
 	auditTerminalProofPath,
@@ -280,6 +281,41 @@ describe("inspectStorageLayout failure branches", () => {
 		mkdirSync(join(root, ".imm"), { recursive: true });
 		execFileSync("ln", ["-s", "workspace-other.json", join(root, ".imm", "workspace.json")]);
 		expect(inspectStorageLayout(root).layout).toBe("invalid");
+	});
+
+	it("reports ready for the runtime-written serial Initiative session file", () => {
+		const root = tempRoot();
+		writePersistedSerialInitiative(root, {
+			initiative_id: "serial-layout",
+			carrier: "local",
+			workspace: realpathSync(root),
+			request_id: "req-1",
+			plan_digest: "sha256:0",
+			queue: [],
+			ordered: [],
+			halted_at: null,
+			cursor: 0,
+			completed: [],
+			halted: null,
+		});
+		expect(existsSync(join(root, ".imm", "state", "serial-initiative.json"))).toBe(true);
+		expect(inspectStorageLayout(root).layout).toBe("ready");
+	});
+
+	it.each([
+		["a symlinked serial Initiative session file", ".imm/state/serial-initiative.json", true],
+		["an unrelated unknown state file", ".imm/state/unexpected.json", false],
+	])("reports invalid naming the path for %s", (_label, path, symlink) => {
+		const root = tempRoot();
+		mkdirSync(join(root, ".imm", "state"), { recursive: true });
+		if (symlink) {
+			writeFileSync(join(root, "elsewhere.json"), "{}\n");
+			execFileSync("ln", ["-s", join(root, "elsewhere.json"), join(root, path)]);
+		} else writeFileSync(join(root, path), "{}\n");
+		const inspection = inspectStorageLayout(root);
+		expect(inspection.layout).toBe("invalid");
+		expect(inspection.reason).toContain(path.split("/").pop()!);
+		expect(inspection.blocking_path).toBe(path);
 	});
 
 	it("reports invalid for unknown files under .imm/tasks", () => {

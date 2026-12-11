@@ -67,6 +67,16 @@ export const SESSION_RESULT_SLOTS_RELATIVE = ".imm/state/sessions";
 /** Untracked local TaskIntents (ADR 0044, D5): local planning input, never delivery scope. */
 export const LOCAL_INTENTS_RELATIVE = ".imm/state/intents";
 
+/**
+ * Serial Initiative session state written by the host runtime after the upfront
+ * confirmation: a resumable queue cursor, never Kernel authority. Recognized so
+ * its presence does not fail the layout closed between Slices.
+ */
+export const SERIAL_INITIATIVE_STATE_RELATIVE = ".imm/state/serial-initiative.json";
+
+/** Runtime-owned regular files under `.imm/state` that carry no Kernel authority. */
+export const RUNTIME_SESSION_FILES = [SERIAL_INITIATIVE_STATE_RELATIVE] as const;
+
 /** Inert file-store entries that carry no authority after the cutover. */
 export const FILE_STORE_INERT_FILES = [
 	".imm/state/journal.jsonl",
@@ -303,6 +313,15 @@ export interface StorageLayoutInspection {
 	pending_marker: string | null;
 	dirty_affected_paths: string[];
 	reason: string | null;
+	/** The exact relative path that made the layout invalid, when one entry is to blame. */
+	blocking_path?: string;
+}
+
+/** A layout failure attributable to one named entry. */
+class LayoutEntryError extends Error {
+	constructor(readonly path: string, message: string) {
+		super(message);
+	}
 }
 
 type EntryStatus = "absent" | "file" | "directory" | "symlink" | "other";
@@ -604,6 +623,7 @@ interface FileStoreFacts {
 	blocked_active: boolean;
 	pending_marker: string | null;
 	fail_reason: string | null;
+	fail_path: string | null;
 }
 
 const KERNEL_DB_ENTRIES = [
@@ -627,6 +647,7 @@ function inspectFileStoreLayout(root: string): FileStoreFacts {
 		blocked_active: false,
 		pending_marker: null,
 		fail_reason: null,
+		fail_path: null,
 	};
 	try {
 		const stateStatus = entryStatus(root, STATE_RELATIVE);
@@ -638,9 +659,9 @@ function inspectFileStoreLayout(root: string): FileStoreFacts {
 			const full = `${STATE_RELATIVE}/${entry}`;
 			const status = entryStatus(root, full);
 			if (status === "symlink" || status === "other")
-				throw new Error(`${full} is ${status}`);
+				throw new LayoutEntryError(full, `${full} is ${status}`);
 			if (KERNEL_DB_ENTRIES.includes(entry)) {
-				if (status !== "file") throw new Error(`${full} is not a regular file`);
+				if (status !== "file") throw new LayoutEntryError(full, `${full} is not a regular file`);
 				continue;
 			}
 			if (status === "directory") {
@@ -656,10 +677,11 @@ function inspectFileStoreLayout(root: string): FileStoreFacts {
 						LOCAL_INTENTS_RELATIVE,
 					].includes(full)
 				)
-					throw new Error(`unknown directory under ${STATE_RELATIVE}: ${entry}`);
+					throw new LayoutEntryError(full, `unknown directory under ${STATE_RELATIVE}: ${entry}`);
 				continue;
 			}
 			if ((FILE_STORE_INERT_FILES as readonly string[]).includes(full)) continue;
+			if ((RUNTIME_SESSION_FILES as readonly string[]).includes(full)) continue;
 			facts.present = true;
 			if (full === FILE_STORE_CLAIM_RELATIVE) {
 				// The file-store claim is the workspace owner regardless of contents.
@@ -670,7 +692,7 @@ function inspectFileStoreLayout(root: string): FileStoreFacts {
 				if (residue.workspace_owner !== null) facts.blocked_active = true;
 				continue;
 			}
-			throw new Error(`unknown file under ${STATE_RELATIVE}: ${entry}`);
+			throw new LayoutEntryError(full, `unknown file under ${STATE_RELATIVE}: ${entry}`);
 		}
 		for (const entry of residue.task_entries) {
 			const full = `${FILE_STORE_TASKS_RELATIVE}/${entry}`;
@@ -693,6 +715,7 @@ function inspectFileStoreLayout(root: string): FileStoreFacts {
 		}
 	} catch (error) {
 		facts.fail_reason = error instanceof Error ? error.message : String(error);
+		if (error instanceof LayoutEntryError) facts.fail_path = error.path;
 	}
 	return facts;
 }
@@ -729,6 +752,7 @@ export function inspectStorageLayout(root: string): StorageLayoutInspection {
 			pending_marker: null,
 			dirty_affected_paths: [],
 			reason: fileFacts.fail_reason,
+			...(fileFacts.fail_path ? { blocking_path: fileFacts.fail_path } : {}),
 		};
 	}
 

@@ -301,7 +301,10 @@ export default function (
 					return failCanaryTool(taskId, action.op, "blocked", "layout_migration_required", summary, "commit the migration diff and retry");
 				}
 				if (inspection.layout !== "ready") {
-					return failCanaryTool(taskId, action.op, "blocked", "layout_not_ready", `Mutation blocked by storage layout (${inspection.layout}): ${inspection.reason ?? ""}`, "resolve the layout condition and retry");
+					const recovery = inspection.blocking_path
+						? `move ${inspection.blocking_path} out of .imm/state (it is not Kernel state), then retry ${action.op}`
+						: `resolve the reported storage layout condition, then retry ${action.op}`;
+					return failCanaryTool(taskId, action.op, "blocked", "layout_not_ready", `Mutation blocked by storage layout (${inspection.layout}): ${inspection.reason ?? ""}`, recovery);
 				}
 			}
 			if (action.op === "enroll") {
@@ -329,6 +332,10 @@ export default function (
 						signal: effectiveSignal,
 						...(piEntryToken(ctx) ? { entryToken: piEntryToken(ctx)! } : {}),
 					});
+					if ((enrolled as { state?: unknown }).state === "halted") {
+						const halted = enrolled as { halt_reason?: string | null; detail?: string | null };
+						return failCanaryTool(taskId, action.op, "blocked", halted.halt_reason ?? "enrollment_refused", halted.detail ?? "serial Initiative enrollment refused", "git add or commit the listed TaskIntents, then enroll again");
+					}
 					const result = { ...enrolled, operation: action.op, result: `Enrolled ${taskId} in this workspace`, next_action: "implement in this workspace, then advance_assurance" };
 					presentTaskRailResult(ctx, taskId, result);
 					return toolResult(JSON.stringify(result, null, 2), result);

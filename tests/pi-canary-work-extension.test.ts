@@ -7,7 +7,7 @@ import { afterAll, describe, expect, mock, setDefaultTimeout, spyOn, test } from
 // run 3-4s interactively, so bun's 5s default makes them flake under load (a CI
 // runner or the Kernel QA environment). Bound them explicitly instead.
 setDefaultTimeout(60_000);
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync, existsSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync, rmSync, existsSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -23,6 +23,7 @@ import { readBackendClaim } from "../plugins/immune-brain/runtime/kernel/backend
 import { applyScopeRiskFloor, parseRiskFloor, RISK_FLOOR_DECLARATION_PATH } from "../plugins/immune-brain/runtime/kernel/risk_floor";
 import { createMutationAuthorityCapabilityForTest } from "./fixtures/mutation-authority-test-seam";
 import { readTaskRecordRaw } from "../plugins/immune-brain/runtime/kernel/storage";
+import { writePersistedSerialInitiative } from "../plugins/immune-brain/runtime/host-core/runtime_base";
 import { PLUGIN_VERSION } from "../plugins/immune-brain/runtime/plugin_version";
 import { createMcpRuntime } from "../plugins/immune-brain/runtime/claude/mcp_server";
 import { captureReviewFacts, type ReviewFacts } from "../plugins/immune-brain/.pi-extension/pi-canary-review-bundle";
@@ -523,6 +524,53 @@ async function capturedToolFailure(promise: Promise<unknown>): Promise<Record<st
 			const record = JSON.parse(storedRecordBytes(root));
 			expect(record.attestations.filter((attestation: { kind: string }) => attestation.kind === "qa")).toHaveLength(1);
 		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
+
+	describe("storage layout gate around serial Initiative state", () => {
+		const advanceDependencies = {
+			buildAssurance: async (rootPath: string, _task: string, role: "qa" | "review", current: { projection?: Record<string, any> }) =>
+				minimalAssurance(role, rootPath, current),
+			runQa: async (snapshot: SnapshotDescriptor) => ({ contract: "assurance_kernel/assurance_verdict/v2", role: "qa", task_id: TASK, snapshot_digest: snapshotDigest(snapshot), decision: "pass", approval: { kind: "qa", authority_role: "qa", summary: "passed" } }),
+		};
+		const persistSession = (root: string) => writePersistedSerialInitiative(root, {
+			initiative_id: "pi-serial",
+			carrier: "local",
+			workspace: realpathSync(root),
+			request_id: "req-1",
+			plan_digest: "sha256:0",
+			queue: [],
+			ordered: [],
+			halted_at: null,
+			cursor: 0,
+			completed: [],
+			halted: null,
+		});
+
+		test("advance_assurance proceeds while the serial Initiative session file persists", async () => {
+			const root = makeEnrolledRoot();
+			try {
+				persistSession(root);
+				expect(existsSync(join(root, ".imm/state/serial-initiative.json"))).toBe(true);
+				const { tools } = loadSurface(advanceDependencies);
+				const result = await tools[0].execute("advance", { task_id: TASK, action: { op: "advance_assurance" } }, undefined, undefined, makeCtx(root, makeUI()));
+				const parsed = JSON.parse(result.content[0].text);
+				expect(parsed.code).not.toBe("layout_not_ready");
+				expect(parsed.state).toBe("review_ready");
+			} finally { rmSync(root, { recursive: true, force: true }); }
+		});
+
+		test("an unknown state file blocks layout_not_ready naming its path and one recovery", async () => {
+			const root = makeEnrolledRoot();
+			try {
+				writeFileSync(join(root, ".imm/state/unexpected.json"), "{}\n");
+				const { tools } = loadSurface(advanceDependencies);
+				const failure = await capturedToolFailure(tools[0].execute("advance", { task_id: TASK, action: { op: "advance_assurance" } }, undefined, undefined, makeCtx(root, makeUI())));
+				expect(failure.code).toBe("layout_not_ready");
+				expect(failure.next_action).toContain(".imm/state/unexpected.json");
+				expect(failure.next_action).not.toBe("resolve the layout condition and retry");
+				expect(failure.next_action).toBe("move .imm/state/unexpected.json out of .imm/state (it is not Kernel state), then retry advance_assurance");
+			} finally { rmSync(root, { recursive: true, force: true }); }
+		});
 	});
 
 	describe("foreground canary assurance extension", () => {

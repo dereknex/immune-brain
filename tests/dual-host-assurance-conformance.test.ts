@@ -2802,5 +2802,22 @@ describe("MCP host profile", () => {
 		} finally {
 			rmSync(s3.root, { recursive: true, force: true });
 		}
+
+		// 4) Negative: a later Slice's untracked TaskIntent refuses before the upfront gate.
+		const s4 = setupSerialRepo("s5u", "b.txt");
+		try {
+			s4.git("rm", "-q", "--cached", "docs/plans/s5u-b.intent.json");
+			s4.git("commit", "-qm", "untrack b intent");
+			const mcp = await s4.openRuntime();
+			const refused = await mcp.callTool("enroll", { initiative_slug: "s5u" }, { toolCallId: "e1", admissionId: "e1" });
+			expect(refused).toMatchObject({ state: "halted", halt_reason: "enrollment_refused", halted_task_id: "s5u-b" });
+			expect(String(refused.detail)).toContain("docs/plans/s5u-b.intent.json");
+			expect(String(refused.detail)).toContain("git add or commit");
+			expect(s4.confirmations).toHaveLength(0);
+			expect(existsSync(join(s4.root, ".imm/state/serial-initiative.json"))).toBe(false);
+			expect(readBackendClaim(s4.root)).toBeNull();
+		} finally {
+			rmSync(s4.root, { recursive: true, force: true });
+		}
 	});
 });

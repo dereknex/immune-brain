@@ -36,6 +36,8 @@ var BATCH_STATE_RELATIVE = ".imm/state/batches";
 var LANE_SUPERVISOR_STATE_RELATIVE = ".imm/state/lane-supervisors";
 var SESSION_RESULT_SLOTS_RELATIVE = ".imm/state/sessions";
 var LOCAL_INTENTS_RELATIVE = ".imm/state/intents";
+var SERIAL_INITIATIVE_STATE_RELATIVE = ".imm/state/serial-initiative.json";
+var RUNTIME_SESSION_FILES = [SERIAL_INITIATIVE_STATE_RELATIVE];
 var FILE_STORE_INERT_FILES = [
   ".imm/state/journal.jsonl",
   ".imm/state/locks/kernel-store.lock",
@@ -121,6 +123,14 @@ var LEGACY_KNOWN_FILES = {
   ".imm/templates/review-report-template.md": "retired"
 };
 var TASK_OWNER_FILE = /^([A-Za-z0-9][A-Za-z0-9._-]{0,127})\.(json|backend-claim\.json)$/;
+
+class LayoutEntryError extends Error {
+  path;
+  constructor(path, message) {
+    super(message);
+    this.path = path;
+  }
+}
 function entryStatus(root, relativePath) {
   const candidate = resolve(root, relativePath);
   let stat;
@@ -377,7 +387,8 @@ function inspectFileStoreLayout(root) {
     records_present: false,
     blocked_active: false,
     pending_marker: null,
-    fail_reason: null
+    fail_reason: null,
+    fail_path: null
   };
   try {
     const stateStatus = entryStatus(root, STATE_RELATIVE);
@@ -390,10 +401,10 @@ function inspectFileStoreLayout(root) {
       const full = `${STATE_RELATIVE}/${entry}`;
       const status = entryStatus(root, full);
       if (status === "symlink" || status === "other")
-        throw new Error(`${full} is ${status}`);
+        throw new LayoutEntryError(full, `${full} is ${status}`);
       if (KERNEL_DB_ENTRIES.includes(entry)) {
         if (status !== "file")
-          throw new Error(`${full} is not a regular file`);
+          throw new LayoutEntryError(full, `${full} is not a regular file`);
         continue;
       }
       if (status === "directory") {
@@ -407,10 +418,12 @@ function inspectFileStoreLayout(root) {
           SESSION_RESULT_SLOTS_RELATIVE,
           LOCAL_INTENTS_RELATIVE
         ].includes(full))
-          throw new Error(`unknown directory under ${STATE_RELATIVE}: ${entry}`);
+          throw new LayoutEntryError(full, `unknown directory under ${STATE_RELATIVE}: ${entry}`);
         continue;
       }
       if (FILE_STORE_INERT_FILES.includes(full))
+        continue;
+      if (RUNTIME_SESSION_FILES.includes(full))
         continue;
       facts.present = true;
       if (full === FILE_STORE_CLAIM_RELATIVE) {
@@ -422,7 +435,7 @@ function inspectFileStoreLayout(root) {
           facts.blocked_active = true;
         continue;
       }
-      throw new Error(`unknown file under ${STATE_RELATIVE}: ${entry}`);
+      throw new LayoutEntryError(full, `unknown file under ${STATE_RELATIVE}: ${entry}`);
     }
     for (const entry of residue.task_entries) {
       const full = `${FILE_STORE_TASKS_RELATIVE}/${entry}`;
@@ -446,6 +459,8 @@ function inspectFileStoreLayout(root) {
     }
   } catch (error) {
     facts.fail_reason = error instanceof Error ? error.message : String(error);
+    if (error instanceof LayoutEntryError)
+      facts.fail_path = error.path;
   }
   return facts;
 }
@@ -480,7 +495,8 @@ function inspectStorageLayout(root) {
       old_authority_present: fileFacts.present,
       pending_marker: null,
       dirty_affected_paths: [],
-      reason: fileFacts.fail_reason
+      reason: fileFacts.fail_reason,
+      ...fileFacts.fail_path ? { blocking_path: fileFacts.fail_path } : {}
     };
   }
   const store = readKernelStoreFacts(root);
@@ -14378,7 +14394,6 @@ function classifySerialHaltFromResult(taskId, result) {
 }
 
 // plugins/immune-brain/runtime/host-core/runtime_base.ts
-var SERIAL_INITIATIVE_STATE_RELATIVE = ".imm/state/serial-initiative.json";
 var SERIAL_INITIATIVE_STATE_CONTRACT = "immune_brain/serial_initiative_session/v1";
 var VALID_HALT_REASONS = new Set([
   "qa_failed",
@@ -17377,9 +17392,27 @@ function enrollCanaryTask(root, input, registry) {
 }
 
 // plugins/immune-brain/runtime/local_initiative.ts
+import { execFileSync as execFileSync17 } from "node:child_process";
 import { createHash as createHash26 } from "node:crypto";
 import { lstatSync as lstatSync16, readFileSync as readFileSync18 } from "node:fs";
 import { resolve as resolve19 } from "node:path";
+function untrackedTaskIntentPath(root, taskId) {
+  const path = `${INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
+  try {
+    if (!lstatSync16(resolve19(root, path)).isFile())
+      return null;
+  } catch {
+    return null;
+  }
+  try {
+    execFileSync17("git", ["ls-files", "--error-unmatch", "--", path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+    return null;
+  } catch (error) {
+    if (typeof error === "object" && error !== null && error.status === 1)
+      return path;
+    throw error;
+  }
+}
 var ID_PATTERN2 = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 var SLICE_HEADING = /^##\s+([^\s:]+)\s*:/;
 var BLOCKED_BY = /^blocked by\s*:(.*)$/i;
@@ -17538,6 +17571,7 @@ function planSerialInitiativeQueue(root, observation) {
   const ordered = [];
   const queue = [];
   let stopSeen = false;
+  const untrackedIntentPaths = [];
   for (const task of orderedTasks) {
     const tombstone = readTaskTombstone(root, task.task_id);
     const activeRecord = readTaskRecordRaw(root, task.task_id).record;
@@ -17582,6 +17616,9 @@ function planSerialInitiativeQueue(root, observation) {
         intent_content_hash: activeRecord.intent_ref.content_hash
       };
     } else {
+      const untracked = untrackedTaskIntentPath(root, task.task_id);
+      if (untracked)
+        untrackedIntentPaths.push(untracked);
       try {
         const read = readTaskIntent(root, task.task_id);
         const effectiveRisk = applyScopeRiskFloor(read.intent, floor).risk;
@@ -17694,12 +17731,13 @@ function planSerialInitiativeQueue(root, observation) {
     ordered,
     queue,
     halted_at,
-    plan_digest
+    plan_digest,
+    untracked_intent_paths: untrackedIntentPaths
   };
 }
 
 // plugins/immune-brain/runtime/host-core/runtime.ts
-import { execFileSync as execFileSync17 } from "node:child_process";
+import { execFileSync as execFileSync18 } from "node:child_process";
 import { readFileSync as readFileSync19, realpathSync as realpathSync19, writeFileSync as writeFileSync11 } from "node:fs";
 import { join as join26 } from "node:path";
 class HostRuntime extends HostRuntimeBase {
@@ -17840,6 +17878,9 @@ ${divergence.notice}` : base;
       }
       const observation = await observeInitiative(this.cwd, slug);
       const plan = planSerialInitiativeQueue(this.cwd, observation);
+      const untrackedRefusal = this.untrackedIntentRefusal(plan);
+      if (untrackedRefusal)
+        return untrackedRefusal;
       if (plan.queue.length === 0) {
         if (plan.halted_at?.status === "critical_stop") {
           throw new EnrollmentRehearsalError([
@@ -17954,6 +17995,9 @@ ${divergence.notice}` : base;
     const observation = callbacks.readInitiative ? await callbacks.readInitiative(this.cwd, slug) : await observeInitiative(this.cwd, slug);
     const plan = planSerialInitiativeQueue(this.cwd, observation);
     const remainingFrom = (completedIds) => plan.ordered.filter((item) => item.status !== "already_settled" && !completedIds.has(item.task_id));
+    const untrackedRefusal = this.untrackedIntentRefusal(plan);
+    if (untrackedRefusal)
+      return untrackedRefusal;
     if (plan.queue.length === 0) {
       if (plan.halted_at?.status === "critical_stop") {
         return {
@@ -18066,7 +18110,7 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
           }
           break;
         }
-        const head = execFileSync17("git", ["rev-parse", "HEAD"], { cwd: this.cwd, encoding: "utf8" }).trim();
+        const head = execFileSync18("git", ["rev-parse", "HEAD"], { cwd: this.cwd, encoding: "utf8" }).trim();
         try {
           await callbacks.executeSlice(slice, { cwd: this.cwd, head });
           let stepResult = await this.advance(slice.task_id, meta.signal, { ...meta, taskId: slice.task_id });
@@ -18256,7 +18300,7 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
         writeFileSync11(sidecar, `${JSON.stringify(nextIntent, null, 2)}
 `);
         if (!isLocal) {
-          execFileSync17("git", ["add", "--", priorIntent.intent_ref.path], { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
+          execFileSync18("git", ["add", "--", priorIntent.intent_ref.path], { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
         }
         const preparedRecord = await readTaskRecordRaw(this.cwd, taskId);
         if (!preparedRecord.record) {
@@ -18395,6 +18439,24 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
       return null;
     }
   }
+  untrackedIntentRefusal(plan) {
+    if (plan.untracked_intent_paths.length === 0)
+      return null;
+    const paths = plan.untracked_intent_paths;
+    const firstTask = plan.ordered.find((item) => paths.includes(`${INTENT_SIDECAR_RELATIVE_PREFIX}${item.task_id}.intent.json`));
+    return {
+      contract: "immune_brain/serial_initiative_result/v1",
+      initiative_id: plan.initiative_id,
+      carrier: plan.carrier,
+      plan_digest: plan.plan_digest,
+      state: "halted",
+      halt_reason: "enrollment_refused",
+      halted_task_id: firstTask?.task_id ?? null,
+      detail: `serial Initiative ${plan.initiative_id} has TaskIntents that are not Git-tracked: ${paths.join(", ")}; git add or commit them, then enter drive again`,
+      completed: [],
+      remaining: plan.ordered.filter((item) => item.status !== "already_settled")
+    };
+  }
   async resolveInitiativeFirstTaskId(initiativeSlug) {
     const slug = normalizeInitiativeSlug(initiativeSlug);
     const workspace = realpathSync19(this.cwd);
@@ -18409,6 +18471,11 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
     }
     const observation = await observeInitiative(this.cwd, slug);
     const plan = planSerialInitiativeQueue(this.cwd, observation);
+    if (plan.untracked_intent_paths.length > 0) {
+      const first = plan.queue[0] ?? plan.ordered.find((item) => item.status !== "already_settled");
+      if (first)
+        return first.task_id;
+    }
     if (plan.queue.length === 0) {
       if (plan.halted_at?.status === "critical_stop") {
         throw new EnrollmentRehearsalError([

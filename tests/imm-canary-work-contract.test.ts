@@ -31,6 +31,13 @@ describe("drive Kernel routing contract", () => {
 		expect(readme).toContain("request_stop");
 		expect(readme).toContain("not task termination");
 	});
+	test("Failure Output maps layout_not_ready to its named path and one recovery", () => {
+		const contract = read("plugins/immune-brain/dist/drive.md");
+		const failure = contract.slice(contract.indexOf("## Failure Output"));
+		const flat = failure.replace(/\s+/g, " ");
+		expect(flat).toContain("For `layout_not_ready`, report the `.imm/state` path the failure names and the one recovery action it returns");
+		expect(flat).toContain("do not read runtime source to diagnose the layout");
+	});
 	test("the Pi loop surface retires imm_loop_action, loop_contract.ts, and loopResultDetails", () => {
 		const piSource = read("plugins/immune-brain/.pi-extension/imm-canary-work.ts");
 		const interactionSource = read("plugins/immune-brain/.pi-extension/pi-canary-interaction.ts");

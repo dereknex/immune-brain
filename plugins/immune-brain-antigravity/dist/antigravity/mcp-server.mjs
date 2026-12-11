@@ -699,6 +699,8 @@ var BATCH_STATE_RELATIVE = ".imm/state/batches";
 var LANE_SUPERVISOR_STATE_RELATIVE = ".imm/state/lane-supervisors";
 var SESSION_RESULT_SLOTS_RELATIVE = ".imm/state/sessions";
 var LOCAL_INTENTS_RELATIVE = ".imm/state/intents";
+var SERIAL_INITIATIVE_STATE_RELATIVE = ".imm/state/serial-initiative.json";
+var RUNTIME_SESSION_FILES = [SERIAL_INITIATIVE_STATE_RELATIVE];
 var FILE_STORE_INERT_FILES = [
   ".imm/state/journal.jsonl",
   ".imm/state/locks/kernel-store.lock",
@@ -784,6 +786,14 @@ var LEGACY_KNOWN_FILES = {
   ".imm/templates/review-report-template.md": "retired"
 };
 var TASK_OWNER_FILE = /^([A-Za-z0-9][A-Za-z0-9._-]{0,127})\.(json|backend-claim\.json)$/;
+
+class LayoutEntryError extends Error {
+  path;
+  constructor(path, message) {
+    super(message);
+    this.path = path;
+  }
+}
 function entryStatus(root, relativePath) {
   const candidate = resolve(root, relativePath);
   let stat;
@@ -1040,7 +1050,8 @@ function inspectFileStoreLayout(root) {
     records_present: false,
     blocked_active: false,
     pending_marker: null,
-    fail_reason: null
+    fail_reason: null,
+    fail_path: null
   };
   try {
     const stateStatus = entryStatus(root, STATE_RELATIVE);
@@ -1053,10 +1064,10 @@ function inspectFileStoreLayout(root) {
       const full = `${STATE_RELATIVE}/${entry}`;
       const status = entryStatus(root, full);
       if (status === "symlink" || status === "other")
-        throw new Error(`${full} is ${status}`);
+        throw new LayoutEntryError(full, `${full} is ${status}`);
       if (KERNEL_DB_ENTRIES.includes(entry)) {
         if (status !== "file")
-          throw new Error(`${full} is not a regular file`);
+          throw new LayoutEntryError(full, `${full} is not a regular file`);
         continue;
       }
       if (status === "directory") {
@@ -1070,10 +1081,12 @@ function inspectFileStoreLayout(root) {
           SESSION_RESULT_SLOTS_RELATIVE,
           LOCAL_INTENTS_RELATIVE
         ].includes(full))
-          throw new Error(`unknown directory under ${STATE_RELATIVE}: ${entry}`);
+          throw new LayoutEntryError(full, `unknown directory under ${STATE_RELATIVE}: ${entry}`);
         continue;
       }
       if (FILE_STORE_INERT_FILES.includes(full))
+        continue;
+      if (RUNTIME_SESSION_FILES.includes(full))
         continue;
       facts.present = true;
       if (full === FILE_STORE_CLAIM_RELATIVE) {
@@ -1085,7 +1098,7 @@ function inspectFileStoreLayout(root) {
           facts.blocked_active = true;
         continue;
       }
-      throw new Error(`unknown file under ${STATE_RELATIVE}: ${entry}`);
+      throw new LayoutEntryError(full, `unknown file under ${STATE_RELATIVE}: ${entry}`);
     }
     for (const entry of residue.task_entries) {
       const full = `${FILE_STORE_TASKS_RELATIVE}/${entry}`;
@@ -1109,6 +1122,8 @@ function inspectFileStoreLayout(root) {
     }
   } catch (error) {
     facts.fail_reason = error instanceof Error ? error.message : String(error);
+    if (error instanceof LayoutEntryError)
+      facts.fail_path = error.path;
   }
   return facts;
 }
@@ -1143,7 +1158,8 @@ function inspectStorageLayout(root) {
       old_authority_present: fileFacts.present,
       pending_marker: null,
       dirty_affected_paths: [],
-      reason: fileFacts.fail_reason
+      reason: fileFacts.fail_reason,
+      ...fileFacts.fail_path ? { blocking_path: fileFacts.fail_path } : {}
     };
   }
   const store = readKernelStoreFacts(root);
@@ -12544,6 +12560,7 @@ function isAbsent(error) {
 }
 
 // plugins/immune-brain/runtime/local_initiative.ts
+import { execFileSync as execFileSync10 } from "node:child_process";
 import { createHash as createHash20 } from "node:crypto";
 import { lstatSync as lstatSync12, readFileSync as readFileSync13 } from "node:fs";
 import { resolve as resolve15 } from "node:path";
@@ -13795,6 +13812,23 @@ function issueTerminalEventId(body) {
   return eventId;
 }
 // plugins/immune-brain/runtime/local_initiative.ts
+function untrackedTaskIntentPath(root, taskId) {
+  const path = `${INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
+  try {
+    if (!lstatSync12(resolve15(root, path)).isFile())
+      return null;
+  } catch {
+    return null;
+  }
+  try {
+    execFileSync10("git", ["ls-files", "--error-unmatch", "--", path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+    return null;
+  } catch (error) {
+    if (typeof error === "object" && error !== null && error.status === 1)
+      return path;
+    throw error;
+  }
+}
 var ID_PATTERN2 = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 var SLICE_HEADING = /^##\s+([^\s:]+)\s*:/;
 var BLOCKED_BY = /^blocked by\s*:(.*)$/i;
@@ -13953,6 +13987,7 @@ function planSerialInitiativeQueue(root, observation) {
   const ordered = [];
   const queue = [];
   let stopSeen = false;
+  const untrackedIntentPaths = [];
   for (const task of orderedTasks) {
     const tombstone = readTaskTombstone(root, task.task_id);
     const activeRecord = readTaskRecordRaw(root, task.task_id).record;
@@ -13997,6 +14032,9 @@ function planSerialInitiativeQueue(root, observation) {
         intent_content_hash: activeRecord.intent_ref.content_hash
       };
     } else {
+      const untracked = untrackedTaskIntentPath(root, task.task_id);
+      if (untracked)
+        untrackedIntentPaths.push(untracked);
       try {
         const read = readTaskIntent(root, task.task_id);
         const effectiveRisk = applyScopeRiskFloor(read.intent, floor).risk;
@@ -14109,7 +14147,8 @@ function planSerialInitiativeQueue(root, observation) {
     ordered,
     queue,
     halted_at,
-    plan_digest
+    plan_digest,
+    untracked_intent_paths: untrackedIntentPaths
   };
 }
 
@@ -14213,7 +14252,7 @@ import { lstatSync as lstatSync14, mkdirSync as mkdirSync7, readFileSync as read
 import { dirname as dirname11, join as join22 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/cli_review.ts
-import { execFileSync as execFileSync10 } from "node:child_process";
+import { execFileSync as execFileSync11 } from "node:child_process";
 import { accessSync as accessSync2, closeSync as closeSync8, constants as constants7, existsSync as existsSync11, fstatSync as fstatSync7, openSync as openSync8, readFileSync as readFileSync14, readSync as readSync4, realpathSync as realpathSync11, rmSync as rmSync7, writeFileSync as writeFileSync6 } from "node:fs";
 import { createHash as createHash22 } from "node:crypto";
 import { delimiter as delimiter2, dirname as dirname9, join as join18, resolve as resolve16 } from "node:path";
@@ -14301,7 +14340,7 @@ function reviewTransport(env = process.env) {
     return { runner, provider: "herdr" };
   let refusal;
   try {
-    execFileSync10(runner, ["session", "probe", "--provider", "herdr-core"], {
+    execFileSync11(runner, ["session", "probe", "--provider", "herdr-core"], {
       env,
       encoding: "utf8",
       timeout: HERDR_CORE_PROBE_TIMEOUT_MS,
@@ -14314,7 +14353,7 @@ function reviewTransport(env = process.env) {
   throw new ReviewPreparationError("review_transport_unavailable", `an Authority Review or findings Verification needs an explicit supervised session: this Host is not inside Herdr (HERDR_ENV=1 with HERDR_WORKSPACE_ID) and no local herdr-core answered (${refusal})`, REVIEW_TRANSPORT_RECOVERY);
 }
 function git2(root, argv) {
-  return execFileSync10("git", argv, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+  return execFileSync11("git", argv, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
 }
 function digest2(bytes) {
   return `sha256:${createHash22("sha256").update(bytes).digest("hex")}`;
@@ -14797,9 +14836,9 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
 
 // plugins/immune-brain/runtime/assurance/qa.ts
 import { createHash as createHash24 } from "node:crypto";
-import { execFileSync as execFileSync12 } from "node:child_process";
+import { execFileSync as execFileSync13 } from "node:child_process";
 // plugins/immune-brain/runtime/assurance/delivery_workspace.ts
-import { execFileSync as execFileSync11 } from "node:child_process";
+import { execFileSync as execFileSync12 } from "node:child_process";
 import { createHash as createHash23 } from "node:crypto";
 import { chmodSync, lstatSync as lstatSync13, mkdirSync as mkdirSync6, mkdtempSync as mkdtempSync2, readdirSync as readdirSync7, readFileSync as readFileSync15, readlinkSync as readlinkSync2, realpathSync as realpathSync12, rmSync as rmSync8 } from "node:fs";
 import { tmpdir as tmpdir4 } from "node:os";
@@ -14847,7 +14886,7 @@ function isolatedGitEnv(extra = {}) {
   };
 }
 function git3(cwd, args, extra = {}) {
-  return execFileSync11("git", ["-c", "maintenance.auto=false", ...args], {
+  return execFileSync12("git", ["-c", "maintenance.auto=false", ...args], {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -15054,7 +15093,7 @@ function deliveryTreeForSnapshot(snapshot) {
   const commit = snapshot.review_revision?.review_commit;
   if (commit) {
     try {
-      return execFileSync12("git", ["rev-parse", "--verify", `${commit}^{tree}`], { cwd: snapshot.root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+      return execFileSync13("git", ["rev-parse", "--verify", `${commit}^{tree}`], { cwd: snapshot.root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
     } catch {
       throw new Error(`the reviewed commit ${commit} has no readable tree`);
     }
@@ -15362,14 +15401,14 @@ function createEnrollmentAuthorityRegistry() {
 }
 
 // plugins/immune-brain/runtime/staged_intent.ts
-import { execFileSync as execFileSync13 } from "node:child_process";
+import { execFileSync as execFileSync14 } from "node:child_process";
 import { readFileSync as readFileSync16, writeFileSync as writeFileSync7 } from "node:fs";
 import { join as join20 } from "node:path";
 function captureStagedIntent(root, relativePath) {
   return {
     path: relativePath,
     bytes: readFileSync16(join20(root, relativePath)),
-    index_state: execFileSync13("git", ["ls-files", "--stage", "-z", "--", relativePath], {
+    index_state: execFileSync14("git", ["ls-files", "--stage", "-z", "--", relativePath], {
       cwd: root,
       stdio: ["ignore", "pipe", "pipe"]
     })
@@ -15377,12 +15416,12 @@ function captureStagedIntent(root, relativePath) {
 }
 function restoreStagedIntent(root, snapshot) {
   writeFileSync7(join20(root, snapshot.path), snapshot.bytes);
-  execFileSync13("git", ["update-index", "--force-remove", "--", snapshot.path], {
+  execFileSync14("git", ["update-index", "--force-remove", "--", snapshot.path], {
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"]
   });
   if (snapshot.index_state.length > 0) {
-    execFileSync13("git", ["update-index", "-z", "--index-info"], {
+    execFileSync14("git", ["update-index", "-z", "--index-info"], {
       cwd: root,
       input: snapshot.index_state,
       stdio: ["pipe", "ignore", "pipe"]
@@ -15392,11 +15431,11 @@ function restoreStagedIntent(root, snapshot) {
   if (!restoredBytes.equals(snapshot.bytes)) {
     throw new Error("failed to restore prior intent bytes");
   }
-  execFileSync13("git", ["update-index", "-q", "--refresh"], {
+  execFileSync14("git", ["update-index", "-q", "--refresh"], {
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"]
   });
-  const restoredIndex = execFileSync13("git", ["ls-files", "--stage", "-z", "--", snapshot.path], {
+  const restoredIndex = execFileSync14("git", ["ls-files", "--stage", "-z", "--", snapshot.path], {
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"]
   });
@@ -15406,7 +15445,7 @@ function restoreStagedIntent(root, snapshot) {
 }
 
 // plugins/immune-brain/runtime/host-core/runtime_support.ts
-import { execFileSync as execFileSync14 } from "node:child_process";
+import { execFileSync as execFileSync15 } from "node:child_process";
 import { readFileSync as readFileSync17, writeFileSync as writeFileSync8 } from "node:fs";
 import { join as join21 } from "node:path";
 function diffSnapshotOf(root, record) {
@@ -15434,7 +15473,7 @@ async function executeOrdinaryKernelOperation(input) {
       writeFileSync8(sidecar, `${JSON.stringify(operation.next_intent, null, 2)}
 `);
       if (!isLocal) {
-        execFileSync14("git", ["add", "--", priorIntent.intent_ref.path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+        execFileSync15("git", ["add", "--", priorIntent.intent_ref.path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
       }
     }
     const result = await app.execute({
@@ -15563,7 +15602,6 @@ function classifySerialHaltFromResult(taskId, result) {
 }
 
 // plugins/immune-brain/runtime/host-core/runtime_base.ts
-var SERIAL_INITIATIVE_STATE_RELATIVE = ".imm/state/serial-initiative.json";
 var SERIAL_INITIATIVE_STATE_CONTRACT = "immune_brain/serial_initiative_session/v1";
 var VALID_HALT_REASONS = new Set([
   "qa_failed",
@@ -16425,7 +16463,7 @@ async function applyRunContinuationEvent(host, root, session, event) {
 }
 
 // plugins/immune-brain/runtime/assurance/enrollment_git_base.ts
-import { execFileSync as execFileSync15, spawnSync as spawnSync7 } from "node:child_process";
+import { execFileSync as execFileSync16, spawnSync as spawnSync7 } from "node:child_process";
 
 // plugins/immune-brain/runtime/kernel/pi_canary_prepare.ts
 import { createHash as createHash26 } from "node:crypto";
@@ -16565,7 +16603,7 @@ function inspectUpstreamDivergence(root) {
   };
 }
 // plugins/immune-brain/runtime/assurance/workflow_autocommit.ts
-import { execFileSync as execFileSync16, spawnSync as spawnSync8 } from "node:child_process";
+import { execFileSync as execFileSync17, spawnSync as spawnSync8 } from "node:child_process";
 import { accessSync as accessSync3, chmodSync as chmodSync2, constants as constants8, lstatSync as lstatSync16, mkdirSync as mkdirSync8, mkdtempSync as mkdtempSync3, readdirSync as readdirSync8, realpathSync as realpathSync15, rmSync as rmSync11, writeFileSync as writeFileSync10 } from "node:fs";
 import { isAbsolute as isAbsolute10, join as join24, resolve as resolve20 } from "node:path";
 import { tmpdir as tmpdir5 } from "node:os";
@@ -16596,7 +16634,7 @@ function gitFailure(args, error) {
 }
 function git4(root, args, env = process.env) {
   try {
-    return execFileSync16("git", args, {
+    return execFileSync17("git", args, {
       cwd: root,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
@@ -17176,7 +17214,7 @@ function enrollCanaryTask(root, input, registry) {
 }
 
 // plugins/immune-brain/runtime/host-core/runtime.ts
-import { execFileSync as execFileSync17 } from "node:child_process";
+import { execFileSync as execFileSync18 } from "node:child_process";
 import { readFileSync as readFileSync19, realpathSync as realpathSync16, writeFileSync as writeFileSync11 } from "node:fs";
 import { join as join25 } from "node:path";
 class HostRuntime extends HostRuntimeBase {
@@ -17317,6 +17355,9 @@ ${divergence.notice}` : base;
       }
       const observation = await observeInitiative(this.cwd, slug);
       const plan = planSerialInitiativeQueue(this.cwd, observation);
+      const untrackedRefusal = this.untrackedIntentRefusal(plan);
+      if (untrackedRefusal)
+        return untrackedRefusal;
       if (plan.queue.length === 0) {
         if (plan.halted_at?.status === "critical_stop") {
           throw new EnrollmentRehearsalError([
@@ -17431,6 +17472,9 @@ ${divergence.notice}` : base;
     const observation = callbacks.readInitiative ? await callbacks.readInitiative(this.cwd, slug) : await observeInitiative(this.cwd, slug);
     const plan = planSerialInitiativeQueue(this.cwd, observation);
     const remainingFrom = (completedIds) => plan.ordered.filter((item) => item.status !== "already_settled" && !completedIds.has(item.task_id));
+    const untrackedRefusal = this.untrackedIntentRefusal(plan);
+    if (untrackedRefusal)
+      return untrackedRefusal;
     if (plan.queue.length === 0) {
       if (plan.halted_at?.status === "critical_stop") {
         return {
@@ -17543,7 +17587,7 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
           }
           break;
         }
-        const head = execFileSync17("git", ["rev-parse", "HEAD"], { cwd: this.cwd, encoding: "utf8" }).trim();
+        const head = execFileSync18("git", ["rev-parse", "HEAD"], { cwd: this.cwd, encoding: "utf8" }).trim();
         try {
           await callbacks.executeSlice(slice, { cwd: this.cwd, head });
           let stepResult = await this.advance(slice.task_id, meta.signal, { ...meta, taskId: slice.task_id });
@@ -17733,7 +17777,7 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
         writeFileSync11(sidecar, `${JSON.stringify(nextIntent, null, 2)}
 `);
         if (!isLocal) {
-          execFileSync17("git", ["add", "--", priorIntent.intent_ref.path], { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
+          execFileSync18("git", ["add", "--", priorIntent.intent_ref.path], { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
         }
         const preparedRecord = await readTaskRecordRaw(this.cwd, taskId);
         if (!preparedRecord.record) {
@@ -17872,6 +17916,24 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
       return null;
     }
   }
+  untrackedIntentRefusal(plan) {
+    if (plan.untracked_intent_paths.length === 0)
+      return null;
+    const paths = plan.untracked_intent_paths;
+    const firstTask = plan.ordered.find((item) => paths.includes(`${INTENT_SIDECAR_RELATIVE_PREFIX}${item.task_id}.intent.json`));
+    return {
+      contract: "immune_brain/serial_initiative_result/v1",
+      initiative_id: plan.initiative_id,
+      carrier: plan.carrier,
+      plan_digest: plan.plan_digest,
+      state: "halted",
+      halt_reason: "enrollment_refused",
+      halted_task_id: firstTask?.task_id ?? null,
+      detail: `serial Initiative ${plan.initiative_id} has TaskIntents that are not Git-tracked: ${paths.join(", ")}; git add or commit them, then enter drive again`,
+      completed: [],
+      remaining: plan.ordered.filter((item) => item.status !== "already_settled")
+    };
+  }
   async resolveInitiativeFirstTaskId(initiativeSlug) {
     const slug = normalizeInitiativeSlug(initiativeSlug);
     const workspace = realpathSync16(this.cwd);
@@ -17886,6 +17948,11 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
     }
     const observation = await observeInitiative(this.cwd, slug);
     const plan = planSerialInitiativeQueue(this.cwd, observation);
+    if (plan.untracked_intent_paths.length > 0) {
+      const first = plan.queue[0] ?? plan.ordered.find((item) => item.status !== "already_settled");
+      if (first)
+        return first.task_id;
+    }
     if (plan.queue.length === 0) {
       if (plan.halted_at?.status === "critical_stop") {
         throw new EnrollmentRehearsalError([
