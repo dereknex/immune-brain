@@ -5542,7 +5542,7 @@ import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { stdin, stdout } from "node:process";
 
 // plugins/immune-brain/runtime/plugin_version.ts
-var PLUGIN_VERSION = "12.3.0";
+var PLUGIN_VERSION = "12.3.1";
 
 // plugins/immune-brain/runtime/host-core/interaction.ts
 import { createHash as createHash7, randomUUID as randomUUID3 } from "node:crypto";

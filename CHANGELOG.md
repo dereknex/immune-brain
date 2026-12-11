@@ -1,5 +1,18 @@
 # Changelog
 
+## 12.3.1
+
+### Patch Changes
+
+- [`41a2e83`](https://github.com/dereknex/immune-brain/commit/41a2e83d6226f71101a8f43ae6b1a012ca04fdfb) - Align standalone `pr-review` subagent routing and retire the unused Pi `imm_loop_action` tool and `runtime/loop_contract.ts`:
+
+  - Direct `plugins/immune-brain/dist/pr-review.md` (§3 Fan out) to select `subagent_type: "Review"` without overriding `model` whenever the Host exposes a dedicated read-only `Review` subagent (with explicit read-only fallback to `immune-brain:immune-brain-advisory-reviewer` on Claude Code or `general-purpose` when absent), and align `docs/reference/subagent-dispatch-protocol.md` (and its `dist/` mirrors) with runtime findings-verification behavior (`verification_session` after CLI Review, `PI_VERIFIER_AGENT = "general-purpose"` fallback on Pi).
+  - Physically delete `plugins/immune-brain/runtime/loop_contract.ts`, unregister the unused Pi `imm_loop_action` tool and `loopResultDetails` helper while retaining `prepareActionArgs` JSON-string `action` recovery on `imm_kernel_canary`, and remove stale `route` / `dispatch_role` / `loop_contract.ts` references from `dist/drive.md`, `package.json`, `docs/agents/derived-files.json`, `CONTEXT.md`, and `docs/reference/immune-brain-skills-guide.md`.
+
+- [#623](https://github.com/dereknex/immune-brain/pull/623) [`a97eda1`](https://github.com/dereknex/immune-brain/commit/a97eda1a92e43e860082023fea9d099185b4575d) Thanks [@dereknex](https://github.com/dereknex)! - Serial Initiative entry no longer trips over its own state: the runtime-written `.imm/state/serial-initiative.json` is recognized by the storage layout check, an Initiative whose queued Slice TaskIntent is not Git-tracked is refused before the upfront confirmation with the paths to add, and `layout_not_ready` names the offending path with one recovery action.
+
+- [#623](https://github.com/dereknex/immune-brain/pull/623) [`a97eda1`](https://github.com/dereknex/immune-brain/commit/a97eda1a92e43e860082023fea9d099185b4575d) Thanks [@dereknex](https://github.com/dereknex)! - Storage layout inspection no longer blocks on unrecognized top-level `.imm/state` entries: they are listed in `unrecognized_paths` and surface as Pi warnings, while Kernel-owned or known entries still fail closed with a `blocking_path` and a recovery that never advises moving Kernel state. The serial Initiative untracked-TaskIntent refusal now checks only Slices the run reaches, so a critical stop reports first, and the Pi `enroll` halted result keeps its own recovery per `halt_reason`. This also fixes the Pi `enroll` halted branch, whose blocked report was previously rewrapped as a generic enrollment failure, so the "git add or commit the listed TaskIntents" recovery for an untracked TaskIntent now actually reaches the user.
+
 ## 12.3.0
 
 ### Minor Changes
