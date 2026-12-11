@@ -1,0 +1,44 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "review-dispatch-and-loop-retirement-s2-retire-loop-action",
+  "owner": "user",
+  "goal": "Implement D2 (S2, U-4, CL-2) of docs/specs/review-dispatch-and-loop-retirement.spec.md: physically delete plugins/immune-brain/runtime/loop_contract.ts, unregister the Pi imm_loop_action tool and unused loopResultDetails helper, remove stale route/dispatch_role/loop_contract references from dist/drive.md, package.json, derived-files.json, CONTEXT.md, and docs/reference/immune-brain-skills-guide.md, and update or retire affected tests.",
+  "acceptance": [
+    {
+      "id": "S2-AC1",
+      "assertion": "Source U-4, CL-2; meets D2.1, D2.2, D2.3, and D2.5 in docs/specs/review-dispatch-and-loop-retirement.spec.md. Agreed seams: tests/pi-canary-work-extension.test.ts, tests/canary-command-retirement-contract.test.ts, and tests/imm-canary-work-contract.test.ts. Done-looks-like: loading imm-canary-work.ts registers tools [\"imm_kernel_canary\"] and commands [\"imm-tasks\"] only while retaining prepareActionArgs JSON-string action recovery on imm_kernel_canary; plugins/immune-brain/runtime/loop_contract.ts and loopResultDetails are physically deleted. Negative: registered Pi tools omit imm_loop_action, runtime/loop_contract.ts does not exist on disk or in package.json files, and tests/loop-execution-routing.test.ts is retired.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/pi-canary-work-extension.test.ts\",\n      \"tests/canary-command-retirement-contract.test.ts\",\n      \"tests/imm-canary-work-contract.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 65536\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S2-AC2",
+      "assertion": "Source U-4, CL-2; meets D2.1, D2.4, and D2.5 in docs/specs/review-dispatch-and-loop-retirement.spec.md. Agreed seams: tests/packaged-contract-tool-surface.test.ts, tests/role-prompt-bridge.test.ts, tests/claude-host-package.test.ts, tests/partially-live-runtime-trim.test.ts, and tests/imm-core-barrel-retirement.test.ts. Done-looks-like: dist/drive.md, CONTEXT.md, and docs/reference/immune-brain-skills-guide.md contain zero imm_loop_action, loop_contract.ts, buildLoopAction, buildLoopRoleDispatch, or dispatch_role tool instructions while buildRoleDelegationPacket preserves review gates and interaction_language injection, and typecheck plus Claude/Antigravity/dist checks pass. Negative: mismatched review_gate still throws, packaged-contract-tool-surface still rejects imm_loop_action in historical fixtures as an unregistered tool, and antigravityDeclarationDrift is empty after removing loop_contract.ts.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun test tests/packaged-contract-tool-surface.test.ts tests/role-prompt-bridge.test.ts tests/claude-host-package.test.ts tests/partially-live-runtime-trim.test.ts tests/imm-core-barrel-retirement.test.ts && bun run typecheck && bun scripts/sync-dist-docs.ts --check && bun scripts/build-claude-plugin.ts --check && bun scripts/build-antigravity-plugin.ts --check\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 65536\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    "CONTEXT.md",
+    "docs/agents/derived-files.json",
+    "docs/plans/review-dispatch-and-loop-retirement-s2-retire-loop-action.intent.json",
+    "docs/reference/immune-brain-skills-guide.md",
+    "docs/specs/review-dispatch-and-loop-retirement.spec.md",
+    "package.json",
+    "plugins/immune-brain-antigravity/dist/drive.md",
+    "plugins/immune-brain-antigravity/runtime/loop_contract.ts",
+    "plugins/immune-brain/.pi-extension/imm-canary-work.ts",
+    "plugins/immune-brain/.pi-extension/pi-canary-interaction.ts",
+    "plugins/immune-brain/dist/drive.md",
+    "plugins/immune-brain/runtime/loop_contract.ts",
+    "tests/canary-command-retirement-contract.test.ts",
+    "tests/claude-host-package.test.ts",
+    "tests/e2e/install.e2e.ts",
+    "tests/imm-canary-work-contract.test.ts",
+    "tests/imm-core-barrel-retirement.test.ts",
+    "tests/loop-execution-routing.test.ts",
+    "tests/partially-live-runtime-trim.test.ts",
+    "tests/pi-canary-work-extension.test.ts",
+    "tests/role-prompt-bridge.test.ts"
+  ],
+  "scope_size_reason": "Atomic deletion-heavy retirement of runtime/loop_contract.ts and the Pi imm_loop_action tool requires updating every direct TypeScript importer, package manifest entry, and contract test referencing those retired symbols in one slice so typecheck and tests stay green.",
+  "risk": "material",
+  "revision": 1
+}
