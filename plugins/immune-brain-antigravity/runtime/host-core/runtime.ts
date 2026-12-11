@@ -203,6 +203,8 @@ export class HostRuntime extends HostRuntimeBase {
 
 			const observation = await observeInitiative(this.cwd, slug);
 			const plan = planSerialInitiativeQueue(this.cwd, observation);
+			const untrackedRefusal = this.untrackedIntentRefusal(plan);
+			if (untrackedRefusal) return untrackedRefusal;
 			if (plan.queue.length === 0) {
 				if (plan.halted_at?.status === "critical_stop") {
 					throw new EnrollmentRehearsalError([
@@ -359,6 +361,8 @@ export class HostRuntime extends HostRuntimeBase {
 		const plan = planSerialInitiativeQueue(this.cwd, observation);
 		const remainingFrom = (completedIds: Set<string>) =>
 			plan.ordered.filter((item) => item.status !== "already_settled" && !completedIds.has(item.task_id));
+		const untrackedRefusal = this.untrackedIntentRefusal(plan);
+		if (untrackedRefusal) return untrackedRefusal;
 
 		if (plan.queue.length === 0) {
 			if (plan.halted_at?.status === "critical_stop") {
@@ -856,6 +860,30 @@ export class HostRuntime extends HostRuntimeBase {
 		} catch {
 			return null;
 		}
+	}
+
+	/**
+	 * Refuse a serial Initiative before its upfront confirmation when any queued
+	 * Slice's tracked-path TaskIntent is not Git-tracked: each Slice Enrollment
+	 * requires it, so confirming now would only stop the queue later. The runtime
+	 * never stages or commits these files itself.
+	 */
+	private untrackedIntentRefusal(plan: SerialInitiativePlan): SerialInitiativeRunResult | null {
+		const [first] = plan.untracked_intents;
+		if (!first) return null;
+		const paths = plan.untracked_intents.map((item) => item.path);
+		return {
+			contract: "immune_brain/serial_initiative_result/v1",
+			initiative_id: plan.initiative_id,
+			carrier: plan.carrier,
+			plan_digest: plan.plan_digest,
+			state: "halted",
+			halt_reason: "enrollment_refused",
+			halted_task_id: first.task_id,
+			detail: `serial Initiative ${plan.initiative_id} has TaskIntents that are not Git-tracked: ${paths.join(", ")}; git add or commit them, then enter drive again`,
+			completed: [],
+			remaining: plan.ordered.filter((item) => item.status !== "already_settled"),
+		};
 	}
 
 	/** Resolve the first enrollable Slice task id for an Initiative slug when task_id is omitted. */

@@ -1,0 +1,49 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "serial-initiative-entry-friction",
+  "owner": "user",
+  "goal": "Remove the serial Initiative entry friction observed in Pi session 01a264af-b2ed-749c-a60f-769bb09954df: the runtime-owned .imm/state/serial-initiative.json no longer blocks Pi Kernel mutations as an unknown layout file (F1); enroll with initiative_slug refuses before the native gate, naming the paths, when a later queued Slice's TaskIntent is not Git-tracked, instead of silently shortening the queue (F2, option a); and layout_not_ready failures name the offending path with one recovery action in both the Pi tool result and dist/drive.md Failure Output (F4).",
+  "acceptance": [
+    {
+      "id": "AC1",
+      "assertion": "Source: clarify finding F1 (user-approved 2026-12-11). Agreed seam: tests/kernel-storage-layout-migration.test.ts at inspectStorageLayout. Done-looks-like: a worktree whose .imm/state holds a regular serial-initiative.json written by writePersistedSerialInitiative inspects as layout ready. Negative: a symlinked .imm/state/serial-initiative.json and an unrelated unknown file .imm/state/unexpected.json each still inspect as not ready with a reason naming that file.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/kernel-storage-layout-migration.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 65536\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "AC2",
+      "assertion": "Source: F1 and F4 (user-approved). Agreed seam: tests/pi-canary-work-extension.test.ts at the registered imm_kernel_canary Tool execute boundary. Done-looks-like: after a TUI enroll that persists .imm/state/serial-initiative.json, imm_kernel_canary advance_assurance proceeds without code layout_not_ready. Negative: with an unrelated unknown .imm/state file present, advance_assurance returns blocked code layout_not_ready whose next_action names that relative path and one recovery action rather than the generic 'resolve the layout condition and retry'.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/pi-canary-work-extension.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 65536\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "AC3",
+      "assertion": "Source: F2 option (a) (user-approved: refuse before the gate, never auto-commit). Agreed seam: tests/dual-host-assurance-conformance.test.ts serial Initiative block at the MCP enroll tool. Done-looks-like: for a Local Initiative whose first Slice is enrollable and whose later Slice TaskIntent is untracked (neither committed nor staged), enroll {initiative_slug} returns state halted with halt_reason enrollment_refused, opens zero native confirmations, creates no TaskRecord and no serial-initiative.json, and its detail lists that docs/plans/<task-id>.intent.json path as requiring git add/commit. Negative: the existing positive case with every Slice TaskIntent tracked still enrolls the first Slice and the second Slice with exactly one confirmation.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/dual-host-assurance-conformance.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 65536\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "AC4",
+      "assertion": "Source: F4 (user-approved). Agreed seam: tests/imm-canary-work-contract.test.ts reading plugins/immune-brain/dist/drive.md. Done-looks-like: dist/drive.md Failure Output maps layout_not_ready to reporting the named .imm/state path and exactly one recovery action, and forbids reading runtime source to diagnose it; derived outputs stay in sync. Negative: typecheck and the dist, Claude bundle and Antigravity --check generators all pass, so no mirror drifts.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun test tests/imm-canary-work-contract.test.ts && bun run typecheck && bun scripts/sync-dist-docs.ts --check && bun scripts/build-claude-plugin.ts --check && bun scripts/build-antigravity-plugin.ts --check\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 300000,\n    \"max_output_bytes\": 65536\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    ".changeset/serial-initiative-entry-friction.md",
+    "docs/plans/serial-initiative-entry-friction.intent.json",
+    "plugins/immune-brain-antigravity/dist/antigravity/mcp-server.mjs",
+    "plugins/immune-brain-antigravity/dist/drive.md",
+    "plugins/immune-brain-antigravity/runtime/host-core/runtime.ts",
+    "plugins/immune-brain-antigravity/runtime/kernel/storage_paths.ts",
+    "plugins/immune-brain-antigravity/runtime/local_initiative.ts",
+    "plugins/immune-brain/.pi-extension/imm-canary-work.ts",
+    "plugins/immune-brain/dist/claude/mcp-server.mjs",
+    "plugins/immune-brain/dist/drive.md",
+    "plugins/immune-brain/runtime/host-core/runtime.ts",
+    "plugins/immune-brain/runtime/kernel/storage_paths.ts",
+    "plugins/immune-brain/runtime/local_initiative.ts",
+    "tests/dual-host-assurance-conformance.test.ts",
+    "tests/imm-canary-work-contract.test.ts",
+    "tests/kernel-storage-layout-migration.test.ts",
+    "tests/pi-canary-work-extension.test.ts"
+  ],
+  "risk": "critical",
+  "revision": 1
+}

@@ -699,6 +699,8 @@ var BATCH_STATE_RELATIVE = ".imm/state/batches";
 var LANE_SUPERVISOR_STATE_RELATIVE = ".imm/state/lane-supervisors";
 var SESSION_RESULT_SLOTS_RELATIVE = ".imm/state/sessions";
 var LOCAL_INTENTS_RELATIVE = ".imm/state/intents";
+var SERIAL_INITIATIVE_STATE_RELATIVE = ".imm/state/serial-initiative.json";
+var RUNTIME_SESSION_FILES = [SERIAL_INITIATIVE_STATE_RELATIVE];
 var FILE_STORE_INERT_FILES = [
   ".imm/state/journal.jsonl",
   ".imm/state/locks/kernel-store.lock",
@@ -784,6 +786,14 @@ var LEGACY_KNOWN_FILES = {
   ".imm/templates/review-report-template.md": "retired"
 };
 var TASK_OWNER_FILE = /^([A-Za-z0-9][A-Za-z0-9._-]{0,127})\.(json|backend-claim\.json)$/;
+
+class LayoutEntryError extends Error {
+  path;
+  constructor(path, message) {
+    super(message);
+    this.path = path;
+  }
+}
 function entryStatus(root, relativePath) {
   const candidate = resolve(root, relativePath);
   let stat;
@@ -830,7 +840,7 @@ function readSmallFile(root, relativePath) {
 function inspectRetiredStateResidue(root) {
   const tasksStatus = entryStatus(root, FILE_STORE_TASKS_RELATIVE);
   if (tasksStatus !== "absent" && tasksStatus !== "directory")
-    throw new Error(`${FILE_STORE_TASKS_RELATIVE} is not a regular directory`);
+    throw new LayoutEntryError(FILE_STORE_TASKS_RELATIVE, `${FILE_STORE_TASKS_RELATIVE} is not a regular directory`);
   const entries = tasksStatus === "absent" ? [] : listEntries(root, FILE_STORE_TASKS_RELATIVE);
   if (entries === null)
     throw new Error(`${FILE_STORE_TASKS_RELATIVE} is unreadable`);
@@ -838,7 +848,7 @@ function inspectRetiredStateResidue(root) {
   let owner = null;
   if (workspaceStatus !== "absent") {
     if (workspaceStatus !== "file")
-      throw new Error(`${FILE_STORE_WORKSPACE_RELATIVE} is not a regular file`);
+      throw new LayoutEntryError(FILE_STORE_WORKSPACE_RELATIVE, `${FILE_STORE_WORKSPACE_RELATIVE} is not a regular file`);
     const content = readSmallFile(root, FILE_STORE_WORKSPACE_RELATIVE);
     if (content === null)
       throw new Error(`${FILE_STORE_WORKSPACE_RELATIVE} is unreadable`);
@@ -1034,46 +1044,63 @@ var KERNEL_DB_ENTRIES = [
   "kernel.sqlite-shm",
   "kernel.identity.json"
 ];
+var KNOWN_STATE_DIRECTORIES = [
+  FILE_STORE_TASKS_RELATIVE,
+  FILE_STORE_TRANSACTIONS_RELATIVE,
+  FILE_STORE_LOCKS_RELATIVE,
+  FILE_STORE_OBSERVATIONS_RELATIVE,
+  BATCH_STATE_RELATIVE,
+  LANE_SUPERVISOR_STATE_RELATIVE,
+  SESSION_RESULT_SLOTS_RELATIVE,
+  LOCAL_INTENTS_RELATIVE
+];
+var KNOWN_STATE_FILES = [
+  ...FILE_STORE_INERT_FILES,
+  ...RUNTIME_SESSION_FILES,
+  FILE_STORE_CLAIM_RELATIVE,
+  FILE_STORE_WORKSPACE_RELATIVE
+];
 function inspectFileStoreLayout(root) {
   const facts = {
     present: false,
     records_present: false,
     blocked_active: false,
     pending_marker: null,
-    fail_reason: null
+    fail_reason: null,
+    fail_path: null,
+    unrecognized: []
   };
   try {
     const stateStatus = entryStatus(root, STATE_RELATIVE);
     if (stateStatus === "symlink" || stateStatus === "other")
-      throw new Error(`${STATE_RELATIVE} is ${stateStatus}`);
+      throw new LayoutEntryError(STATE_RELATIVE, `${STATE_RELATIVE} is ${stateStatus}`);
     if (stateStatus !== "directory")
       return facts;
     const residue = inspectRetiredStateResidue(root);
     for (const entry of listEntries(root, STATE_RELATIVE) ?? []) {
       const full = `${STATE_RELATIVE}/${entry}`;
       const status = entryStatus(root, full);
+      if (!KERNEL_DB_ENTRIES.includes(entry) && !KNOWN_STATE_DIRECTORIES.includes(full) && !KNOWN_STATE_FILES.includes(full)) {
+        facts.unrecognized.push(full);
+        continue;
+      }
       if (status === "symlink" || status === "other")
-        throw new Error(`${full} is ${status}`);
+        throw new LayoutEntryError(full, `${full} is ${status}`);
       if (KERNEL_DB_ENTRIES.includes(entry)) {
         if (status !== "file")
-          throw new Error(`${full} is not a regular file`);
+          throw new LayoutEntryError(full, `${full} is not a regular file`);
         continue;
       }
-      if (status === "directory") {
-        if (![
-          FILE_STORE_TASKS_RELATIVE,
-          FILE_STORE_TRANSACTIONS_RELATIVE,
-          FILE_STORE_LOCKS_RELATIVE,
-          FILE_STORE_OBSERVATIONS_RELATIVE,
-          BATCH_STATE_RELATIVE,
-          LANE_SUPERVISOR_STATE_RELATIVE,
-          SESSION_RESULT_SLOTS_RELATIVE,
-          LOCAL_INTENTS_RELATIVE
-        ].includes(full))
-          throw new Error(`unknown directory under ${STATE_RELATIVE}: ${entry}`);
+      if (KNOWN_STATE_DIRECTORIES.includes(full)) {
+        if (status !== "directory")
+          throw new LayoutEntryError(full, `${full} is not a directory`);
         continue;
       }
+      if (status !== "file")
+        throw new LayoutEntryError(full, `${full} is not a regular file`);
       if (FILE_STORE_INERT_FILES.includes(full))
+        continue;
+      if (RUNTIME_SESSION_FILES.includes(full))
         continue;
       facts.present = true;
       if (full === FILE_STORE_CLAIM_RELATIVE) {
@@ -1085,17 +1112,16 @@ function inspectFileStoreLayout(root) {
           facts.blocked_active = true;
         continue;
       }
-      throw new Error(`unknown file under ${STATE_RELATIVE}: ${entry}`);
     }
     for (const entry of residue.task_entries) {
       const full = `${FILE_STORE_TASKS_RELATIVE}/${entry}`;
       const status = entryStatus(root, full);
       if (status === "symlink" || status === "other")
-        throw new Error(`${full} is ${status}`);
+        throw new LayoutEntryError(full, `${full} is ${status}`);
       if (status !== "file")
-        throw new Error(`${full} is not a regular file`);
+        throw new LayoutEntryError(full, `${full} is not a regular file`);
       if (!entry.endsWith(".json"))
-        throw new Error(`unknown file under ${FILE_STORE_TASKS_RELATIVE}: ${entry}`);
+        throw new LayoutEntryError(full, `unknown file under ${FILE_STORE_TASKS_RELATIVE}: ${entry}`);
       facts.present = true;
       facts.records_present = true;
       const lifecycle = readJsonField(root, full, "lifecycle") ?? readJsonField(root, full, "phase");
@@ -1109,6 +1135,8 @@ function inspectFileStoreLayout(root) {
     }
   } catch (error) {
     facts.fail_reason = error instanceof Error ? error.message : String(error);
+    if (error instanceof LayoutEntryError)
+      facts.fail_path = error.path;
   }
   return facts;
 }
@@ -1136,15 +1164,17 @@ function inspectStorageLayout(root) {
     };
   }
   const fileFacts = inspectFileStoreLayout(root);
+  const withUnrecognized = (inspection) => fileFacts.unrecognized.length > 0 ? { ...inspection, unrecognized_paths: [...fileFacts.unrecognized] } : inspection;
   if (fileFacts.fail_reason) {
-    return {
+    return withUnrecognized({
       contract: "assurance_kernel/storage_layout_inspection/v1",
       layout: "invalid",
       old_authority_present: fileFacts.present,
       pending_marker: null,
       dirty_affected_paths: [],
-      reason: fileFacts.fail_reason
-    };
+      reason: fileFacts.fail_reason,
+      ...fileFacts.fail_path ? { blocking_path: fileFacts.fail_path } : {}
+    });
   }
   const store = readKernelStoreFacts(root);
   const auditPresent = entryStatus(root, AUDIT_RELATIVE) !== "absent";
@@ -1153,92 +1183,92 @@ function inspectStorageLayout(root) {
   const storeConflictAuthority = oldFacts.old_authority_present || fileFacts.records_present || fileFacts.pending_marker !== null;
   if (store.present) {
     if (store.reason) {
-      return {
+      return withUnrecognized({
         contract: "assurance_kernel/storage_layout_inspection/v1",
         layout: "invalid",
         old_authority_present: legacyAuthority,
         pending_marker: null,
         dirty_affected_paths: dirty ?? [],
         reason: store.reason
-      };
+      });
     }
     if (storeConflictAuthority) {
-      return {
+      return withUnrecognized({
         contract: "assurance_kernel/storage_layout_inspection/v1",
         layout: "invalid",
         old_authority_present: true,
         pending_marker: fileFacts.pending_marker,
         dirty_affected_paths: dirty ?? [],
         reason: "both a SQLite authority store and retired file-store authority exist; import or remove the retired store with the supported migration before mutating"
-      };
+      });
     }
-    return {
+    return withUnrecognized({
       contract: "assurance_kernel/storage_layout_inspection/v1",
       layout: "ready",
       old_authority_present: false,
       pending_marker: null,
       dirty_affected_paths: [],
       reason: null
-    };
+    });
   }
   if (fileFacts.pending_marker || oldFacts.pending_marker) {
-    return {
+    return withUnrecognized({
       contract: "assurance_kernel/storage_layout_inspection/v1",
       layout: "recovery_required",
       old_authority_present: legacyAuthority,
       pending_marker: fileFacts.pending_marker ?? oldFacts.pending_marker,
       dirty_affected_paths: dirty ?? [],
       reason: "a retired transaction marker exists; settle it with the runtime that wrote it before importing authority into SQLite"
-    };
+    });
   }
   if (fileFacts.blocked_active || oldFacts.blocked_active) {
-    return {
+    return withUnrecognized({
       contract: "assurance_kernel/storage_layout_inspection/v1",
       layout: "migration_blocked_active",
       old_authority_present: true,
       pending_marker: null,
       dirty_affected_paths: dirty ?? [],
       reason: "an active claim, nonterminal TaskRecord or non-null workspace owner exists in the retired file store; settle or stop it with the prior runtime first"
-    };
+    });
   }
   if (legacyAuthority) {
-    return {
+    return withUnrecognized({
       contract: "assurance_kernel/storage_layout_inspection/v1",
       layout: "migration_required",
       old_authority_present: true,
       pending_marker: null,
       dirty_affected_paths: dirty ?? [],
       reason: "an owner-free retired file store exists; it must be imported into the SQLite authority store by the supported migration"
-    };
+    });
   }
   if (dirty !== null && dirty.length > 0) {
-    return {
+    return withUnrecognized({
       contract: "assurance_kernel/storage_layout_inspection/v1",
       layout: "migration_uncommitted",
       old_authority_present: false,
       pending_marker: null,
       dirty_affected_paths: dirty,
       reason: "affected audit or retired legacy paths differ from HEAD; automatic migration preconditions are pending"
-    };
+    });
   }
   if (auditPresent && dirty === null) {
-    return {
+    return withUnrecognized({
       contract: "assurance_kernel/storage_layout_inspection/v1",
       layout: "invalid",
       old_authority_present: false,
       pending_marker: null,
       dirty_affected_paths: [],
       reason: "audit evidence exists but the Git workspace is unavailable; committed state cannot be verified"
-    };
+    });
   }
-  return {
+  return withUnrecognized({
     contract: "assurance_kernel/storage_layout_inspection/v1",
     layout: "ready",
     old_authority_present: false,
     pending_marker: null,
     dirty_affected_paths: [],
     reason: null
-  };
+  });
 }
 function assertNewLayoutRootsSafe(root) {
   for (const relative of [STATE_RELATIVE, AUDIT_RELATIVE]) {
@@ -12544,6 +12574,7 @@ function isAbsent(error) {
 }
 
 // plugins/immune-brain/runtime/local_initiative.ts
+import { execFileSync as execFileSync10 } from "node:child_process";
 import { createHash as createHash20 } from "node:crypto";
 import { lstatSync as lstatSync12, readFileSync as readFileSync13 } from "node:fs";
 import { resolve as resolve15 } from "node:path";
@@ -13795,6 +13826,20 @@ function issueTerminalEventId(body) {
   return eventId;
 }
 // plugins/immune-brain/runtime/local_initiative.ts
+function untrackedTaskIntentPath(root, taskId) {
+  const path = `${INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
+  const stat = lstatSync12(resolve15(root, path), { throwIfNoEntry: false });
+  if (!stat?.isFile())
+    return null;
+  try {
+    execFileSync10("git", ["ls-files", "--error-unmatch", "--", path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+    return null;
+  } catch (error) {
+    if (typeof error === "object" && error !== null && error.status === 1)
+      return path;
+    throw error;
+  }
+}
 var ID_PATTERN2 = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 var SLICE_HEADING = /^##\s+([^\s:]+)\s*:/;
 var BLOCKED_BY = /^blocked by\s*:(.*)$/i;
@@ -13953,6 +13998,7 @@ function planSerialInitiativeQueue(root, observation) {
   const ordered = [];
   const queue = [];
   let stopSeen = false;
+  const untrackedIntents = [];
   for (const task of orderedTasks) {
     const tombstone = readTaskTombstone(root, task.task_id);
     const activeRecord = readTaskRecordRaw(root, task.task_id).record;
@@ -13960,6 +14006,7 @@ function planSerialInitiativeQueue(root, observation) {
       throw new Error(`Task ${task.task_id} has conflicting settled and active state`);
     }
     let entry;
+    let untracked = null;
     if (tombstone?.terminal_lifecycle === "done") {
       entry = {
         task_id: task.task_id,
@@ -13997,6 +14044,7 @@ function planSerialInitiativeQueue(root, observation) {
         intent_content_hash: activeRecord.intent_ref.content_hash
       };
     } else {
+      untracked = stopSeen ? null : untrackedTaskIntentPath(root, task.task_id);
       try {
         const read = readTaskIntent(root, task.task_id);
         const effectiveRisk = applyScopeRiskFloor(read.intent, floor).risk;
@@ -14053,7 +14101,7 @@ function planSerialInitiativeQueue(root, observation) {
             intent_revision: read.intent.revision,
             intent_content_hash: read.content_hash
           };
-          if (!stopSeen)
+          if (!stopSeen) {
             queue.push({
               task_id: task.task_id,
               slice_id: task.slice_id,
@@ -14063,6 +14111,7 @@ function planSerialInitiativeQueue(root, observation) {
               intent_revision: read.intent.revision,
               intent_content_hash: read.content_hash
             });
+          }
         }
       } catch (error) {
         entry = {
@@ -14078,6 +14127,8 @@ function planSerialInitiativeQueue(root, observation) {
         };
       }
     }
+    if (untracked && entry.status !== "critical_stop")
+      untrackedIntents.push({ task_id: task.task_id, path: untracked });
     byTaskId.set(task.task_id, entry);
     ordered.push(entry);
     if (entry.status !== "already_settled" && entry.status !== "ready")
@@ -14109,7 +14160,8 @@ function planSerialInitiativeQueue(root, observation) {
     ordered,
     queue,
     halted_at,
-    plan_digest
+    plan_digest,
+    untracked_intents: untrackedIntents
   };
 }
 
@@ -14213,7 +14265,7 @@ import { lstatSync as lstatSync14, mkdirSync as mkdirSync7, readFileSync as read
 import { dirname as dirname11, join as join22 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/cli_review.ts
-import { execFileSync as execFileSync10 } from "node:child_process";
+import { execFileSync as execFileSync11 } from "node:child_process";
 import { accessSync as accessSync2, closeSync as closeSync8, constants as constants7, existsSync as existsSync11, fstatSync as fstatSync7, openSync as openSync8, readFileSync as readFileSync14, readSync as readSync4, realpathSync as realpathSync11, rmSync as rmSync7, writeFileSync as writeFileSync6 } from "node:fs";
 import { createHash as createHash22 } from "node:crypto";
 import { delimiter as delimiter2, dirname as dirname9, join as join18, resolve as resolve16 } from "node:path";
@@ -14301,7 +14353,7 @@ function reviewTransport(env = process.env) {
     return { runner, provider: "herdr" };
   let refusal;
   try {
-    execFileSync10(runner, ["session", "probe", "--provider", "herdr-core"], {
+    execFileSync11(runner, ["session", "probe", "--provider", "herdr-core"], {
       env,
       encoding: "utf8",
       timeout: HERDR_CORE_PROBE_TIMEOUT_MS,
@@ -14314,7 +14366,7 @@ function reviewTransport(env = process.env) {
   throw new ReviewPreparationError("review_transport_unavailable", `an Authority Review or findings Verification needs an explicit supervised session: this Host is not inside Herdr (HERDR_ENV=1 with HERDR_WORKSPACE_ID) and no local herdr-core answered (${refusal})`, REVIEW_TRANSPORT_RECOVERY);
 }
 function git2(root, argv) {
-  return execFileSync10("git", argv, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+  return execFileSync11("git", argv, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
 }
 function digest2(bytes) {
   return `sha256:${createHash22("sha256").update(bytes).digest("hex")}`;
@@ -14797,9 +14849,9 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
 
 // plugins/immune-brain/runtime/assurance/qa.ts
 import { createHash as createHash24 } from "node:crypto";
-import { execFileSync as execFileSync12 } from "node:child_process";
+import { execFileSync as execFileSync13 } from "node:child_process";
 // plugins/immune-brain/runtime/assurance/delivery_workspace.ts
-import { execFileSync as execFileSync11 } from "node:child_process";
+import { execFileSync as execFileSync12 } from "node:child_process";
 import { createHash as createHash23 } from "node:crypto";
 import { chmodSync, lstatSync as lstatSync13, mkdirSync as mkdirSync6, mkdtempSync as mkdtempSync2, readdirSync as readdirSync7, readFileSync as readFileSync15, readlinkSync as readlinkSync2, realpathSync as realpathSync12, rmSync as rmSync8 } from "node:fs";
 import { tmpdir as tmpdir4 } from "node:os";
@@ -14847,7 +14899,7 @@ function isolatedGitEnv(extra = {}) {
   };
 }
 function git3(cwd, args, extra = {}) {
-  return execFileSync11("git", ["-c", "maintenance.auto=false", ...args], {
+  return execFileSync12("git", ["-c", "maintenance.auto=false", ...args], {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -15054,7 +15106,7 @@ function deliveryTreeForSnapshot(snapshot) {
   const commit = snapshot.review_revision?.review_commit;
   if (commit) {
     try {
-      return execFileSync12("git", ["rev-parse", "--verify", `${commit}^{tree}`], { cwd: snapshot.root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+      return execFileSync13("git", ["rev-parse", "--verify", `${commit}^{tree}`], { cwd: snapshot.root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
     } catch {
       throw new Error(`the reviewed commit ${commit} has no readable tree`);
     }
@@ -15362,14 +15414,14 @@ function createEnrollmentAuthorityRegistry() {
 }
 
 // plugins/immune-brain/runtime/staged_intent.ts
-import { execFileSync as execFileSync13 } from "node:child_process";
+import { execFileSync as execFileSync14 } from "node:child_process";
 import { readFileSync as readFileSync16, writeFileSync as writeFileSync7 } from "node:fs";
 import { join as join20 } from "node:path";
 function captureStagedIntent(root, relativePath) {
   return {
     path: relativePath,
     bytes: readFileSync16(join20(root, relativePath)),
-    index_state: execFileSync13("git", ["ls-files", "--stage", "-z", "--", relativePath], {
+    index_state: execFileSync14("git", ["ls-files", "--stage", "-z", "--", relativePath], {
       cwd: root,
       stdio: ["ignore", "pipe", "pipe"]
     })
@@ -15377,12 +15429,12 @@ function captureStagedIntent(root, relativePath) {
 }
 function restoreStagedIntent(root, snapshot) {
   writeFileSync7(join20(root, snapshot.path), snapshot.bytes);
-  execFileSync13("git", ["update-index", "--force-remove", "--", snapshot.path], {
+  execFileSync14("git", ["update-index", "--force-remove", "--", snapshot.path], {
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"]
   });
   if (snapshot.index_state.length > 0) {
-    execFileSync13("git", ["update-index", "-z", "--index-info"], {
+    execFileSync14("git", ["update-index", "-z", "--index-info"], {
       cwd: root,
       input: snapshot.index_state,
       stdio: ["pipe", "ignore", "pipe"]
@@ -15392,11 +15444,11 @@ function restoreStagedIntent(root, snapshot) {
   if (!restoredBytes.equals(snapshot.bytes)) {
     throw new Error("failed to restore prior intent bytes");
   }
-  execFileSync13("git", ["update-index", "-q", "--refresh"], {
+  execFileSync14("git", ["update-index", "-q", "--refresh"], {
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"]
   });
-  const restoredIndex = execFileSync13("git", ["ls-files", "--stage", "-z", "--", snapshot.path], {
+  const restoredIndex = execFileSync14("git", ["ls-files", "--stage", "-z", "--", snapshot.path], {
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"]
   });
@@ -15406,7 +15458,7 @@ function restoreStagedIntent(root, snapshot) {
 }
 
 // plugins/immune-brain/runtime/host-core/runtime_support.ts
-import { execFileSync as execFileSync14 } from "node:child_process";
+import { execFileSync as execFileSync15 } from "node:child_process";
 import { readFileSync as readFileSync17, writeFileSync as writeFileSync8 } from "node:fs";
 import { join as join21 } from "node:path";
 function diffSnapshotOf(root, record) {
@@ -15434,7 +15486,7 @@ async function executeOrdinaryKernelOperation(input) {
       writeFileSync8(sidecar, `${JSON.stringify(operation.next_intent, null, 2)}
 `);
       if (!isLocal) {
-        execFileSync14("git", ["add", "--", priorIntent.intent_ref.path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+        execFileSync15("git", ["add", "--", priorIntent.intent_ref.path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
       }
     }
     const result = await app.execute({
@@ -15563,7 +15615,6 @@ function classifySerialHaltFromResult(taskId, result) {
 }
 
 // plugins/immune-brain/runtime/host-core/runtime_base.ts
-var SERIAL_INITIATIVE_STATE_RELATIVE = ".imm/state/serial-initiative.json";
 var SERIAL_INITIATIVE_STATE_CONTRACT = "immune_brain/serial_initiative_session/v1";
 var VALID_HALT_REASONS = new Set([
   "qa_failed",
@@ -16425,7 +16476,7 @@ async function applyRunContinuationEvent(host, root, session, event) {
 }
 
 // plugins/immune-brain/runtime/assurance/enrollment_git_base.ts
-import { execFileSync as execFileSync15, spawnSync as spawnSync7 } from "node:child_process";
+import { execFileSync as execFileSync16, spawnSync as spawnSync7 } from "node:child_process";
 
 // plugins/immune-brain/runtime/kernel/pi_canary_prepare.ts
 import { createHash as createHash26 } from "node:crypto";
@@ -16565,7 +16616,7 @@ function inspectUpstreamDivergence(root) {
   };
 }
 // plugins/immune-brain/runtime/assurance/workflow_autocommit.ts
-import { execFileSync as execFileSync16, spawnSync as spawnSync8 } from "node:child_process";
+import { execFileSync as execFileSync17, spawnSync as spawnSync8 } from "node:child_process";
 import { accessSync as accessSync3, chmodSync as chmodSync2, constants as constants8, lstatSync as lstatSync16, mkdirSync as mkdirSync8, mkdtempSync as mkdtempSync3, readdirSync as readdirSync8, realpathSync as realpathSync15, rmSync as rmSync11, writeFileSync as writeFileSync10 } from "node:fs";
 import { isAbsolute as isAbsolute10, join as join24, resolve as resolve20 } from "node:path";
 import { tmpdir as tmpdir5 } from "node:os";
@@ -16596,7 +16647,7 @@ function gitFailure(args, error) {
 }
 function git4(root, args, env = process.env) {
   try {
-    return execFileSync16("git", args, {
+    return execFileSync17("git", args, {
       cwd: root,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
@@ -17176,7 +17227,7 @@ function enrollCanaryTask(root, input, registry) {
 }
 
 // plugins/immune-brain/runtime/host-core/runtime.ts
-import { execFileSync as execFileSync17 } from "node:child_process";
+import { execFileSync as execFileSync18 } from "node:child_process";
 import { readFileSync as readFileSync19, realpathSync as realpathSync16, writeFileSync as writeFileSync11 } from "node:fs";
 import { join as join25 } from "node:path";
 class HostRuntime extends HostRuntimeBase {
@@ -17317,6 +17368,9 @@ ${divergence.notice}` : base;
       }
       const observation = await observeInitiative(this.cwd, slug);
       const plan = planSerialInitiativeQueue(this.cwd, observation);
+      const untrackedRefusal = this.untrackedIntentRefusal(plan);
+      if (untrackedRefusal)
+        return untrackedRefusal;
       if (plan.queue.length === 0) {
         if (plan.halted_at?.status === "critical_stop") {
           throw new EnrollmentRehearsalError([
@@ -17431,6 +17485,9 @@ ${divergence.notice}` : base;
     const observation = callbacks.readInitiative ? await callbacks.readInitiative(this.cwd, slug) : await observeInitiative(this.cwd, slug);
     const plan = planSerialInitiativeQueue(this.cwd, observation);
     const remainingFrom = (completedIds) => plan.ordered.filter((item) => item.status !== "already_settled" && !completedIds.has(item.task_id));
+    const untrackedRefusal = this.untrackedIntentRefusal(plan);
+    if (untrackedRefusal)
+      return untrackedRefusal;
     if (plan.queue.length === 0) {
       if (plan.halted_at?.status === "critical_stop") {
         return {
@@ -17543,7 +17600,7 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
           }
           break;
         }
-        const head = execFileSync17("git", ["rev-parse", "HEAD"], { cwd: this.cwd, encoding: "utf8" }).trim();
+        const head = execFileSync18("git", ["rev-parse", "HEAD"], { cwd: this.cwd, encoding: "utf8" }).trim();
         try {
           await callbacks.executeSlice(slice, { cwd: this.cwd, head });
           let stepResult = await this.advance(slice.task_id, meta.signal, { ...meta, taskId: slice.task_id });
@@ -17733,7 +17790,7 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
         writeFileSync11(sidecar, `${JSON.stringify(nextIntent, null, 2)}
 `);
         if (!isLocal) {
-          execFileSync17("git", ["add", "--", priorIntent.intent_ref.path], { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
+          execFileSync18("git", ["add", "--", priorIntent.intent_ref.path], { cwd: this.cwd, stdio: ["ignore", "pipe", "pipe"] });
         }
         const preparedRecord = await readTaskRecordRaw(this.cwd, taskId);
         if (!preparedRecord.record) {
@@ -17871,6 +17928,24 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
     } catch {
       return null;
     }
+  }
+  untrackedIntentRefusal(plan) {
+    const [first] = plan.untracked_intents;
+    if (!first)
+      return null;
+    const paths = plan.untracked_intents.map((item) => item.path);
+    return {
+      contract: "immune_brain/serial_initiative_result/v1",
+      initiative_id: plan.initiative_id,
+      carrier: plan.carrier,
+      plan_digest: plan.plan_digest,
+      state: "halted",
+      halt_reason: "enrollment_refused",
+      halted_task_id: first.task_id,
+      detail: `serial Initiative ${plan.initiative_id} has TaskIntents that are not Git-tracked: ${paths.join(", ")}; git add or commit them, then enter drive again`,
+      completed: [],
+      remaining: plan.ordered.filter((item) => item.status !== "already_settled")
+    };
   }
   async resolveInitiativeFirstTaskId(initiativeSlug) {
     const slug = normalizeInitiativeSlug(initiativeSlug);

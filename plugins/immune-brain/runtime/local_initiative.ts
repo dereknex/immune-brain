@@ -3,12 +3,13 @@
 // projected without any GitHub operation. Read-only: this parses a human-owned
 // file and grants, records, and repairs nothing.
 
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { observeGithubInitiative, type GhTransport, type GithubInitiativeObservation } from "./github_issue_tracker";
 import { readTaskTombstone } from "./kernel/backend_claim";
-import { readTaskIntent } from "./kernel/intent";
+import { INTENT_SIDECAR_RELATIVE_PREFIX, readTaskIntent } from "./kernel/intent";
 import { applyScopeRiskFloor, readRiskFloor } from "./kernel/risk_floor";
 import { inspectSpecBinding } from "./kernel/spec_binding";
 import { readTaskRecordRaw } from "./kernel/storage";
@@ -73,6 +74,28 @@ export interface SerialInitiativePlan {
 		reason: string;
 	} | null;
 	plan_digest: string;
+	/**
+	 * Tracked-path TaskIntents (`docs/plans/<task-id>.intent.json`) of Slices this run
+	 * reaches (the queue and its first non-critical stop) that Git does not track.
+	 * Enrollment requires each to be tracked, so a non-empty list refuses the serial
+	 * run before its upfront confirmation. Slices past a stop boundary are never listed.
+	 */
+	untracked_intents: { task_id: string; path: string }[];
+}
+
+function untrackedTaskIntentPath(root: string, taskId: string): string | null {
+	const path = `${INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
+	// A missing tracked-path file means the intent lives elsewhere (local intent);
+	// any other lstat failure is not ours to hide.
+	const stat = lstatSync(resolve(root, path), { throwIfNoEntry: false });
+	if (!stat?.isFile()) return null;
+	try {
+		execFileSync("git", ["ls-files", "--error-unmatch", "--", path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+		return null;
+	} catch (error) {
+		if (typeof error === "object" && error !== null && (error as { status?: unknown }).status === 1) return path;
+		throw error;
+	}
 }
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -251,6 +274,7 @@ export function planSerialInitiativeQueue(root: string, observation: InitiativeC
 	// The queue ends at the first Slice that is neither settled nor ready: the serial
 	// run never passes a stop boundary, even for a later Slice that does not depend on it.
 	let stopSeen = false;
+	const untrackedIntents: { task_id: string; path: string }[] = [];
 
 	for (const task of orderedTasks) {
 		const tombstone = readTaskTombstone(root, task.task_id);
@@ -259,6 +283,7 @@ export function planSerialInitiativeQueue(root: string, observation: InitiativeC
 			throw new Error(`Task ${task.task_id} has conflicting settled and active state`);
 		}
 		let entry: SerialInitiativeSliceStatus;
+		let untracked: string | null = null;
 		if (tombstone?.terminal_lifecycle === "done") {
 			entry = {
 				task_id: task.task_id,
@@ -296,6 +321,9 @@ export function planSerialInitiativeQueue(root: string, observation: InitiativeC
 				intent_content_hash: activeRecord.intent_ref.content_hash,
 			};
 		} else {
+			// Only a Slice this run reaches (up to and including its first stop) needs a
+			// tracked TaskIntent now; one past a stop boundary is never checked.
+			untracked = stopSeen ? null : untrackedTaskIntentPath(root, task.task_id);
 			try {
 				const read = readTaskIntent(root, task.task_id);
 				const effectiveRisk = applyScopeRiskFloor(read.intent, floor).risk;
@@ -352,15 +380,17 @@ export function planSerialInitiativeQueue(root: string, observation: InitiativeC
 						intent_revision: read.intent.revision,
 						intent_content_hash: read.content_hash,
 					};
-					if (!stopSeen) queue.push({
-						task_id: task.task_id,
-						slice_id: task.slice_id,
-						blocked_by: task.blocked_by,
-						risk: effectiveRisk,
-						intent_path: read.intent_ref.path,
-						intent_revision: read.intent.revision,
-						intent_content_hash: read.content_hash,
-					});
+					if (!stopSeen) {
+						queue.push({
+							task_id: task.task_id,
+							slice_id: task.slice_id,
+							blocked_by: task.blocked_by,
+							risk: effectiveRisk,
+							intent_path: read.intent_ref.path,
+							intent_revision: read.intent.revision,
+							intent_content_hash: read.content_hash,
+						});
+					}
 				}
 			} catch (error) {
 				entry = {
@@ -376,6 +406,9 @@ export function planSerialInitiativeQueue(root: string, observation: InitiativeC
 				};
 			}
 		}
+		// A critical Slice reports its own stop first; any other reached Slice with an
+		// untracked TaskIntent refuses the run before its upfront confirmation.
+		if (untracked && entry.status !== "critical_stop") untrackedIntents.push({ task_id: task.task_id, path: untracked });
 		byTaskId.set(task.task_id, entry);
 		ordered.push(entry);
 		if (entry.status !== "already_settled" && entry.status !== "ready") stopSeen = true;
@@ -415,5 +448,6 @@ export function planSerialInitiativeQueue(root: string, observation: InitiativeC
 		queue,
 		halted_at,
 		plan_digest,
+		untracked_intents: untrackedIntents,
 	};
 }

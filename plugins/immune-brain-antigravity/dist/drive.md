@@ -489,6 +489,14 @@ environment cause before advancing; committed QA remains valid. For
 reviewer dispatch. If correction fails, report the schema failure and stop the
 correction loop.
 
+For `layout_not_ready`, the failure names a Kernel-owned or known `.imm/state`
+entry that conflicts with the layout: report that path and the one recovery action
+it returns, never move or delete the entry, then stop; do not read runtime source
+to diagnose the layout. Unrecognized `.imm/state` entries are warnings that never
+block: report them only if the result lists them. A serial Initiative `enrollment_refused` that lists TaskIntents not
+Git-tracked opened no gate: report those paths so the user can add or commit them,
+then enter `drive` again.
+
 For failures, name the cause, stages already committed, the safe retry boundary,
 and exactly one next action. Distinguish user approval from environment repair
 and runtime failure. Do not ask the user to manually switch internal roles.

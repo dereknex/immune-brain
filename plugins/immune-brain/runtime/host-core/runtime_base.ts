@@ -13,12 +13,11 @@ import { readBackendClaim } from "../kernel/backend_claim";
 import { createCanaryApplication } from "../kernel/canary_application";
 import { createEnrollmentAuthorityRegistry } from "../kernel/enrollment_authority";
 import { readTaskRecordRaw } from "../kernel/storage";
-import { inspectStorageLayout } from "../kernel/storage_paths";
+import { inspectStorageLayout, SERIAL_INITIATIVE_STATE_RELATIVE } from "../kernel/storage_paths";
 import type { SerialInitiativePlan, SerialInitiativeQueueItem, SerialInitiativeSliceStatus } from "../local_initiative";
 import { evaluateNativeGate, isPrivilegedOperation, NativeAuthorityError, type NativeConfirmationInput, type NativeConfirmationPort, type NativeConfirmationResult } from "./interaction";
 import { ConfirmationPreviewSignal, classifySerialHaltFromResult, diffSnapshotOf, executeOrdinaryKernelOperation, nextScopeDiffProvider, readTaskIntentForRecord, throwIfCancelled, type HostKind, type HostProbe, type HostRuntimeOptions, type HostRuntimeProfile, type SerialInitiativeCompletedSlice, type SerialInitiativeHaltReason, type SerialInitiativeSession, type SerialInitiativeSessionSummary, type ToolMeta } from "./runtime_support";
 
-export const SERIAL_INITIATIVE_STATE_RELATIVE = ".imm/state/serial-initiative.json";
 export const SERIAL_INITIATIVE_STATE_CONTRACT = "immune_brain/serial_initiative_session/v1";
 
 const VALID_HALT_REASONS = new Set<SerialInitiativeHaltReason>([
