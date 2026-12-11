@@ -107,13 +107,6 @@ Historical prose Plans and State Ledgers are read-only history, not execution
 instructions. Do not create Steps, workflow profiles, follow-up ledgers, or
 successor Plans to drive a Kernel task.
 
-At every internal role boundary call the invoking Host's read-only role-boundary
-route. Use `route` for current-context Executor work, bounded repair,
-architecture exploration, advisory review, Compounder, Kernel ownership, or
-scope expansion. Use Kernel ownership for an enrolled task. This route projects
-authority; it does not record execution evidence, mutate task state, or replace
-Kernel operations.
-
 On the Claude Host a read-only internal role is dispatched through the `Agent`
 tool by its plugin agent type — `immune-brain:immune-brain-qa`,
 `immune-brain:immune-brain-ui-review`,
@@ -372,11 +365,6 @@ in `approval.summary`. A pass that omits any changed path, lists a path outside
 the change set, or duplicates a path is rejected as a correctable invalid
 verdict.
 
-`dispatch_role` for `qa`, `code-review`, or `ui-review` is used only when an
-explicit runtime-supported role boundary requests it, followed by the returned
-foreground Agent envelope exactly. It is not an extra gate on Kernel Assurance.
-Pass the returned Agent envelope through unchanged.
-
 Authority Review is a separate explicit Code Agent session, not an Agent call.
 The runtime writes the review brief into the session's ignored result slot
 `.imm/state/sessions/review-<operation>/` inside the task's working directory
@@ -420,13 +408,12 @@ reads those bytes twice and binds them as the receipt; an invalid or missing
 verifier receipt keeps every finding. A verification that follows no CLI Review
 keeps its Host subagent dispatch through `agent_params`.
 
-Role dispatches follow the user's interaction language: include
-`"interaction_language"` in the `dispatch_role` or routed role context with
-the current reply language (the current explicit user instruction, else the
-project `AGENTS.md` reply-language default, for example `"中文"` or
-`"English"`), so role findings and summaries arrive in the user's language.
-Machine contracts stay literal regardless. Omit the field to keep English
-role output.
+Delegated read-only role prompts follow the user's interaction language:
+include `"interaction_language"` in the delegated role context with the current
+reply language (the current explicit user instruction, else the project
+`AGENTS.md` reply-language default, for example `"中文"` or `"English"`), so
+role findings and summaries arrive in the user's language. Machine contracts
+stay literal regardless. Omit the field to keep English role output.
 
 The internal Compounder is optional: only closed work with structured evidence
 of a reusable Learning may route to it. Routine completion creates no Learning.

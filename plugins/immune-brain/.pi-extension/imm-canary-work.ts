@@ -14,12 +14,10 @@ import { readBackendClaim } from "../runtime/kernel/backend_claim";
 import { readTaskRecordRaw, withKernelStoreLockForTask } from "../runtime/kernel/storage";
 import { migrateLegacyLayout } from "../runtime/kernel/storage_layout_migration";
 import { inspectStorageLayout } from "../runtime/kernel/storage_paths";
-import { buildLoopAction, buildLoopRoleDispatch } from "../runtime/loop_contract";
 import { PLUGIN_VERSION } from "../runtime/plugin_version";
-import type { RoleDelegationContext } from "../runtime/role_prompt_bridge";
 import { renderCanaryCall, renderCanaryResult } from "./pi-canary-assurance";
 import { PiReviewHost } from "./pi-canary-assurance-progression";
-import { clearTerminalTaskRailOnInput, loopResultDetails, notifyOnce, presentTaskOverviewOverlay, presentTaskRail, presentTaskRailResult, renderStructuredCall, renderStructuredResult, resetInteractionPresentation, USER_ATTENTION_EVENT, type UserAttentionEventV1 } from "./pi-canary-interaction";
+import { clearTerminalTaskRailOnInput, notifyOnce, presentTaskOverviewOverlay, presentTaskRail, presentTaskRailResult, resetInteractionPresentation, USER_ATTENTION_EVENT, type UserAttentionEventV1 } from "./pi-canary-interaction";
 import type { InvocationToken } from "./pi-canary-invocations";
 import { PiRuntime, type ToolMeta } from "./pi-host-runtime";
 import { registerPiRunContinuation } from "./pi-run-continuation";
@@ -39,33 +37,6 @@ export { buildUserDecisionOperation, recordCancelledUserDecision, toCanaryOperat
 export { buildSnapshot, ensureReviewRevision as ensureTaskReviewRevision } from "../runtime/assurance/verdict_authority";
 
 export type { SnapshotDescriptorInput } from "../runtime/assurance/verdict_authority";
-
-const LOOP_OWNERS = ["plan", "kernel", "brainstorm", "planner", "loop"] as const;
-
-const LOOP_TARGETS = [
-	"step",
-	"test-repair",
-	"pr-repair",
-	"architecture-exploration",
-	"advisory-review",
-	"compounder",
-] as const;
-
-const LOOP_DIRECT_ROLES = ["qa", "code-review", "ui-review"] as const;
-
-const KERNEL_OPERATIONS = [
-	"status",
-	"freeze_artifacts",
-	"record_finding",
-	"resolve_finding",
-	"refute_finding",
-	"revise_intent",
-	"complete",
-] as const;
-
-function literalUnion(values: readonly string[]) {
-	return Type.Union(values.map((value) => Type.Literal(value)));
-}
 
 const TASK_INTENT_SCHEMA = Type.Object({
 	contract: Type.Literal("assurance_kernel/task_intent/v1"),
@@ -89,21 +60,6 @@ const TASK_INTENT_SCHEMA = Type.Object({
 });
 
 export type { AssuranceRole } from "./pi-canary-assurance";
-
-type LoopToolAction =
-	| {
-		op: "route";
-		ownership: (typeof LOOP_OWNERS)[number];
-		target: (typeof LOOP_TARGETS)[number];
-		context?: Record<string, unknown>;
-		scope_expansion?: boolean;
-		kernel_operation?: (typeof KERNEL_OPERATIONS)[number];
-	}
-	| {
-		op: "dispatch_role";
-		role: (typeof LOOP_DIRECT_ROLES)[number];
-		context: Record<string, unknown>;
-	};
 
 export default function (
 	pi: ExtensionAPI,
@@ -656,71 +612,6 @@ export default function (
 		renderResult(result, _options, theme) {
 			return renderCanaryResult(
 				result as Parameters<typeof renderCanaryResult>[0],
-				theme,
-			);
-		},
-	});
-
-	pi.registerTool({
-		name: "imm_loop_action",
-		label: "Project internal Loop action",
-		description:
-			"Build one deterministic, read-only Loop action or internal role dispatch envelope. This Tool never mutates repository or workflow state.",
-		promptSnippet:
-			"Use imm_loop_action at every internal Loop role boundary before invoking an Agent or performing current-context Executor work.",
-		promptGuidelines: [
-			"Use route for Step, repair, architecture, advisory, Compounder, Kernel, or scope-expansion authority projection.",
-			"Use dispatch_role for QA and Review roles, then invoke the returned foreground Agent call exactly.",
-		],
-		parameters: Type.Object({
-			action: Type.Union([
-				Type.Object({
-					op: Type.Literal("route"),
-					ownership: literalUnion(LOOP_OWNERS),
-					target: literalUnion(LOOP_TARGETS),
-					context: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
-					scope_expansion: Type.Optional(Type.Boolean()),
-					kernel_operation: Type.Optional(literalUnion(KERNEL_OPERATIONS)),
-				}),
-				Type.Object({
-					op: Type.Literal("dispatch_role"),
-					role: literalUnion(LOOP_DIRECT_ROLES),
-					context: Type.Record(Type.String(), Type.Unknown()),
-				}),
-			]),
-		}),
-		prepareArguments: prepareActionArgs,
-		execute: async (
-			_toolCallId: string,
-			params: { action: LoopToolAction },
-			_signal: AbortSignal | undefined,
-			_onUpdate: unknown,
-			_ctx: ExtensionContext,
-		) => {
-			const { action } = params;
-			// The Tool schema is intentionally broader than loop_contract's input
-			// types (model-supplied JSON); loop_contract narrows and validates at
-			// runtime, so these boundary casts are type-level only.
-			const result = action.op === "route"
-				? await buildLoopAction({
-					ownership: action.ownership,
-					target: action.target,
-					context: action.context as RoleDelegationContext | undefined,
-					scope_expansion: action.scope_expansion,
-					kernel_operation: action.kernel_operation as Parameters<typeof buildLoopAction>[0]["kernel_operation"],
-				})
-				: await buildLoopRoleDispatch({ role: action.role, context: action.context as RoleDelegationContext });
-			const details = loopResultDetails(result, action.op);
-			return toolResult(JSON.stringify(result, null, 2), details);
-		},
-		renderCall(args, theme) {
-			const action = (args as { action?: LoopToolAction }).action;
-			const subject = action?.op === "route" ? action.target : action?.role;
-			return renderStructuredCall("imm_loop_action", action?.op ?? "unknown", subject, theme);
-		},
-		renderResult(result, _options, theme) {
-			return renderStructuredResult(
-				result as Parameters<typeof renderStructuredResult>[0],
 				theme,
 			);
 		},

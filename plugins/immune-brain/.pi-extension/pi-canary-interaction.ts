@@ -409,17 +409,6 @@ export function renderStructuredResult(
 	return new Text(lines.join("\n"), 0, 0);
 }
 
-export function loopResultDetails(result: unknown, operation: string): Record<string, unknown> {
-	const projected = record(result);
-	const next = string(projected?.next) ?? "none";
-	return {
-		state: "projected",
-		operation,
-		result: `Loop selected ${next} without state mutation`,
-		next_action: next === "none" ? "No action required" : `Follow ${next} authority`,
-	};
-}
-
 function emitAttention(pi: EventPublisher, event: UserAttentionEventV1): void {
 	try {
 		pi.events.emit(USER_ATTENTION_EVENT, event);

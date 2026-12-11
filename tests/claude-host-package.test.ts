@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { authorityReviewSkillDrift, buildClaudePlugin, checkClaudePlugin, generateAuthorityReviewSkill, readonlyRoleDefinitionDrift, reviewerDefinitionDrift } from "../scripts/build-claude-plugin";
 import {
+	buildRoleDelegationPacket,
 	INTERNAL_ROLE_PROMPTS,
 	STATIC_REVIEW_RULES,
 	currentReviewContractHash,
@@ -16,7 +17,6 @@ import {
 	CLAUDE_READONLY_TOOLS,
 	CLAUDE_HOST_PROVIDED_ROLE_AGENTS,
 } from "../plugins/immune-brain/runtime/claude/role_agents";
-import { buildLoopRoleDispatch, loopRoleSubagentFor } from "../plugins/immune-brain/runtime/loop_contract";
 import { stampPluginManifest, validateManifests } from "../scripts/plugin_versioning";
 import { MIN_CLAUDE_CODE_VERSION, probeHost } from "../plugins/immune-brain/runtime/claude/capability";
 import { PLUGIN_VERSION } from "../plugins/immune-brain/runtime/plugin_version";
@@ -489,25 +489,15 @@ describe("claude host package", () => {
     }
   });
 
-  it("leaves the Pi role mapping and dispatch envelope unchanged", () => {
-    // The native definitions add a Claude dispatch route; they do not move the
-    // Pi one. `loopRoleSubagentFor` is the Pi mapping and stays as it was.
-    expect(loopRoleSubagentFor("code-review")).toBe("Review");
-    expect(loopRoleSubagentFor("arch-explorer")).toBe("Explore");
-    for (const role of ["qa", "ui-review", "advisory-reviewer", "executor", "test-fixer", "fix-pr", "compounder"] as const)
-      expect(loopRoleSubagentFor(role)).toBe("general-purpose");
-
-    const dispatch = buildLoopRoleDispatch({ role: "advisory-reviewer", context: { task_id: "package-task", target_id: "t1" } });
-    expect(dispatch.call).toMatchObject({
-      subagent_type: "general-purpose",
-      inherit_context: false,
-      isolated: true,
-      run_in_background: false,
+  it("keeps the role delegation prompt text host-neutral for Pi", () => {
+    const packet = buildRoleDelegationPacket({
+      role: "advisory-reviewer",
+      context: { task_id: "package-task", target_id: "t1" },
     });
-    expect(dispatch.call.prompt).toContain("internal role: advisory-reviewer");
-    expect(dispatch.call.prompt).toContain("tool_policy: no tools");
-    // The Pi boundary stays prompt text: the envelope carries no agent name.
-    expect(dispatch.call.prompt).not.toContain("immune-brain:immune-brain-advisory-reviewer");
+    expect(packet.prompt).toContain("internal role: advisory-reviewer");
+    expect(packet.prompt).toContain("tool_policy: no tools");
+    // The Pi boundary stays prompt text: the delegation prompt carries no Claude agent name.
+    expect(packet.prompt).not.toContain("immune-brain:immune-brain-advisory-reviewer");
   });
 
   it("does not fork the public Skill contracts", () => {

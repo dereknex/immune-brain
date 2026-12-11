@@ -543,9 +543,10 @@ async function capturedToolFailure(promise: Promise<unknown>): Promise<Record<st
 		}
 	});
 
-	test("registers assurance and Loop routing Tools plus the read-only /imm-tasks command", () => {
+	test("registers the Kernel assurance Tool plus the read-only /imm-tasks command", () => {
 		const { tools, commands } = loadSurface();
-		expect(tools.map((tool) => tool.name)).toEqual(["imm_kernel_canary", "imm_loop_action"]);
+		expect(tools.map((tool) => tool.name)).toEqual(["imm_kernel_canary"]);
+		expect(tools.map((tool) => tool.name)).not.toContain("imm_loop_action");
 		expect(Object.keys(commands)).toEqual(["imm-tasks"]);
 	});
 
@@ -588,25 +589,10 @@ async function capturedToolFailure(promise: Promise<unknown>): Promise<Record<st
 
 	test("compact-task-rail-hierarchy: renders compact Tool rows and keeps one bounded Task Rail lifecycle", async () => {
 		const { tools } = loadSurface();
-		const loop = tools.find((tool) => tool.name === "imm_loop_action")!;
 		const theme = {
 			fg: (_color: string, text: string) => text,
 			bold: (text: string) => text,
 		};
-		expect(loop.renderCall?.({ action: { op: "route", target: "step" } }, theme).render(120).join("\n"))
-			.toContain("imm_loop_action route step");
-		const result = await loop.execute(
-			"compact",
-			{ action: { op: "route", ownership: "plan", target: "step", context: { task_id: "task-1", target_id: "step-1" } } },
-			undefined,
-			undefined,
-			makeCtx(process.cwd(), makeUI()),
-		);
-		const rendered = loop.renderResult?.(result, {}, theme).render(120).join("\n") ?? "";
-		expect(rendered).toContain("State: projected");
-		expect(rendered).toContain("Result: Loop selected executor");
-		expect(rendered).toContain("Next: Follow executor authority");
-		expect(rendered).not.toContain("\"entry\"");
 
 		const kernel = tools.find((tool) => tool.name === "imm_kernel_canary")!;
 		const finalCard = kernel.renderResult?.({
@@ -863,99 +849,37 @@ async function capturedToolFailure(promise: Promise<unknown>): Promise<Record<st
 		}
 	});
 
-	test("exposes Loop action and role dispatch builders through a read-only Tool", async () => {
-		const { tools } = loadSurface();
-		const tool = tools.find((candidate) => candidate.name === "imm_loop_action");
-		expect(tool).toBeDefined();
-		const schema = tool!.parameters as unknown as Record<string, any>;
-		const dispatchSchema = schema.properties.action.anyOf.find(
-			(item: Record<string, any>) => item.properties?.op?.const === "dispatch_role",
-		);
-		expect(dispatchSchema.properties.role.anyOf.map((item: Record<string, any>) => item.const)).toEqual([
-			"qa",
-			"code-review",
-			"ui-review",
-		]);
-		const ctx = makeCtx(process.cwd(), makeUI());
-		const action = await tool!.execute(
-			"loop-action",
-			{
-				action: {
-					op: "route",
-					ownership: "plan",
-					target: "step",
-					context: { task_id: "task-6", target_id: "step-1" },
-				},
-			},
-			undefined,
-			undefined,
-			ctx,
-		);
-		expect(JSON.parse(action.content[0].text)).toMatchObject({
-			entry: "drive",
-			next: "executor",
-			context: { role: "executor", tool_policy: "workspace tools" },
-		});
-		const dispatch = await tool!.execute(
-			"role-dispatch",
-			{
-				action: {
-					op: "dispatch_role",
-					role: "qa",
-					context: { task_id: "task-7", target_id: "step-1" },
-				},
-			},
-			undefined,
-			undefined,
-			ctx,
-		);
-		expect(JSON.parse(dispatch.content[0].text)).toMatchObject({
-			packet: { role: "qa", tool_policy: "no tools" },
-			call: { run_in_background: false },
-		});
-	});
-
 	test("prepareArguments recovers only JSON-string non-array object actions and keeps strict schemas", async () => {
 		const { tools } = loadSurface();
-		const loop = tools.find((candidate) => candidate.name === "imm_loop_action")!;
 		const kernel = tools.find((candidate) => candidate.name === "imm_kernel_canary")!;
-		for (const tool of [loop, kernel]) {
-			expect(tool.prepareArguments).toBeDefined();
-			expect(tool.prepareArguments!({ action: { op: "status" } })).toEqual({ action: { op: "status" } });
-			expect(tool.prepareArguments!({ action: "not-json", extra: 1 })).toEqual({ action: "not-json", extra: 1 });
-			expect(tool.prepareArguments!({ action: "[1,2]" })).toEqual({ action: "[1,2]" });
-			expect(tool.prepareArguments!({ action: "null" })).toEqual({ action: "null" });
-			expect(tool.prepareArguments!({ action: "42" })).toEqual({ action: "42" });
-			expect(tool.prepareArguments!({ action: '"str"' })).toEqual({ action: '"str"' });
-			expect(tool.prepareArguments!({})).toEqual({});
-			expect(tool.prepareArguments!(null)).toBeNull();
-			expect(tool.prepareArguments!("x")).toBe("x");
-			expect(tool.prepareArguments!({ action: { op: "status" }, context: "{\"a\":1}" })).toEqual({
-				action: { op: "status" },
-				context: '{"a":1}',
-			});
-		}
+		expect(tools.find((candidate) => candidate.name === "imm_loop_action")).toBeUndefined();
+		expect(kernel.prepareArguments).toBeDefined();
+		expect(kernel.prepareArguments!({ action: { op: "status" } })).toEqual({ action: { op: "status" } });
+		expect(kernel.prepareArguments!({ action: "not-json", extra: 1 })).toEqual({ action: "not-json", extra: 1 });
+		expect(kernel.prepareArguments!({ action: "[1,2]" })).toEqual({ action: "[1,2]" });
+		expect(kernel.prepareArguments!({ action: "null" })).toEqual({ action: "null" });
+		expect(kernel.prepareArguments!({ action: "42" })).toEqual({ action: "42" });
+		expect(kernel.prepareArguments!({ action: '"str"' })).toEqual({ action: '"str"' });
+		expect(kernel.prepareArguments!({})).toEqual({});
+		expect(kernel.prepareArguments!(null)).toBeNull();
+		expect(kernel.prepareArguments!("x")).toBe("x");
+		expect(kernel.prepareArguments!({ action: { op: "status" }, context: "{\"a\":1}" })).toEqual({
+			action: { op: "status" },
+			context: '{"a":1}',
+		});
 
-		const loopArgs = (action: string) => loop.prepareArguments!({ action });
 		const kernelArgs = (action: string) => kernel.prepareArguments!({ task_id: "task-1", action });
-		const validLoop = loopArgs(JSON.stringify({ op: "route", ownership: "loop", target: "step" }));
 		const validKernel = kernelArgs(JSON.stringify({ op: "status" }));
-		expect(validLoop).toEqual({ action: { op: "route", ownership: "loop", target: "step" } });
 		expect(validKernel).toEqual({ task_id: "task-1", action: { op: "status" } });
-		expect(Check(loop.parameters as any, validLoop)).toBe(true);
 		expect(Check(kernel.parameters as any, validKernel)).toBe(true);
 
 		for (const action of ["not-json", "[1,2]", "null", "42", '"str"']) {
-			expect(Check(loop.parameters as any, loopArgs(action))).toBe(false);
 			expect(Check(kernel.parameters as any, kernelArgs(action))).toBe(false);
 		}
-		expect(Check(loop.parameters as any, loopArgs(JSON.stringify({ op: "unknown" })))).toBe(false);
 		expect(Check(kernel.parameters as any, kernelArgs(JSON.stringify({ op: "unknown" })))).toBe(false);
-		expect(Check(loop.parameters as any, loopArgs(JSON.stringify({
-			op: "route",
-			ownership: "loop",
-			target: "step",
-			context: "nested-string",
+		expect(Check(kernel.parameters as any, kernelArgs(JSON.stringify({
+			op: "record_finding",
+			finding: "nested-string",
 		})))).toBe(false);
 		expect(Check(kernel.parameters as any, kernelArgs(JSON.stringify({
 			op: "record_finding",

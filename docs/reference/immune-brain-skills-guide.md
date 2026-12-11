@@ -56,8 +56,8 @@ non-authoritative；Enrollment 由 literal user 和当前 Host 的原生 gate �
 
 ### `drive`
 
-Loop 是唯一的执行协调 public Skill。它通过 `buildLoopAction` 和
-`buildLoopRoleDispatch` 选择内部 action/role，并保持每个 boundary 的 authority：
+`drive` 是唯一的执行协调 public Skill。它通过 Kernel Assurance 操作与 `role_prompt_bridge.ts`
+提供的内部角色契约协调各边界，并保持每个 boundary 的 authority：
 
 - `executor`：当前 enrolled TaskIntent acceptance 与 `scope_hint` 的最小实现。
 - `test-fixer` / `fix-pr`：显式委派的测试和 PR repair。

@@ -31,14 +31,14 @@ describe("drive Kernel routing contract", () => {
 		expect(readme).toContain("request_stop");
 		expect(readme).toContain("not task termination");
 	});
-	test("the Pi loop surface registers the same route targets as the loop contract", () => {
-		const piTargets = /const LOOP_TARGETS = \[([^\]]*)\] as const;/.exec(read("plugins/immune-brain/.pi-extension/imm-canary-work.ts"));
-		const contractTargets = /export type LoopRouteTarget =([^;]*);/.exec(read("plugins/immune-brain/runtime/loop_contract.ts"));
-		expect(piTargets).not.toBeNull();
-		expect(contractTargets).not.toBeNull();
-		const quoted = (text: string) => [...text.matchAll(/"([a-z-]+)"/g)].map((m) => m[1]!).sort();
-		expect(quoted(piTargets![1]!)).not.toContain("lane-supply");
-		expect(quoted(piTargets![1]!)).toEqual(quoted(contractTargets![1]!));
+	test("the Pi loop surface retires imm_loop_action, loop_contract.ts, and loopResultDetails", () => {
+		const piSource = read("plugins/immune-brain/.pi-extension/imm-canary-work.ts");
+		const interactionSource = read("plugins/immune-brain/.pi-extension/pi-canary-interaction.ts");
+		expect(piSource).not.toContain("imm_loop_action");
+		expect(piSource).not.toContain("loop_contract");
+		expect(piSource).not.toContain("loopResultDetails");
+		expect(interactionSource).not.toContain("loopResultDetails");
+		expect(existsSync(join(ROOT, "plugins/immune-brain/runtime/loop_contract.ts"))).toBe(false);
 	});
 	test("descriptor validation never executes a descriptor before QA", () => {
 		const guide = read("plugins/immune-brain/USER_GUIDE.md");

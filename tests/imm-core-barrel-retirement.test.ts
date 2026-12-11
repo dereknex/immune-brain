@@ -8,18 +8,9 @@ const BARREL_ABS = resolve(ROOT, BARREL);
 
 const EXPECTED_REPOINTS: Record<string, Record<string, string>> = {
 	"tests/role-prompt-bridge.test.ts": {
-		buildLoopAction: "loop_contract.ts",
-		buildLoopRoleDispatch: "loop_contract.ts",
+		buildRoleDelegationPacket: "role_prompt_bridge.ts",
 		INTERNAL_ROLE_PROMPTS: "role_prompt_bridge.ts",
 		loadRolePrompt: "role_prompt_bridge.ts",
-		resolveLoopRoute: "loop_contract.ts",
-		InternalRole: "role_prompt_bridge.ts",
-	},
-	"tests/loop-execution-routing.test.ts": {
-		buildLoopAction: "loop_contract.ts",
-		buildLoopRoleDispatch: "loop_contract.ts",
-		INTERNAL_ROLE_PROMPTS: "role_prompt_bridge.ts",
-		resolveLoopRoute: "loop_contract.ts",
 		InternalRole: "role_prompt_bridge.ts",
 	},
 };

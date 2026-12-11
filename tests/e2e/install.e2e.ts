@@ -25,7 +25,7 @@ const MCP_TOOLS = [
 	"stop", "submit_review", "submit_session_result", "submit_verification",
 ];
 /** The Pi extension's registered tools and command (Pi has no MCP server; it loads .pi-extension). */
-const PI_TOOLS = ["imm_kernel_canary", "imm_loop_action"];
+const PI_TOOLS = ["imm_kernel_canary"];
 const PI_COMMANDS = ["imm-tasks"];
 
 let install: InstallRoot;

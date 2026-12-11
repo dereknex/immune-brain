@@ -30,11 +30,13 @@ describe("Canary Slash Command retirement", () => {
 		expect(existsSync(join(EXT, "imm-canary-succeed.ts"))).toBe(false);
 	});
 
-	test("registers foreground Tools and the single read-only /imm-tasks overlay command", () => {
+	test("registers foreground Tool and the single read-only /imm-tasks overlay command", () => {
 		// Spec drive-always-lanes S7: the in-place Enrollment Tool is retired with its factory.
+		// Spec review-dispatch-and-loop-retirement S2: imm_loop_action and runtime/loop_contract.ts are retired.
 		expect(existsSync(join(EXT, "imm-canary-enroll.ts"))).toBe(false);
+		expect(existsSync(join(ROOT, "plugins/immune-brain/runtime/loop_contract.ts"))).toBe(false);
 		expect(loadFactory("imm-canary-work.ts")).toEqual({
-			tools: ["imm_kernel_canary", "imm_loop_action"],
+			tools: ["imm_kernel_canary"],
 			commands: ["imm-tasks"],
 		});
 	});
@@ -74,6 +76,7 @@ describe("Canary Slash Command retirement", () => {
 		};
 		expect(Object.keys(pkg.bin)).toEqual(["imm-kernel"]);
 		expect(pkg.files).not.toContain("plugins/immune-brain/runtime/plan_core.ts");
+		expect(pkg.files).not.toContain("plugins/immune-brain/runtime/loop_contract.ts");
 		expect(pkg.files).toContain("plugins/immune-brain/runtime/audit_stats.ts");
 
 		for (const retiredBin of ["imm-plan", "imm-session", "imm-tracker", "imm-pr-diag"]) {

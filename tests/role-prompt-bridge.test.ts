@@ -4,11 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-	buildLoopAction,
-	buildLoopRoleDispatch,
-	resolveLoopRoute,
-} from "../plugins/immune-brain/runtime/loop_contract";
-import {
+	buildRoleDelegationPacket,
 	INTERNAL_ROLE_PROMPTS,
 	loadRolePrompt,
 	type InternalRole,
@@ -55,118 +51,42 @@ describe("internal role-prompt bridge", () => {
 		}
 	});
 
-	it("routes exploration and advisory review through the internal role contract", () => {
-		expect(
-			resolveLoopRoute({
-				ownership: "brainstorm",
-				target: "architecture-exploration",
-			}),
-		).toEqual({ entry: "drive", next: "arch-explorer" });
-		const archAction = buildLoopAction({
-			ownership: "brainstorm",
-			target: "architecture-exploration",
+	it("builds bounded delegation packets for every internal role", () => {
+		for (const role of ROLES) {
+			const packet = buildRoleDelegationPacket({
+				role,
+				context: { task_id: "task-5", target_id: "step-1" },
+			});
+			expect(packet.role).toBe(role);
+			expect(packet.tool_policy).toBe(INTERNAL_ROLE_PROMPTS[role].tool_policy);
+			expect(packet.authority).toBe(INTERNAL_ROLE_PROMPTS[role].authority);
+			expect(packet.prompt).toContain(`tool_policy: ${INTERNAL_ROLE_PROMPTS[role].tool_policy}`);
+			expect(packet.prompt_digest).toMatch(/^sha256:[0-9a-f]{64}$/);
+		}
+		const archPacket = buildRoleDelegationPacket({
+			role: "arch-explorer",
 			context: { task_id: "task-7", focus_delta: { directories: ["plugins/"] } },
 		});
-		expect(archAction.next).toBe("arch-explorer");
-		if (archAction.next === "arch-explorer") {
-			expect(archAction.dispatch.packet.tool_policy).toBe("read-only tools");
-			expect(archAction.dispatch.call.subagent_type).toBe("Explore");
-		}
+		expect(archPacket.tool_policy).toBe("read-only tools");
 
-		const advisoryAction = buildLoopAction({
-			ownership: "planner",
-			target: "advisory-review",
+		const advisoryPacket = buildRoleDelegationPacket({
+			role: "advisory-reviewer",
 			context: { task_id: "task-7", lens: "reliability" },
 		});
-		expect(advisoryAction.next).toBe("advisory-reviewer");
-		if (advisoryAction.next === "advisory-reviewer") {
-			expect(advisoryAction.dispatch.packet.tool_policy).toBe("no tools");
-			expect(advisoryAction.dispatch.packet.prompt).toContain('"lens": "reliability"');
-		}
-		expect(() =>
-			buildLoopAction({
-				ownership: "planner",
-				target: "advisory-review",
-				context: { task_id: "task-7" },
-			}),
-		).toThrow("explicit lens");
-	});
-
-	it("dispatches Compounder only for closed Steps with reusable Learning evidence", () => {
-		const context = {
-			task_id: "task-7",
-			workflow_phase: "complete" as const,
-			assurance_complete: true,
-			required_reviews_complete: true,
-			closed_steps: [
-				{
-					step_id: "step-1",
-					state: "closed",
-					learning_evidence: {
-						reusable: true,
-						summary: "The role bridge keeps package prompts deterministic.",
-						evidence_ref: "test:role-prompt-bridge",
-					},
-				},
-			],
-		};
-		const action = buildLoopAction({
-			ownership: "loop",
-			target: "compounder",
-			context,
-		});
-		expect(action.next).toBe("compounder");
-		if (action.next === "compounder") {
-			expect(action.dispatch.packet.role).toBe("compounder");
-		}
-
-		expect(
-			buildLoopAction({
-				ownership: "loop",
-				target: "compounder",
-				context: {
-					task_id: "routine-no-learning",
-					workflow_phase: "complete",
-					assurance_complete: true,
-					required_reviews_complete: true,
-					closed_steps: [],
-				},
-			}),
-		).toEqual({
-			entry: "drive",
-			next: "none",
-			reason: "no_reusable_learning",
-		});
-
-		expect(
-			buildLoopAction({
-				ownership: "loop",
-				target: "compounder",
-				context: {
-					task_id: "still-working",
-					workflow_phase: "working",
-					assurance_complete: true,
-					required_reviews_complete: true,
-					closed_steps: context.closed_steps,
-				},
-			}),
-		).toEqual({
-			entry: "drive",
-			next: "none",
-			reason: "no_reusable_learning",
-		});
+		expect(advisoryPacket.tool_policy).toBe("no tools");
+		expect(advisoryPacket.prompt).toContain('"lens": "reliability"');
 	});
 
 	it("injects deterministic Parent context and preserves stable Review Gate identifiers", () => {
-		const code = buildLoopRoleDispatch({
+		const code = buildRoleDelegationPacket({
 			role: "code-review",
 			context: {
 				task_id: "task-5",
 				target_id: "step-1",
 				changed_files_signature: "sha256:files",
 			},
-		}).packet;
-		const ui = buildLoopRoleDispatch({
+		});
+		const ui = buildRoleDelegationPacket({
 			role: "ui-review",
 			context: {
 				task_id: "task-5",
@@ -174,11 +94,11 @@ describe("internal role-prompt bridge", () => {
 				review_gate: "imm-ui-review",
 				changed_files_signature: "sha256:files",
 			},
-		}).packet;
-		const qa = buildLoopRoleDispatch({
+		});
+		const qa = buildRoleDelegationPacket({
 			role: "qa",
 			context: { task_id: "task-5", target_id: "step-1" },
-		}).packet;
+		});
 
 		expect(code.review_gate).toBe("imm-code-review");
 		expect(ui.review_gate).toBe("imm-ui-review");
@@ -191,56 +111,42 @@ describe("internal role-prompt bridge", () => {
 	});
 
 	it("injects the interaction language convention only when provided", () => {
-		const plain = buildLoopRoleDispatch({
+		const plain = buildRoleDelegationPacket({
 			role: "code-review",
 			context: { task_id: "task-5", review_gate: "imm-code-review" },
-		}).packet;
+		});
 		expect(plain.prompt).not.toContain("interaction language:");
 
-		const localized = buildLoopRoleDispatch({
+		const localized = buildRoleDelegationPacket({
 			role: "code-review",
 			context: {
 				task_id: "task-5",
 				review_gate: "imm-code-review",
 				interaction_language: "中文",
 			},
-		}).packet;
+		});
 		expect(localized.prompt).toContain("interaction language: 中文");
 		expect(localized.prompt).toContain("keep machine contracts");
 		expect(localized.prompt_digest).not.toBe(plain.prompt_digest);
 
-		const blank = buildLoopRoleDispatch({
+		const blank = buildRoleDelegationPacket({
 			role: "code-review",
 			context: {
 				task_id: "task-5",
 				review_gate: "imm-code-review",
 				interaction_language: "  ",
 			},
-		}).packet;
+		});
 		expect(blank.prompt).not.toContain("interaction language:");
 	});
 
 	it("rejects a Review packet with a mismatched stable gate", () => {
 		expect(() =>
-			buildLoopRoleDispatch({
+			buildRoleDelegationPacket({
 				role: "code-review",
 				context: { task_id: "task-5", review_gate: "imm-ui-review" },
 			}),
 		).toThrow("review gate imm-ui-review does not match code-review");
-	});
-
-	it("builds foreground Agent calls for every internal Loop role", () => {
-		for (const role of ROLES) {
-			const dispatch = buildLoopRoleDispatch({
-				role,
-				context: { task_id: "task-5", target_id: "step-1" },
-			});
-			expect(dispatch.call.prompt).toBe(dispatch.packet.prompt);
-			expect(dispatch.call.run_in_background).toBe(false);
-			expect(dispatch.call.inherit_context).toBe(false);
-			expect(dispatch.call.isolated).toBe(true);
-			expect(dispatch.call).not.toHaveProperty("isolation");
-		}
 	});
 	it("supersedes the standalone explorer decision with the internal routing ADR", () => {
 		const retired = read("docs/adr/0001-dedicated-architecture-explorer-skill.md");
@@ -251,20 +157,30 @@ describe("internal role-prompt bridge", () => {
 		expect(current).toContain("reusable Learning");
 	});
 
-	it("ships the bridge source and packaged prompts", () => {
+	it("ships the bridge source and packaged prompts without retired loop_contract.ts", () => {
 		const pkg = JSON.parse(read("package.json")) as { files: string[] };
 		expect(pkg.files).toContain("plugins/immune-brain/runtime/role_prompt_bridge.ts");
-		expect(pkg.files).toContain("plugins/immune-brain/runtime/loop_contract.ts");
+		expect(pkg.files).not.toContain("plugins/immune-brain/runtime/loop_contract.ts");
 		expect(pkg.files).toContain("plugins/immune-brain/runtime/prompts");
 		expect(pkg.files).toContain("plugins/immune-brain/dist");
 	});
-	it("keeps canonical Loop role dispatch on the internal bridge", () => {
+	it("keeps canonical Loop docs free of retired imm_loop_action and loop_contract references", () => {
 		const content = read("plugins/immune-brain/dist/drive.md");
-		expect(content.replace(/\s+/g, " ")).toContain("role-boundary route");
 		expect(content.replace(/\s+/g, " ")).toContain("standalone `fix-pr` is a host-native repair entry");
 		expect(content).toContain("never dispatched as the Loop role");
+		expect(content).toContain('"interaction_language"');
 		expect(content).not.toMatch(/public\s+Skills\s+remain available as rollback shims/);
 		expect(content).not.toContain("dispatch an isolated read-only `imm-qa`");
+		for (const docPath of [
+			"plugins/immune-brain/dist/drive.md",
+			"CONTEXT.md",
+			"docs/reference/immune-brain-skills-guide.md",
+		]) {
+			const doc = read(docPath);
+			for (const retired of ["imm_loop_action", "loop_contract.ts", "buildLoopAction", "buildLoopRoleDispatch", "dispatch_role"]) {
+				expect({ docPath, retired, present: doc.includes(retired) }).toEqual({ docPath, retired, present: false });
+			}
+		}
 	});
 	it("loads internal role prompts independently from public Skill entries", () => {
 		for (const role of [

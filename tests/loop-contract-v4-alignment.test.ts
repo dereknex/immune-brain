@@ -17,7 +17,7 @@ const KERNEL_SURFACE = [
 // The packaged loop contract is shared by both Hosts, so routing and stop are
 // named by the obligation they impose rather than by one Host's tool spelling.
 // tests/packaged-contract-tool-surface.test.ts enforces that property generally.
-const HOST_NEUTRAL_OBLIGATIONS = ["role-boundary route", "Kernel stop operation"] as const;
+const HOST_NEUTRAL_OBLIGATIONS = ["Kernel stop operation"] as const;
 
 describe("loop contract v4 alignment", () => {
 	test("packaged loop contract instructs the Kernel path and not the retired autowork playbook", () => {
@@ -48,9 +48,10 @@ describe("loop contract v4 alignment", () => {
 		expect(dist).not.toContain("immune-brain:immune-brain-arch-explorer");
 	});
 
-	test("packaged loop contract runs the Review session and keeps Agent envelopes unchanged", () => {
+	test("packaged loop contract runs the Review session and omits retired dispatch_role instructions", () => {
 		const dist = read("plugins/immune-brain/dist/drive.md").replace(/\s+/g, " ");
-		expect(dist).toContain("Pass the returned Agent envelope through unchanged");
+		expect(dist).not.toContain("dispatch_role");
+		expect(dist).not.toContain("imm_loop_action");
 		expect(dist).toContain("Authority Review is a separate explicit Code Agent session, not an Agent call");
 		expect(dist).toContain("run the returned `review_session` once");
 		// The retired hidden `--print` process transport is not offered again.

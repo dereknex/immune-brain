@@ -99,7 +99,6 @@
     "plugins/immune-brain/runtime/local_initiative.ts",
     "plugins/immune-brain/runtime/verification_descriptor.ts",
     "plugins/immune-brain/runtime/role_prompt_bridge.ts",
-    "plugins/immune-brain/runtime/loop_contract.ts",
     "plugins/immune-brain/runtime/plugin_version.ts",
     "plugins/immune-brain/runtime/plugin_source_skew.ts",
     "plugins/immune-brain/runtime/session_result_slot.ts",
