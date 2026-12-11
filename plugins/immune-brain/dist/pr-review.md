@@ -73,8 +73,16 @@ architectural layer**. Split by where the assumptions live, not by file count:
 data + migration + contract; shared services + producers; consumer/UI.
 
 Follow the Host's [subagent dispatch protocol](docs/reference/subagent-dispatch-protocol.md):
-on Hosts that support parallel read-only subagents (for example Claude Code
-`Agent` or Antigravity `invoke_subagent`), dispatch the layer reviewers
+select the Host's dedicated read-only `Review` subagent (`subagent_type: "Review"`)
+whenever the Host's `Agent` catalog exposes one (for example Pi's `Review`
+agent), and **omit the `model` override** unless the user explicitly requested a
+specific model for this review so the `Review` agent's own configured model and
+thinking level apply. When the Host exposes no `Review` subagent type, fall back
+to `immune-brain:immune-brain-advisory-reviewer` on Claude Code, or to a
+read-only `general-purpose` subagent (or Host equivalent such as Antigravity
+`invoke_subagent`) bounded by the prompt's `"modify nothing, post nothing"`
+rule. On Hosts that support parallel read-only subagents (for example Claude
+Code `Agent` or Antigravity `invoke_subagent`), dispatch the layer reviewers
 concurrently in a single turn; on Pi, run foreground reviewers sequentially with
 read-only tools. Do not depend on single-Host proprietary tools — pass any
 external or MCP-sourced PR context explicitly in the prompt, and always include

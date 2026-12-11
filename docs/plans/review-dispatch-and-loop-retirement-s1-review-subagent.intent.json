@@ -1,0 +1,32 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "review-dispatch-and-loop-retirement-s1-review-subagent",
+  "owner": "user",
+  "goal": "Implement D1 (S1, U-1, U-2, CL-2) of docs/specs/review-dispatch-and-loop-retirement.spec.md: direct standalone pr-review to select subagent_type Review without overriding its configured model whenever the Host exposes a Review subagent (with explicit read-only fallback when absent), and align docs/reference/subagent-dispatch-protocol.md plus its packaged dist mirrors on standalone Review routing and Pi findings-verification behavior.",
+  "acceptance": [
+    {
+      "id": "S1-AC1",
+      "assertion": "Source U-1, CL-2; meets D1.1 in docs/specs/review-dispatch-and-loop-retirement.spec.md. Agreed seam: tests/pr-review-contract.test.ts. Done-looks-like: plugins/immune-brain/dist/pr-review.md section 3 Fan out directs subagent_type \"Review\" with omitted model override when the Host exposes a dedicated read-only Review subagent so its configured model applies, and defines the read-only fallback (immune-brain:immune-brain-advisory-reviewer on Claude Code or read-only general-purpose) when Review is unavailable. Negative: pr-review.md contains zero single-host proprietary tool names (SubagentWorkflow, codemode, imm_kernel_canary) and never claims Managed Review verdict authority (imm-code-review).",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/pr-review-contract.test.ts\",\n      \"tests/packaged-contract-tool-surface.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 65536\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "S1-AC2",
+      "assertion": "Source U-2, CL-2; meets D1.2 in docs/specs/review-dispatch-and-loop-retirement.spec.md. Agreed seams: tests/pi-subagent-dispatch-observability-contract.test.ts and tests/host-runtime-cutover.test.ts. Done-looks-like: docs/reference/subagent-dispatch-protocol.md and its dist mirrors remain byte-identical, allow standalone pr-review to use subagent_type \"Review\" with omitted model when configured on the Host while keeping general-purpose as the generic advisory default, and state that non-CLI Pi findings verification uses the reserved foreground Agent envelope (general-purpose) while CLI Review verification runs verification_session. Negative: the protocol no longer claims \"Kernel findings verification uses subagent_type: \\\"Review\\\"\", dist/drive.md still dispatches zero Review Agent for authority Review, and sync-dist-docs plus build-antigravity-plugin checks pass.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"sh\",\n    \"argv\": [\n      \"-c\",\n      \"bun test tests/pi-subagent-dispatch-observability-contract.test.ts tests/host-runtime-cutover.test.ts && bun scripts/sync-dist-docs.ts --check && bun scripts/build-antigravity-plugin.ts --check\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 65536\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    "docs/plans/review-dispatch-and-loop-retirement-s1-review-subagent.intent.json",
+    "docs/reference/subagent-dispatch-protocol.md",
+    "docs/specs/review-dispatch-and-loop-retirement.spec.md",
+    "plugins/immune-brain-antigravity/dist/docs/reference/subagent-dispatch-protocol.md",
+    "plugins/immune-brain-antigravity/dist/pr-review.md",
+    "plugins/immune-brain/dist/docs/reference/subagent-dispatch-protocol.md",
+    "plugins/immune-brain/dist/pr-review.md",
+    "tests/host-runtime-cutover.test.ts",
+    "tests/pi-subagent-dispatch-observability-contract.test.ts",
+    "tests/pr-review-contract.test.ts"
+  ],
+  "risk": "material",
+  "revision": 1
+}

@@ -80,11 +80,26 @@ describe("pr-review contract", () => {
 		const text = read(CONTRACT);
 		expect(text).not.toContain("SubagentWorkflow");
 		expect(text).not.toContain("codemode");
+		expect(text).not.toContain("imm_kernel_canary");
 		expect(text).not.toContain("apps packages");
 		expect(text).toContain("docs/reference/subagent-dispatch-protocol.md");
 		expect(text).toContain("docs/reference/code-quality-guard.md");
 		expect(existsSync(resolve(ROOT, "plugins/immune-brain/dist/docs/reference/subagent-dispatch-protocol.md"))).toBe(true);
 		expect(existsSync(resolve(ROOT, "plugins/immune-brain/dist/docs/reference/code-quality-guard.md"))).toBe(true);
+	});
+
+	test("prefers host Review subagent without model override and defines read-only fallback", () => {
+		const contract = flat(CONTRACT);
+		const fanOutStart = contract.indexOf("### 3. Fan out");
+		const verifyStart = contract.indexOf("### 4. Verify before blocking a merge");
+		expect(fanOutStart).toBeGreaterThan(-1);
+		expect(verifyStart).toBeGreaterThan(fanOutStart);
+		const fanOut = contract.slice(fanOutStart, verifyStart);
+		expect(fanOut).toContain('`subagent_type: "Review"`');
+		expect(fanOut).toContain("omit the `model` override");
+		expect(fanOut).toContain("`immune-brain:immune-brain-advisory-reviewer`");
+		expect(fanOut).toContain("`general-purpose`");
+		expect(fanOut).toContain('"modify nothing, post nothing"');
 	});
 
 	test("automatically posts review feedback by default and uses --body-file", () => {

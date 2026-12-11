@@ -117,8 +117,14 @@ describe("authority review cli contract", () => {
 			expect(contract).toContain("authority-review");
 			// Advisory dispatch keeps its Agent envelope.
 			expect(contract).toContain('subagent_type: "general-purpose"');
-			// Findings verification keeps its Host Agent dispatch.
+			// Standalone pr-review prefers host Review subagent with omitted model when configured.
+			expect(contract).toContain('standalone code review (`pr-review`) uses `subagent_type: "Review"` with `model` omitted');
+			// Findings verification matches runtime: CLI Review uses verification_session;
+			// non-CLI fallback uses PI_VERIFIER_AGENT ("general-purpose") on Pi.
 			expect(contract).toContain("Findings verification returns a complete foreground `Agent` envelope");
+			expect(contract).toContain("Findings verification after a CLI Review runs its `verification_session`");
+			expect(contract).toContain('`subagent_type: "general-purpose"` on Pi via `PI_VERIFIER_AGENT`');
+			expect(contract).not.toContain('Kernel findings verification uses `subagent_type: "Review"`');
 		}
 		for (const mirror of mirrors) expect(read(mirror)).toBe(read(canonical));
 	});
