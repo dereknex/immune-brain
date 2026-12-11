@@ -282,6 +282,8 @@ export default function (
 			// and may inspect a non-ready layout. Every mutation recovers
 			// Kernel transaction markers first, then runs the one-release
 			// migration and STOPS until the affected diff is committed.
+			// Unrecognized .imm/state entries never block a mutation; they ride along as warnings.
+			const layoutWarnings: { code: string; paths: string[]; message: string }[] = [];
 			if (action.op !== "status") {
 				if (ctx.mode !== "tui")
 					return failCanaryTool(taskId, action.op, "blocked", "tui_required", "Kernel mutation is TUI-only", "invoke the TUI Tool");
@@ -301,10 +303,19 @@ export default function (
 					return failCanaryTool(taskId, action.op, "blocked", "layout_migration_required", summary, "commit the migration diff and retry");
 				}
 				if (inspection.layout !== "ready") {
+					// The layout only blocks on Kernel-owned or known entries; never advise
+					// moving or deleting them.
 					const recovery = inspection.blocking_path
-						? `move ${inspection.blocking_path} out of .imm/state (it is not Kernel state), then retry ${action.op}`
+						? `${inspection.blocking_path} is Kernel-owned or a known .imm/state entry: do not move or delete it; inspect and repair that entry in place, then retry ${action.op}`
 						: `resolve the reported storage layout condition, then retry ${action.op}`;
 					return failCanaryTool(taskId, action.op, "blocked", "layout_not_ready", `Mutation blocked by storage layout (${inspection.layout}): ${inspection.reason ?? ""}`, recovery);
+				}
+				for (const path of inspection.unrecognized_paths ?? []) {
+					layoutWarnings.push({
+						code: "unrecognized_state_entry",
+						paths: [path],
+						message: `${path} is not recognized Kernel state; it was left in place and did not block`,
+					});
 				}
 			}
 			if (action.op === "enroll") {
@@ -315,6 +326,7 @@ export default function (
 				const effectiveSignal = signal && ctx.signal ? AbortSignal.any([signal, ctx.signal]) : signal ?? ctx.signal;
 				const startGen = runtime.coordinator.sessionGenerationValue();
 				activeAuthorizeCalls.set(toolCallId, { ctx, startGen });
+				let enrolled: unknown;
 				try {
 					onUpdate?.(
 						toolResult(
@@ -322,7 +334,7 @@ export default function (
 							{ state: "awaiting_native_confirmation", operation: action.op, task_id: taskId },
 						),
 					);
-					const enrolled = await runtime.enroll(taskId, {
+					enrolled = await runtime.enroll(taskId, {
 						sessionId: piSessionId(ctx),
 						toolCallId,
 						workspace: ctx.cwd,
@@ -332,13 +344,6 @@ export default function (
 						signal: effectiveSignal,
 						...(piEntryToken(ctx) ? { entryToken: piEntryToken(ctx)! } : {}),
 					});
-					if ((enrolled as { state?: unknown }).state === "halted") {
-						const halted = enrolled as { halt_reason?: string | null; detail?: string | null };
-						return failCanaryTool(taskId, action.op, "blocked", halted.halt_reason ?? "enrollment_refused", halted.detail ?? "serial Initiative enrollment refused", "git add or commit the listed TaskIntents, then enroll again");
-					}
-					const result = { ...enrolled, operation: action.op, result: `Enrolled ${taskId} in this workspace`, next_action: "implement in this workspace, then advance_assurance" };
-					presentTaskRailResult(ctx, taskId, result);
-					return toolResult(JSON.stringify(result, null, 2), result);
 				} catch (error) {
 					const message = error instanceof Error ? error.message : String(error);
 					const native = error instanceof NativeAuthorityError ? error : null;
@@ -346,6 +351,19 @@ export default function (
 				} finally {
 					activeAuthorizeCalls.delete(toolCallId);
 				}
+				// Outside the try: a halted serial Initiative is reported with its own
+				// recovery, not rewrapped as a generic enrollment failure.
+				if ((enrolled as { state?: unknown }).state === "halted") {
+					const halted = enrolled as { halt_reason?: string | null; detail?: string | null };
+					const haltReason = halted.halt_reason ?? "serial_initiative_halted";
+					const recovery = haltReason === "enrollment_refused"
+						? "git add or commit the listed TaskIntents, then enroll again"
+						: "resolve the reported halt condition, then enroll again";
+					return failCanaryTool(taskId, action.op, "blocked", haltReason, halted.detail ?? `serial Initiative halted: ${haltReason}`, recovery);
+				}
+				const result = { ...(enrolled as Record<string, unknown>), operation: action.op, result: `Enrolled ${taskId} in this workspace`, next_action: "implement in this workspace, then advance_assurance" };
+				presentTaskRailResult(ctx, taskId, result);
+				return toolResult(JSON.stringify(result, null, 2), result);
 			}
 			if (action.op === "repair_authority_state") {
 				if (ctx.mode !== "tui") return failCanaryTool(taskId, action.op, "blocked", "tui_required", "imm_kernel_canary mutation is TUI-only", "invoke the TUI Tool");
@@ -527,7 +545,10 @@ export default function (
 						operation: reportedOperation,
 					};
 				}
-				const enriched = await enrichAssuranceResult(ctx, taskId, result as unknown as Record<string, unknown>);
+				const assured = await enrichAssuranceResult(ctx, taskId, result as unknown as Record<string, unknown>);
+				const enriched = layoutWarnings.length > 0
+					? { ...assured, warnings: [...(Array.isArray(assured.warnings) ? assured.warnings : []), ...layoutWarnings] }
+					: assured;
 				presentTaskRailResult(ctx, taskId, enriched);
 				throwIfCanaryToolFailure(taskId, action.op, enriched);
 				return toolResult(JSON.stringify(enriched, null, 2), enriched);

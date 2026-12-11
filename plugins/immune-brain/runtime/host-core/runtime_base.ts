@@ -18,7 +18,6 @@ import type { SerialInitiativePlan, SerialInitiativeQueueItem, SerialInitiativeS
 import { evaluateNativeGate, isPrivilegedOperation, NativeAuthorityError, type NativeConfirmationInput, type NativeConfirmationPort, type NativeConfirmationResult } from "./interaction";
 import { ConfirmationPreviewSignal, classifySerialHaltFromResult, diffSnapshotOf, executeOrdinaryKernelOperation, nextScopeDiffProvider, readTaskIntentForRecord, throwIfCancelled, type HostKind, type HostProbe, type HostRuntimeOptions, type HostRuntimeProfile, type SerialInitiativeCompletedSlice, type SerialInitiativeHaltReason, type SerialInitiativeSession, type SerialInitiativeSessionSummary, type ToolMeta } from "./runtime_support";
 
-export { SERIAL_INITIATIVE_STATE_RELATIVE };
 export const SERIAL_INITIATIVE_STATE_CONTRACT = "immune_brain/serial_initiative_session/v1";
 
 const VALID_HALT_REASONS = new Set<SerialInitiativeHaltReason>([

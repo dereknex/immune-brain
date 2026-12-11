@@ -2819,5 +2819,42 @@ describe("MCP host profile", () => {
 		} finally {
 			rmSync(s4.root, { recursive: true, force: true });
 		}
+
+		// 5) An untracked TaskIntent past a stop boundary (invalid S2) is not reached, so it never refuses the run.
+		const s5 = setupSerialRepo("s5p", "b.txt");
+		try {
+			writeFileSync(join(s5.root, "docs", "plans", "s5p-b.intent.json"), "{ not a TaskIntent\n");
+			s5.git("add", "docs/plans/s5p-b.intent.json");
+			s5.writeIntent("s5p-c", "Slice C", "c.txt");
+			writeFileSync(
+				join(s5.root, "docs", "initiatives", "s5p.md"),
+				"# s5p\n\n## S1: Slice A\nTasks:\n- s5p-a\n\n## S2: Slice B\nTasks:\n- s5p-b\n\n## S3: Slice C\nTasks:\n- s5p-c\n",
+			);
+			s5.git("add", "docs/initiatives/s5p.md");
+			s5.git("commit", "-qm", "add untracked-intent Slice C");
+			const mcp = await s5.openRuntime();
+			const enrolled = await mcp.callTool("enroll", { initiative_slug: "s5p" }, { toolCallId: "e1", admissionId: "e1" });
+			expect(enrolled.state).not.toBe("halted");
+			expect(s5.confirmations).toHaveLength(1);
+			expect(readBackendClaim(s5.root)?.task_id).toBe("s5p-a");
+		} finally {
+			rmSync(s5.root, { recursive: true, force: true });
+		}
+
+		// 6) A critical first Slice reports critical_slice_requires_human, not the untracked refusal.
+		const s6 = setupSerialRepo("s5q", "b.txt");
+		try {
+			const intentA = join(s6.root, "docs", "plans", "s5q-a.intent.json");
+			writeFileSync(intentA, JSON.stringify({ ...JSON.parse(readFileSync(intentA, "utf8")), risk: "critical" }, null, 2));
+			s6.git("add", "docs/plans/s5q-a.intent.json");
+			s6.git("rm", "-q", "--cached", "docs/plans/s5q-b.intent.json");
+			s6.git("commit", "-qm", "critical A, untracked B");
+			const mcp = await s6.openRuntime();
+			await expect(mcp.callTool("enroll", { initiative_slug: "s5q" }, { toolCallId: "e1", admissionId: "e1" })).rejects.toThrow("critical_slice_requires_human");
+			expect(s6.confirmations).toHaveLength(0);
+			expect(readBackendClaim(s6.root)).toBeNull();
+		} finally {
+			rmSync(s6.root, { recursive: true, force: true });
+		}
 	});
 });

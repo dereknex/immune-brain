@@ -302,16 +302,42 @@ describe("inspectStorageLayout failure branches", () => {
 		expect(inspectStorageLayout(root).layout).toBe("ready");
 	});
 
-	it.each([
-		["a symlinked serial Initiative session file", ".imm/state/serial-initiative.json", true],
-		["an unrelated unknown state file", ".imm/state/unexpected.json", false],
-	])("reports invalid naming the path for %s", (_label, path, symlink) => {
+	it("reports ready and lists unrecognized top-level state entries without following a symlink", () => {
 		const root = tempRoot();
-		mkdirSync(join(root, ".imm", "state"), { recursive: true });
-		if (symlink) {
+		mkdirSync(join(root, ".imm", "state", "scratch"), { recursive: true });
+		writeFileSync(join(root, ".imm", "state", "unexpected.json"), "{}\n");
+		// A dangling target proves the inspector never follows the link.
+		execFileSync("ln", ["-s", join(root, "missing-target"), join(root, ".imm", "state", "linked")]);
+		const inspection = inspectStorageLayout(root);
+		expect(inspection.layout).toBe("ready");
+		expect(inspection.blocking_path).toBeUndefined();
+		expect([...(inspection.unrecognized_paths ?? [])].sort()).toEqual([
+			".imm/state/linked",
+			".imm/state/scratch",
+			".imm/state/unexpected.json",
+		]);
+	});
+
+	it.each([
+		["a symlinked serial Initiative session file", ".imm/state/serial-initiative.json", (root: string, path: string) => {
 			writeFileSync(join(root, "elsewhere.json"), "{}\n");
 			execFileSync("ln", ["-s", join(root, "elsewhere.json"), join(root, path)]);
-		} else writeFileSync(join(root, path), "{}\n");
+		}],
+		["a Kernel identity marker that is a directory", ".imm/state/kernel.identity.json", (root: string, path: string) => {
+			mkdirSync(join(root, path));
+		}],
+		["a symlinked retired tasks directory", ".imm/state/tasks", (root: string, path: string) => {
+			mkdirSync(join(root, "elsewhere-tasks"));
+			execFileSync("ln", ["-s", join(root, "elsewhere-tasks"), join(root, path)]);
+		}],
+		["an unknown file inside the retired tasks directory", ".imm/state/tasks/mystery.bin", (root: string, path: string) => {
+			mkdirSync(join(root, ".imm", "state", "tasks"));
+			writeFileSync(join(root, path), "not a TaskRecord");
+		}],
+	])("reports invalid naming the path for %s", (_label, path, arrange) => {
+		const root = tempRoot();
+		mkdirSync(join(root, ".imm", "state"), { recursive: true });
+		arrange(root, path);
 		const inspection = inspectStorageLayout(root);
 		expect(inspection.layout).toBe("invalid");
 		expect(inspection.reason).toContain(path.split("/").pop()!);

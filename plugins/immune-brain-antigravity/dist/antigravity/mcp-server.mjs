@@ -840,7 +840,7 @@ function readSmallFile(root, relativePath) {
 function inspectRetiredStateResidue(root) {
   const tasksStatus = entryStatus(root, FILE_STORE_TASKS_RELATIVE);
   if (tasksStatus !== "absent" && tasksStatus !== "directory")
-    throw new Error(`${FILE_STORE_TASKS_RELATIVE} is not a regular directory`);
+    throw new LayoutEntryError(FILE_STORE_TASKS_RELATIVE, `${FILE_STORE_TASKS_RELATIVE} is not a regular directory`);
   const entries = tasksStatus === "absent" ? [] : listEntries(root, FILE_STORE_TASKS_RELATIVE);
   if (entries === null)
     throw new Error(`${FILE_STORE_TASKS_RELATIVE} is unreadable`);
@@ -848,7 +848,7 @@ function inspectRetiredStateResidue(root) {
   let owner = null;
   if (workspaceStatus !== "absent") {
     if (workspaceStatus !== "file")
-      throw new Error(`${FILE_STORE_WORKSPACE_RELATIVE} is not a regular file`);
+      throw new LayoutEntryError(FILE_STORE_WORKSPACE_RELATIVE, `${FILE_STORE_WORKSPACE_RELATIVE} is not a regular file`);
     const content = readSmallFile(root, FILE_STORE_WORKSPACE_RELATIVE);
     if (content === null)
       throw new Error(`${FILE_STORE_WORKSPACE_RELATIVE} is unreadable`);
@@ -1044,6 +1044,22 @@ var KERNEL_DB_ENTRIES = [
   "kernel.sqlite-shm",
   "kernel.identity.json"
 ];
+var KNOWN_STATE_DIRECTORIES = [
+  FILE_STORE_TASKS_RELATIVE,
+  FILE_STORE_TRANSACTIONS_RELATIVE,
+  FILE_STORE_LOCKS_RELATIVE,
+  FILE_STORE_OBSERVATIONS_RELATIVE,
+  BATCH_STATE_RELATIVE,
+  LANE_SUPERVISOR_STATE_RELATIVE,
+  SESSION_RESULT_SLOTS_RELATIVE,
+  LOCAL_INTENTS_RELATIVE
+];
+var KNOWN_STATE_FILES = [
+  ...FILE_STORE_INERT_FILES,
+  ...RUNTIME_SESSION_FILES,
+  FILE_STORE_CLAIM_RELATIVE,
+  FILE_STORE_WORKSPACE_RELATIVE
+];
 function inspectFileStoreLayout(root) {
   const facts = {
     present: false,
@@ -1051,18 +1067,23 @@ function inspectFileStoreLayout(root) {
     blocked_active: false,
     pending_marker: null,
     fail_reason: null,
-    fail_path: null
+    fail_path: null,
+    unrecognized: []
   };
   try {
     const stateStatus = entryStatus(root, STATE_RELATIVE);
     if (stateStatus === "symlink" || stateStatus === "other")
-      throw new Error(`${STATE_RELATIVE} is ${stateStatus}`);
+      throw new LayoutEntryError(STATE_RELATIVE, `${STATE_RELATIVE} is ${stateStatus}`);
     if (stateStatus !== "directory")
       return facts;
     const residue = inspectRetiredStateResidue(root);
     for (const entry of listEntries(root, STATE_RELATIVE) ?? []) {
       const full = `${STATE_RELATIVE}/${entry}`;
       const status = entryStatus(root, full);
+      if (!KERNEL_DB_ENTRIES.includes(entry) && !KNOWN_STATE_DIRECTORIES.includes(full) && !KNOWN_STATE_FILES.includes(full)) {
+        facts.unrecognized.push(full);
+        continue;
+      }
       if (status === "symlink" || status === "other")
         throw new LayoutEntryError(full, `${full} is ${status}`);
       if (KERNEL_DB_ENTRIES.includes(entry)) {
@@ -1070,20 +1091,13 @@ function inspectFileStoreLayout(root) {
           throw new LayoutEntryError(full, `${full} is not a regular file`);
         continue;
       }
-      if (status === "directory") {
-        if (![
-          FILE_STORE_TASKS_RELATIVE,
-          FILE_STORE_TRANSACTIONS_RELATIVE,
-          FILE_STORE_LOCKS_RELATIVE,
-          FILE_STORE_OBSERVATIONS_RELATIVE,
-          BATCH_STATE_RELATIVE,
-          LANE_SUPERVISOR_STATE_RELATIVE,
-          SESSION_RESULT_SLOTS_RELATIVE,
-          LOCAL_INTENTS_RELATIVE
-        ].includes(full))
-          throw new LayoutEntryError(full, `unknown directory under ${STATE_RELATIVE}: ${entry}`);
+      if (KNOWN_STATE_DIRECTORIES.includes(full)) {
+        if (status !== "directory")
+          throw new LayoutEntryError(full, `${full} is not a directory`);
         continue;
       }
+      if (status !== "file")
+        throw new LayoutEntryError(full, `${full} is not a regular file`);
       if (FILE_STORE_INERT_FILES.includes(full))
         continue;
       if (RUNTIME_SESSION_FILES.includes(full))
@@ -1098,17 +1112,16 @@ function inspectFileStoreLayout(root) {
           facts.blocked_active = true;
         continue;
       }
-      throw new LayoutEntryError(full, `unknown file under ${STATE_RELATIVE}: ${entry}`);
     }
     for (const entry of residue.task_entries) {
       const full = `${FILE_STORE_TASKS_RELATIVE}/${entry}`;
       const status = entryStatus(root, full);
       if (status === "symlink" || status === "other")
-        throw new Error(`${full} is ${status}`);
+        throw new LayoutEntryError(full, `${full} is ${status}`);
       if (status !== "file")
-        throw new Error(`${full} is not a regular file`);
+        throw new LayoutEntryError(full, `${full} is not a regular file`);
       if (!entry.endsWith(".json"))
-        throw new Error(`unknown file under ${FILE_STORE_TASKS_RELATIVE}: ${entry}`);
+        throw new LayoutEntryError(full, `unknown file under ${FILE_STORE_TASKS_RELATIVE}: ${entry}`);
       facts.present = true;
       facts.records_present = true;
       const lifecycle = readJsonField(root, full, "lifecycle") ?? readJsonField(root, full, "phase");
@@ -1151,8 +1164,9 @@ function inspectStorageLayout(root) {
     };
   }
   const fileFacts = inspectFileStoreLayout(root);
+  const withUnrecognized = (inspection) => fileFacts.unrecognized.length > 0 ? { ...inspection, unrecognized_paths: [...fileFacts.unrecognized] } : inspection;
   if (fileFacts.fail_reason) {
-    return {
+    return withUnrecognized({
       contract: "assurance_kernel/storage_layout_inspection/v1",
       layout: "invalid",
       old_authority_present: fileFacts.present,
@@ -1160,7 +1174,7 @@ function inspectStorageLayout(root) {
       dirty_affected_paths: [],
       reason: fileFacts.fail_reason,
       ...fileFacts.fail_path ? { blocking_path: fileFacts.fail_path } : {}
-    };
+    });
   }
   const store = readKernelStoreFacts(root);
   const auditPresent = entryStatus(root, AUDIT_RELATIVE) !== "absent";
@@ -1169,92 +1183,92 @@ function inspectStorageLayout(root) {
   const storeConflictAuthority = oldFacts.old_authority_present || fileFacts.records_present || fileFacts.pending_marker !== null;
   if (store.present) {
     if (store.reason) {
-      return {
+      return withUnrecognized({
         contract: "assurance_kernel/storage_layout_inspection/v1",
         layout: "invalid",
         old_authority_present: legacyAuthority,
         pending_marker: null,
         dirty_affected_paths: dirty ?? [],
         reason: store.reason
-      };
+      });
     }
     if (storeConflictAuthority) {
-      return {
+      return withUnrecognized({
         contract: "assurance_kernel/storage_layout_inspection/v1",
         layout: "invalid",
         old_authority_present: true,
         pending_marker: fileFacts.pending_marker,
         dirty_affected_paths: dirty ?? [],
         reason: "both a SQLite authority store and retired file-store authority exist; import or remove the retired store with the supported migration before mutating"
-      };
+      });
     }
-    return {
+    return withUnrecognized({
       contract: "assurance_kernel/storage_layout_inspection/v1",
       layout: "ready",
       old_authority_present: false,
       pending_marker: null,
       dirty_affected_paths: [],
       reason: null
-    };
+    });
   }
   if (fileFacts.pending_marker || oldFacts.pending_marker) {
-    return {
+    return withUnrecognized({
       contract: "assurance_kernel/storage_layout_inspection/v1",
       layout: "recovery_required",
       old_authority_present: legacyAuthority,
       pending_marker: fileFacts.pending_marker ?? oldFacts.pending_marker,
       dirty_affected_paths: dirty ?? [],
       reason: "a retired transaction marker exists; settle it with the runtime that wrote it before importing authority into SQLite"
-    };
+    });
   }
   if (fileFacts.blocked_active || oldFacts.blocked_active) {
-    return {
+    return withUnrecognized({
       contract: "assurance_kernel/storage_layout_inspection/v1",
       layout: "migration_blocked_active",
       old_authority_present: true,
       pending_marker: null,
       dirty_affected_paths: dirty ?? [],
       reason: "an active claim, nonterminal TaskRecord or non-null workspace owner exists in the retired file store; settle or stop it with the prior runtime first"
-    };
+    });
   }
   if (legacyAuthority) {
-    return {
+    return withUnrecognized({
       contract: "assurance_kernel/storage_layout_inspection/v1",
       layout: "migration_required",
       old_authority_present: true,
       pending_marker: null,
       dirty_affected_paths: dirty ?? [],
       reason: "an owner-free retired file store exists; it must be imported into the SQLite authority store by the supported migration"
-    };
+    });
   }
   if (dirty !== null && dirty.length > 0) {
-    return {
+    return withUnrecognized({
       contract: "assurance_kernel/storage_layout_inspection/v1",
       layout: "migration_uncommitted",
       old_authority_present: false,
       pending_marker: null,
       dirty_affected_paths: dirty,
       reason: "affected audit or retired legacy paths differ from HEAD; automatic migration preconditions are pending"
-    };
+    });
   }
   if (auditPresent && dirty === null) {
-    return {
+    return withUnrecognized({
       contract: "assurance_kernel/storage_layout_inspection/v1",
       layout: "invalid",
       old_authority_present: false,
       pending_marker: null,
       dirty_affected_paths: [],
       reason: "audit evidence exists but the Git workspace is unavailable; committed state cannot be verified"
-    };
+    });
   }
-  return {
+  return withUnrecognized({
     contract: "assurance_kernel/storage_layout_inspection/v1",
     layout: "ready",
     old_authority_present: false,
     pending_marker: null,
     dirty_affected_paths: [],
     reason: null
-  };
+  });
 }
 function assertNewLayoutRootsSafe(root) {
   for (const relative of [STATE_RELATIVE, AUDIT_RELATIVE]) {
@@ -13814,12 +13828,9 @@ function issueTerminalEventId(body) {
 // plugins/immune-brain/runtime/local_initiative.ts
 function untrackedTaskIntentPath(root, taskId) {
   const path = `${INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
-  try {
-    if (!lstatSync12(resolve15(root, path)).isFile())
-      return null;
-  } catch {
+  const stat = lstatSync12(resolve15(root, path), { throwIfNoEntry: false });
+  if (!stat?.isFile())
     return null;
-  }
   try {
     execFileSync10("git", ["ls-files", "--error-unmatch", "--", path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
     return null;
@@ -13987,7 +13998,7 @@ function planSerialInitiativeQueue(root, observation) {
   const ordered = [];
   const queue = [];
   let stopSeen = false;
-  const untrackedIntentPaths = [];
+  const untrackedIntents = [];
   for (const task of orderedTasks) {
     const tombstone = readTaskTombstone(root, task.task_id);
     const activeRecord = readTaskRecordRaw(root, task.task_id).record;
@@ -13995,6 +14006,7 @@ function planSerialInitiativeQueue(root, observation) {
       throw new Error(`Task ${task.task_id} has conflicting settled and active state`);
     }
     let entry;
+    let untracked = null;
     if (tombstone?.terminal_lifecycle === "done") {
       entry = {
         task_id: task.task_id,
@@ -14032,9 +14044,7 @@ function planSerialInitiativeQueue(root, observation) {
         intent_content_hash: activeRecord.intent_ref.content_hash
       };
     } else {
-      const untracked = untrackedTaskIntentPath(root, task.task_id);
-      if (untracked)
-        untrackedIntentPaths.push(untracked);
+      untracked = stopSeen ? null : untrackedTaskIntentPath(root, task.task_id);
       try {
         const read = readTaskIntent(root, task.task_id);
         const effectiveRisk = applyScopeRiskFloor(read.intent, floor).risk;
@@ -14091,7 +14101,7 @@ function planSerialInitiativeQueue(root, observation) {
             intent_revision: read.intent.revision,
             intent_content_hash: read.content_hash
           };
-          if (!stopSeen)
+          if (!stopSeen) {
             queue.push({
               task_id: task.task_id,
               slice_id: task.slice_id,
@@ -14101,6 +14111,7 @@ function planSerialInitiativeQueue(root, observation) {
               intent_revision: read.intent.revision,
               intent_content_hash: read.content_hash
             });
+          }
         }
       } catch (error) {
         entry = {
@@ -14116,6 +14127,8 @@ function planSerialInitiativeQueue(root, observation) {
         };
       }
     }
+    if (untracked && entry.status !== "critical_stop")
+      untrackedIntents.push({ task_id: task.task_id, path: untracked });
     byTaskId.set(task.task_id, entry);
     ordered.push(entry);
     if (entry.status !== "already_settled" && entry.status !== "ready")
@@ -14148,7 +14161,7 @@ function planSerialInitiativeQueue(root, observation) {
     queue,
     halted_at,
     plan_digest,
-    untracked_intent_paths: untrackedIntentPaths
+    untracked_intents: untrackedIntents
   };
 }
 
@@ -17917,10 +17930,10 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
     }
   }
   untrackedIntentRefusal(plan) {
-    if (plan.untracked_intent_paths.length === 0)
+    const [first] = plan.untracked_intents;
+    if (!first)
       return null;
-    const paths = plan.untracked_intent_paths;
-    const firstTask = plan.ordered.find((item) => paths.includes(`${INTENT_SIDECAR_RELATIVE_PREFIX}${item.task_id}.intent.json`));
+    const paths = plan.untracked_intents.map((item) => item.path);
     return {
       contract: "immune_brain/serial_initiative_result/v1",
       initiative_id: plan.initiative_id,
@@ -17928,7 +17941,7 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
       plan_digest: plan.plan_digest,
       state: "halted",
       halt_reason: "enrollment_refused",
-      halted_task_id: firstTask?.task_id ?? null,
+      halted_task_id: first.task_id,
       detail: `serial Initiative ${plan.initiative_id} has TaskIntents that are not Git-tracked: ${paths.join(", ")}; git add or commit them, then enter drive again`,
       completed: [],
       remaining: plan.ordered.filter((item) => item.status !== "already_settled")
@@ -17948,11 +17961,6 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
     }
     const observation = await observeInitiative(this.cwd, slug);
     const plan = planSerialInitiativeQueue(this.cwd, observation);
-    if (plan.untracked_intent_paths.length > 0) {
-      const first = plan.queue[0] ?? plan.ordered.find((item) => item.status !== "already_settled");
-      if (first)
-        return first.task_id;
-    }
     if (plan.queue.length === 0) {
       if (plan.halted_at?.status === "critical_stop") {
         throw new EnrollmentRehearsalError([

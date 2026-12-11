@@ -315,9 +315,15 @@ export interface StorageLayoutInspection {
 	reason: string | null;
 	/** The exact relative path that made the layout invalid, when one entry is to blame. */
 	blocking_path?: string;
+	/**
+	 * Top-level `.imm/state` entries this runtime does not recognize. They never
+	 * block: the layout only fails closed on a conflict with a Kernel-owned or
+	 * known entry. Symlinks here are listed, never followed.
+	 */
+	unrecognized_paths?: string[];
 }
 
-/** A layout failure attributable to one named entry. */
+/** A layout failure attributable to one named, Kernel-owned or known entry. */
 class LayoutEntryError extends Error {
 	constructor(readonly path: string, message: string) {
 		super(message);
@@ -374,14 +380,14 @@ export function inspectRetiredStateResidue(root: string): {
 } {
 	const tasksStatus = entryStatus(root, FILE_STORE_TASKS_RELATIVE);
 	if (tasksStatus !== "absent" && tasksStatus !== "directory")
-		throw new Error(`${FILE_STORE_TASKS_RELATIVE} is not a regular directory`);
+		throw new LayoutEntryError(FILE_STORE_TASKS_RELATIVE, `${FILE_STORE_TASKS_RELATIVE} is not a regular directory`);
 	const entries = tasksStatus === "absent" ? [] : listEntries(root, FILE_STORE_TASKS_RELATIVE);
 	if (entries === null) throw new Error(`${FILE_STORE_TASKS_RELATIVE} is unreadable`);
 	const workspaceStatus = entryStatus(root, FILE_STORE_WORKSPACE_RELATIVE);
 	let owner: string | null = null;
 	if (workspaceStatus !== "absent") {
 		if (workspaceStatus !== "file")
-			throw new Error(`${FILE_STORE_WORKSPACE_RELATIVE} is not a regular file`);
+			throw new LayoutEntryError(FILE_STORE_WORKSPACE_RELATIVE, `${FILE_STORE_WORKSPACE_RELATIVE} is not a regular file`);
 		const content = readSmallFile(root, FILE_STORE_WORKSPACE_RELATIVE);
 		if (content === null) throw new Error(`${FILE_STORE_WORKSPACE_RELATIVE} is unreadable`);
 		const raw = JSON.parse(content);
@@ -624,6 +630,8 @@ interface FileStoreFacts {
 	pending_marker: string | null;
 	fail_reason: string | null;
 	fail_path: string | null;
+	/** Unrecognized top-level entries: reported, never blocking. */
+	unrecognized: string[];
 }
 
 const KERNEL_DB_ENTRIES = [
@@ -633,6 +641,24 @@ const KERNEL_DB_ENTRIES = [
 	// The store's creation marker: it travels with the database and is what
 	// distinguishes a new worktree store from a damaged one.
 	"kernel.identity.json",
+];
+
+const KNOWN_STATE_DIRECTORIES: readonly string[] = [
+	FILE_STORE_TASKS_RELATIVE,
+	FILE_STORE_TRANSACTIONS_RELATIVE,
+	FILE_STORE_LOCKS_RELATIVE,
+	FILE_STORE_OBSERVATIONS_RELATIVE,
+	BATCH_STATE_RELATIVE,
+	LANE_SUPERVISOR_STATE_RELATIVE,
+	SESSION_RESULT_SLOTS_RELATIVE,
+	LOCAL_INTENTS_RELATIVE,
+];
+
+const KNOWN_STATE_FILES: readonly string[] = [
+	...FILE_STORE_INERT_FILES,
+	...RUNTIME_SESSION_FILES,
+	FILE_STORE_CLAIM_RELATIVE,
+	FILE_STORE_WORKSPACE_RELATIVE,
 ];
 
 /**
@@ -648,38 +674,34 @@ function inspectFileStoreLayout(root: string): FileStoreFacts {
 		pending_marker: null,
 		fail_reason: null,
 		fail_path: null,
+		unrecognized: [],
 	};
 	try {
 		const stateStatus = entryStatus(root, STATE_RELATIVE);
 		if (stateStatus === "symlink" || stateStatus === "other")
-			throw new Error(`${STATE_RELATIVE} is ${stateStatus}`);
+			throw new LayoutEntryError(STATE_RELATIVE, `${STATE_RELATIVE} is ${stateStatus}`);
 		if (stateStatus !== "directory") return facts;
 		const residue = inspectRetiredStateResidue(root);
 		for (const entry of listEntries(root, STATE_RELATIVE) ?? []) {
 			const full = `${STATE_RELATIVE}/${entry}`;
 			const status = entryStatus(root, full);
+			// Only a conflict with a Kernel-owned or known entry blocks; anything
+			// else is reported and left alone (never followed when a symlink).
+			if (!KERNEL_DB_ENTRIES.includes(entry) && !KNOWN_STATE_DIRECTORIES.includes(full) && !KNOWN_STATE_FILES.includes(full)) {
+				facts.unrecognized.push(full);
+				continue;
+			}
 			if (status === "symlink" || status === "other")
 				throw new LayoutEntryError(full, `${full} is ${status}`);
 			if (KERNEL_DB_ENTRIES.includes(entry)) {
 				if (status !== "file") throw new LayoutEntryError(full, `${full} is not a regular file`);
 				continue;
 			}
-			if (status === "directory") {
-				if (
-					![
-						FILE_STORE_TASKS_RELATIVE,
-						FILE_STORE_TRANSACTIONS_RELATIVE,
-						FILE_STORE_LOCKS_RELATIVE,
-						FILE_STORE_OBSERVATIONS_RELATIVE,
-						BATCH_STATE_RELATIVE,
-						LANE_SUPERVISOR_STATE_RELATIVE,
-						SESSION_RESULT_SLOTS_RELATIVE,
-						LOCAL_INTENTS_RELATIVE,
-					].includes(full)
-				)
-					throw new LayoutEntryError(full, `unknown directory under ${STATE_RELATIVE}: ${entry}`);
+			if (KNOWN_STATE_DIRECTORIES.includes(full)) {
+				if (status !== "directory") throw new LayoutEntryError(full, `${full} is not a directory`);
 				continue;
 			}
+			if (status !== "file") throw new LayoutEntryError(full, `${full} is not a regular file`);
 			if ((FILE_STORE_INERT_FILES as readonly string[]).includes(full)) continue;
 			if ((RUNTIME_SESSION_FILES as readonly string[]).includes(full)) continue;
 			facts.present = true;
@@ -692,16 +714,15 @@ function inspectFileStoreLayout(root: string): FileStoreFacts {
 				if (residue.workspace_owner !== null) facts.blocked_active = true;
 				continue;
 			}
-			throw new LayoutEntryError(full, `unknown file under ${STATE_RELATIVE}: ${entry}`);
 		}
 		for (const entry of residue.task_entries) {
 			const full = `${FILE_STORE_TASKS_RELATIVE}/${entry}`;
 			const status = entryStatus(root, full);
 			if (status === "symlink" || status === "other")
-				throw new Error(`${full} is ${status}`);
-			if (status !== "file") throw new Error(`${full} is not a regular file`);
+				throw new LayoutEntryError(full, `${full} is ${status}`);
+			if (status !== "file") throw new LayoutEntryError(full, `${full} is not a regular file`);
 			if (!entry.endsWith(".json"))
-				throw new Error(`unknown file under ${FILE_STORE_TASKS_RELATIVE}: ${entry}`);
+				throw new LayoutEntryError(full, `unknown file under ${FILE_STORE_TASKS_RELATIVE}: ${entry}`);
 			facts.present = true;
 			facts.records_present = true;
 			const lifecycle =
@@ -744,8 +765,10 @@ export function inspectStorageLayout(root: string): StorageLayoutInspection {
 		};
 	}
 	const fileFacts = inspectFileStoreLayout(root);
+	const withUnrecognized = (inspection: StorageLayoutInspection): StorageLayoutInspection =>
+		fileFacts.unrecognized.length > 0 ? { ...inspection, unrecognized_paths: [...fileFacts.unrecognized] } : inspection;
 	if (fileFacts.fail_reason) {
-		return {
+		return withUnrecognized({
 			contract: "assurance_kernel/storage_layout_inspection/v1",
 			layout: "invalid",
 			old_authority_present: fileFacts.present,
@@ -753,7 +776,7 @@ export function inspectStorageLayout(root: string): StorageLayoutInspection {
 			dirty_affected_paths: [],
 			reason: fileFacts.fail_reason,
 			...(fileFacts.fail_path ? { blocking_path: fileFacts.fail_path } : {}),
-		};
+		});
 	}
 
 	const store = readKernelStoreFacts(root);
@@ -770,17 +793,17 @@ export function inspectStorageLayout(root: string): StorageLayoutInspection {
 
 	if (store.present) {
 		if (store.reason) {
-			return {
+			return withUnrecognized({
 				contract: "assurance_kernel/storage_layout_inspection/v1",
 				layout: "invalid",
 				old_authority_present: legacyAuthority,
 				pending_marker: null,
 				dirty_affected_paths: dirty ?? [],
 				reason: store.reason,
-			};
+			});
 		}
 		if (storeConflictAuthority) {
-			return {
+			return withUnrecognized({
 				contract: "assurance_kernel/storage_layout_inspection/v1",
 				layout: "invalid",
 				old_authority_present: true,
@@ -788,20 +811,20 @@ export function inspectStorageLayout(root: string): StorageLayoutInspection {
 				dirty_affected_paths: dirty ?? [],
 				reason:
 					"both a SQLite authority store and retired file-store authority exist; import or remove the retired store with the supported migration before mutating",
-			};
+			});
 		}
-		return {
+		return withUnrecognized({
 			contract: "assurance_kernel/storage_layout_inspection/v1",
 			layout: "ready",
 			old_authority_present: false,
 			pending_marker: null,
 			dirty_affected_paths: [],
 			reason: null,
-		};
+		});
 	}
 
 	if (fileFacts.pending_marker || oldFacts.pending_marker) {
-		return {
+		return withUnrecognized({
 			contract: "assurance_kernel/storage_layout_inspection/v1",
 			layout: "recovery_required",
 			old_authority_present: legacyAuthority,
@@ -809,10 +832,10 @@ export function inspectStorageLayout(root: string): StorageLayoutInspection {
 			dirty_affected_paths: dirty ?? [],
 			reason:
 				"a retired transaction marker exists; settle it with the runtime that wrote it before importing authority into SQLite",
-		};
+		});
 	}
 	if (fileFacts.blocked_active || oldFacts.blocked_active) {
-		return {
+		return withUnrecognized({
 			contract: "assurance_kernel/storage_layout_inspection/v1",
 			layout: "migration_blocked_active",
 			old_authority_present: true,
@@ -820,10 +843,10 @@ export function inspectStorageLayout(root: string): StorageLayoutInspection {
 			dirty_affected_paths: dirty ?? [],
 			reason:
 				"an active claim, nonterminal TaskRecord or non-null workspace owner exists in the retired file store; settle or stop it with the prior runtime first",
-		};
+		});
 	}
 	if (legacyAuthority) {
-		return {
+		return withUnrecognized({
 			contract: "assurance_kernel/storage_layout_inspection/v1",
 			layout: "migration_required",
 			old_authority_present: true,
@@ -831,38 +854,38 @@ export function inspectStorageLayout(root: string): StorageLayoutInspection {
 			dirty_affected_paths: dirty ?? [],
 			reason:
 				"an owner-free retired file store exists; it must be imported into the SQLite authority store by the supported migration",
-		};
+		});
 	}
 	if (dirty !== null && dirty.length > 0) {
 		// Cleanup-only migrations (deleted templates, MEMORY.md, owner-free
 		// workspace) still leave an affected diff that must be committed first.
-		return {
+		return withUnrecognized({
 			contract: "assurance_kernel/storage_layout_inspection/v1",
 			layout: "migration_uncommitted",
 			old_authority_present: false,
 			pending_marker: null,
 			dirty_affected_paths: dirty,
 			reason: "affected audit or retired legacy paths differ from HEAD; automatic migration preconditions are pending",
-		};
+		});
 	}
 	if (auditPresent && dirty === null) {
-		return {
+		return withUnrecognized({
 			contract: "assurance_kernel/storage_layout_inspection/v1",
 			layout: "invalid",
 			old_authority_present: false,
 			pending_marker: null,
 			dirty_affected_paths: [],
 			reason: "audit evidence exists but the Git workspace is unavailable; committed state cannot be verified",
-		};
+		});
 	}
-	return {
+	return withUnrecognized({
 		contract: "assurance_kernel/storage_layout_inspection/v1",
 		layout: "ready",
 		old_authority_present: false,
 		pending_marker: null,
 		dirty_affected_paths: [],
 		reason: null,
-	};
+	});
 }
 
 /** Validate that the new-layout roots are not symlinked outside the

@@ -31,11 +31,13 @@ describe("drive Kernel routing contract", () => {
 		expect(readme).toContain("request_stop");
 		expect(readme).toContain("not task termination");
 	});
-	test("Failure Output maps layout_not_ready to its named path and one recovery", () => {
+	test("Failure Output maps layout_not_ready to a Kernel-owned entry never moved, and unrecognized entries to warnings", () => {
 		const contract = read("plugins/immune-brain/dist/drive.md");
 		const failure = contract.slice(contract.indexOf("## Failure Output"));
 		const flat = failure.replace(/\s+/g, " ");
-		expect(flat).toContain("For `layout_not_ready`, report the `.imm/state` path the failure names and the one recovery action it returns");
+		expect(flat).toContain("For `layout_not_ready`, the failure names a Kernel-owned or known `.imm/state` entry");
+		expect(flat).toContain("never move or delete the entry");
+		expect(flat).toContain("Unrecognized `.imm/state` entries are warnings that never block");
 		expect(flat).toContain("do not read runtime source to diagnose the layout");
 	});
 	test("the Pi loop surface retires imm_loop_action, loop_contract.ts, and loopResultDetails", () => {

@@ -559,17 +559,69 @@ async function capturedToolFailure(promise: Promise<unknown>): Promise<Record<st
 			} finally { rmSync(root, { recursive: true, force: true }); }
 		});
 
-		test("an unknown state file blocks layout_not_ready naming its path and one recovery", async () => {
+		test("an unrecognized state file never blocks and rides along as a warning naming its path", async () => {
 			const root = makeEnrolledRoot();
 			try {
 				writeFileSync(join(root, ".imm/state/unexpected.json"), "{}\n");
 				const { tools } = loadSurface(advanceDependencies);
+				const result = await tools[0].execute("advance", { task_id: TASK, action: { op: "advance_assurance" } }, undefined, undefined, makeCtx(root, makeUI()));
+				const parsed = JSON.parse(result.content[0].text);
+				expect(parsed.state).toBe("review_ready");
+				expect(parsed.warnings).toContainEqual(expect.objectContaining({ code: "unrecognized_state_entry", paths: [".imm/state/unexpected.json"] }));
+				expect(existsSync(join(root, ".imm/state/unexpected.json"))).toBe(true);
+			} finally { rmSync(root, { recursive: true, force: true }); }
+		});
+
+		test("a conflicting Kernel-owned entry blocks layout_not_ready naming it without advising to move or delete it", async () => {
+			const root = makeEnrolledRoot();
+			try {
+				const identity = join(root, ".imm/state/kernel.identity.json");
+				rmSync(identity, { force: true });
+				mkdirSync(identity);
+				const { tools } = loadSurface(advanceDependencies);
 				const failure = await capturedToolFailure(tools[0].execute("advance", { task_id: TASK, action: { op: "advance_assurance" } }, undefined, undefined, makeCtx(root, makeUI())));
 				expect(failure.code).toBe("layout_not_ready");
-				expect(failure.next_action).toContain(".imm/state/unexpected.json");
-				expect(failure.next_action).not.toBe("resolve the layout condition and retry");
-				expect(failure.next_action).toBe("move .imm/state/unexpected.json out of .imm/state (it is not Kernel state), then retry advance_assurance");
+				expect(failure.next_action).toContain(".imm/state/kernel.identity.json");
+				expect(failure.next_action).toContain("do not move or delete it");
+				expect(failure.next_action).not.toMatch(/move \S+ out of \.imm\/state/);
 			} finally { rmSync(root, { recursive: true, force: true }); }
+		});
+	});
+
+	describe("serial Initiative halted enroll result", () => {
+		const haltedEnroll = async (halt: { halt_reason: string; detail: string }) => {
+			const root = makeEnrolledRoot();
+			const { PiRuntime } = require("../plugins/immune-brain/.pi-extension/pi-host-runtime.ts");
+			const enroll = spyOn(PiRuntime.prototype, "enroll").mockResolvedValue({
+				contract: "immune_brain/serial_initiative_result/v1",
+				state: "halted",
+				halted_task_id: TASK,
+				...halt,
+			});
+			try {
+				const ctx = Object.assign(makeCtx(root, makeUI()), { sessionManager: { getSessionId: () => `halted-${halt.halt_reason}` } });
+				require("../plugins/immune-brain/.pi-extension/imm-canary-work.ts").recordPiPhaseInput({ text: "/skill:drive", source: "interactive" }, ctx);
+				const { tools } = loadSurface();
+				return await capturedToolFailure(tools[0].execute("enroll", { task_id: TASK, action: { op: "enroll", initiative_slug: "pi-serial" } }, undefined, undefined, ctx));
+			} finally {
+				enroll.mockRestore();
+				rmSync(root, { recursive: true, force: true });
+			}
+		};
+
+		test("enrollment_refused names the untracked TaskIntents and asks to add or commit them", async () => {
+			const failure = await haltedEnroll({ halt_reason: "enrollment_refused", detail: "serial Initiative pi-serial has TaskIntents that are not Git-tracked: docs/plans/pi-b.intent.json; git add or commit them, then enter drive again" });
+			expect(failure.state).toBe("blocked");
+			expect(failure.code).toBe("enrollment_refused");
+			expect(String(failure.summary ?? failure.message ?? JSON.stringify(failure))).toContain("docs/plans/pi-b.intent.json");
+			expect(failure.next_action).toBe("git add or commit the listed TaskIntents, then enroll again");
+		});
+
+		test("another halt_reason carries its own detail rather than the git add advice", async () => {
+			const failure = await haltedEnroll({ halt_reason: "dirty_conflict", detail: "unstaged b.txt overlaps Slice scope" });
+			expect(failure.code).toBe("dirty_conflict");
+			expect(JSON.stringify(failure)).toContain("unstaged b.txt overlaps Slice scope");
+			expect(failure.next_action).not.toContain("git add");
 		});
 	});
 

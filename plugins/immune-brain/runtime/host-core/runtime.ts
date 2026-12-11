@@ -22,7 +22,7 @@ import type { ReworkChoice, ReworkExitsReadiness } from "../kernel/assurance_pro
 import { readBackendClaim, readTaskTombstone } from "../kernel/backend_claim";
 import { classifySingleTaskEnrollmentDirt, EnrollmentRehearsalError, enrollTask, formatEnrollmentDirtMessage } from "../kernel/enrollment";
 import type { EnrollmentCapabilityBinding } from "../kernel/enrollment_authority";
-import { canonicalIntentHash, classifyIntentRevision, INTENT_SIDECAR_RELATIVE_PREFIX, isLocalIntentPath, localIntentSidecarPath, parseProjectTaskIntent, readTaskIntent } from "../kernel/intent";
+import { canonicalIntentHash, classifyIntentRevision, isLocalIntentPath, localIntentSidecarPath, parseProjectTaskIntent, readTaskIntent } from "../kernel/intent";
 import { applyScopeRiskFloor, readRiskFloor } from "../kernel/risk_floor";
 import { inspectSpecBinding } from "../kernel/spec_binding";
 import { readTaskRecordRaw, readWorkspaceStateRaw, reconcileKernelAuthority, repairKernelAuthority } from "../kernel/storage";
@@ -863,15 +863,15 @@ export class HostRuntime extends HostRuntimeBase {
 	}
 
 	/**
-	 * Refuse a serial Initiative before its upfront confirmation when any unsettled
+	 * Refuse a serial Initiative before its upfront confirmation when any queued
 	 * Slice's tracked-path TaskIntent is not Git-tracked: each Slice Enrollment
 	 * requires it, so confirming now would only stop the queue later. The runtime
 	 * never stages or commits these files itself.
 	 */
 	private untrackedIntentRefusal(plan: SerialInitiativePlan): SerialInitiativeRunResult | null {
-		if (plan.untracked_intent_paths.length === 0) return null;
-		const paths = plan.untracked_intent_paths;
-		const firstTask = plan.ordered.find((item) => paths.includes(`${INTENT_SIDECAR_RELATIVE_PREFIX}${item.task_id}.intent.json`));
+		const [first] = plan.untracked_intents;
+		if (!first) return null;
+		const paths = plan.untracked_intents.map((item) => item.path);
 		return {
 			contract: "immune_brain/serial_initiative_result/v1",
 			initiative_id: plan.initiative_id,
@@ -879,7 +879,7 @@ export class HostRuntime extends HostRuntimeBase {
 			plan_digest: plan.plan_digest,
 			state: "halted",
 			halt_reason: "enrollment_refused",
-			halted_task_id: firstTask?.task_id ?? null,
+			halted_task_id: first.task_id,
 			detail: `serial Initiative ${plan.initiative_id} has TaskIntents that are not Git-tracked: ${paths.join(", ")}; git add or commit them, then enter drive again`,
 			completed: [],
 			remaining: plan.ordered.filter((item) => item.status !== "already_settled"),
@@ -900,12 +900,6 @@ export class HostRuntime extends HostRuntimeBase {
 		}
 		const observation = await observeInitiative(this.cwd, slug);
 		const plan = planSerialInitiativeQueue(this.cwd, observation);
-		// An untracked queued TaskIntent is refused by enroll itself, before the gate,
-		// with every offending path listed; resolve a task id so that refusal is reached.
-		if (plan.untracked_intent_paths.length > 0) {
-			const first = plan.queue[0] ?? plan.ordered.find((item) => item.status !== "already_settled");
-			if (first) return first.task_id;
-		}
 		if (plan.queue.length === 0) {
 			if (plan.halted_at?.status === "critical_stop") {
 				throw new EnrollmentRehearsalError([
