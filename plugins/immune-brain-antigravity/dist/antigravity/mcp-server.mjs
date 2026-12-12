@@ -5,7 +5,7 @@ import { fileURLToPath as fileURLToPath5 } from "node:url";
 
 // plugins/immune-brain/runtime/host-core/mcp_runtime.ts
 import { randomUUID as randomUUID7 } from "node:crypto";
-import { existsSync as existsSync9, realpathSync as realpathSync10 } from "node:fs";
+import { existsSync as existsSync10, realpathSync as realpathSync10 } from "node:fs";
 import { isAbsolute as isAbsolute7, join as join13 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { stdin, stdout } from "node:process";
@@ -675,6 +675,7 @@ import { spawnSync } from "node:child_process";
 import { createHash as createHash2 } from "node:crypto";
 import {
   constants as FS_CONSTANTS,
+  existsSync as existsSync2,
   lstatSync as lstatSync2,
   openSync,
   readFileSync as readFileSync3,
@@ -1002,40 +1003,63 @@ function readStoreMeta(db, key) {
   const row = db.prepare("SELECT value FROM store_meta WHERE key = ?").get(key);
   return row && typeof row.value === "string" ? row.value : null;
 }
+var READONLY_WAL_OPEN_ERROR = /unable to open database file|CANTOPEN|readonly/i;
+function closeSqliteQuietly(db) {
+  if (!db)
+    return;
+  try {
+    db.close();
+  } catch {}
+}
+function withReadOnlySqlite(path, operation) {
+  let db = null;
+  try {
+    db = new DatabaseSync(path, { readOnly: true });
+    return operation(db);
+  } catch (error) {
+    closeSqliteQuietly(db);
+    db = null;
+    const message = error instanceof Error ? error.message : String(error);
+    if (!READONLY_WAL_OPEN_ERROR.test(message) || !existsSync2(path))
+      throw error;
+    db = new DatabaseSync(path);
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.exec("PRAGMA query_only = ON");
+    return operation(db);
+  } finally {
+    closeSqliteQuietly(db);
+  }
+}
 function readKernelStoreFacts(root) {
   const status = entryStatus(root, KERNEL_DB_RELATIVE);
   if (status === "absent")
     return { present: false, reason: null };
   if (status !== "file")
     return { present: true, reason: `${KERNEL_DB_RELATIVE} is ${status}` };
-  let db = null;
   try {
-    db = new DatabaseSync(resolve(root, KERNEL_DB_RELATIVE), { readOnly: true });
-    const version = readStoreMeta(db, "schema_version");
-    if (version !== String(KERNEL_STORE_SCHEMA_VERSION))
-      return {
-        present: true,
-        reason: `kernel store schema version ${version ?? "missing"} is incompatible with this runtime (${KERNEL_STORE_SCHEMA_VERSION})`
-      };
-    const workspaceId = readStoreMeta(db, "workspace_id");
-    const binding = readStoreMeta(db, "workspace_binding");
-    if (!workspaceId || !binding)
-      return { present: true, reason: "kernel store identity metadata is missing" };
-    if (kernelStoreBindingDigest(realpathSync2(root), workspaceId) !== binding)
-      return {
-        present: true,
-        reason: "kernel store belongs to a different worktree; restore it into its binding worktree or run the supported rebinding"
-      };
-    return { present: true, reason: null };
+    return withReadOnlySqlite(resolve(root, KERNEL_DB_RELATIVE), (db) => {
+      const version = readStoreMeta(db, "schema_version");
+      if (version !== String(KERNEL_STORE_SCHEMA_VERSION))
+        return {
+          present: true,
+          reason: `kernel store schema version ${version ?? "missing"} is incompatible with this runtime (${KERNEL_STORE_SCHEMA_VERSION})`
+        };
+      const workspaceId = readStoreMeta(db, "workspace_id");
+      const binding = readStoreMeta(db, "workspace_binding");
+      if (!workspaceId || !binding)
+        return { present: true, reason: "kernel store identity metadata is missing" };
+      if (kernelStoreBindingDigest(realpathSync2(root), workspaceId) !== binding)
+        return {
+          present: true,
+          reason: "kernel store belongs to a different worktree; restore it into its binding worktree or run the supported rebinding"
+        };
+      return { present: true, reason: null };
+    });
   } catch (error) {
     return {
       present: true,
       reason: `kernel store is unreadable: ${error instanceof Error ? error.message : String(error)}`
     };
-  } finally {
-    try {
-      db?.close();
-    } catch {}
   }
 }
 var KERNEL_DB_ENTRIES = [
@@ -1189,7 +1213,8 @@ function inspectStorageLayout(root) {
         old_authority_present: legacyAuthority,
         pending_marker: null,
         dirty_affected_paths: dirty ?? [],
-        reason: store.reason
+        reason: store.reason,
+        blocking_path: KERNEL_DB_RELATIVE
       });
     }
     if (storeConflictAuthority) {
@@ -1306,7 +1331,7 @@ import {
   constants,
   closeSync as closeSync2,
   copyFileSync,
-  existsSync as existsSync2,
+  existsSync as existsSync3,
   fsyncSync,
   lstatSync as lstatSync3,
   mkdirSync,
@@ -1497,7 +1522,7 @@ function assertSchema(db, root) {
   const rows = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all();
   const tables = new Set(rows.map((row) => String(row.name)));
   if (tables.size === 0) {
-    if (existsSync2(resolve2(root, kernelStoreIdentityPath())))
+    if (existsSync3(resolve2(root, kernelStoreIdentityPath())))
       throw new KernelStoreSecurityError("kernel store exists but carries no schema; restore .imm/state/kernel.sqlite from backup or remove the state directory deliberately to start a new worktree identity");
     return;
   }
@@ -1517,7 +1542,7 @@ function assertSchema(db, root) {
 }
 function writeStoreIdentity(root) {
   const path = resolve2(root, kernelStoreIdentityPath());
-  if (existsSync2(path))
+  if (existsSync3(path))
     return;
   const fd = openSync2(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL);
   try {
@@ -1559,7 +1584,7 @@ function openKernelStore(root, options = {}) {
   const canonical = canonicalRoot(root);
   const path = resolve2(canonical, KERNEL_DB_RELATIVE);
   const create = options.create ?? true;
-  if (!existsSync2(path) && !create)
+  if (!existsSync3(path) && !create)
     return null;
   assertSafeStoreTarget(canonical, path);
   if (!options.readOnly)
@@ -4470,7 +4495,7 @@ function isReducedMutation(value) {
 
 // plugins/immune-brain/runtime/kernel/storage_core.ts
 import { createHash as createHash6 } from "node:crypto";
-import { closeSync as closeSync4, constants as constants2, existsSync as existsSync3, fstatSync as fstatSync3, fsyncSync as fsyncSync2, lstatSync as lstatSync5, mkdirSync as mkdirSync2, openSync as openSync4, readdirSync as readdirSync2, readFileSync as readFileSync5, realpathSync as realpathSync5, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { closeSync as closeSync4, constants as constants2, existsSync as existsSync4, fstatSync as fstatSync3, fsyncSync as fsyncSync2, lstatSync as lstatSync5, mkdirSync as mkdirSync2, openSync as openSync4, readdirSync as readdirSync2, readFileSync as readFileSync5, realpathSync as realpathSync5, renameSync as renameSync2, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname as dirname3, isAbsolute as isAbsolute4, relative as relative2, resolve as resolve4, sep as sep3 } from "node:path";
 var MISSING_REVISION = "missing";
 var INITIAL_WORKSPACE_REVISION = recordRevision(0);
@@ -4501,7 +4526,7 @@ function retireSupersededRetiredFiles(root, db, taskId) {
   const canonical = canonicalRoot2(root);
   for (const path of [FILE_STORE_CLAIM_RELATIVE, FILE_STORE_WORKSPACE_RELATIVE]) {
     const full = resolve4(canonical, path);
-    if (!existsSync3(full))
+    if (!existsSync4(full))
       continue;
     if (isRetiredFileProvablySuperseded(full, db, taskId))
       rmSync2(full, { force: true });
@@ -4546,7 +4571,7 @@ function assertNoRetiredFileStore(root, db, taskId) {
     ...residue.task_entries.length > 0 ? [[".imm/state/tasks", "task records"]] : []
   ];
   for (const [path, label] of retired) {
-    if (existsSync3(resolve4(canonical, path)))
+    if (existsSync4(resolve4(canonical, path)))
       throw new KernelStoreSecurityError(`retired file-store authority is present (${label}: ${path}); import it with the supported migration before mutating this worktree`);
   }
   const derived = [
@@ -4557,14 +4582,14 @@ function assertNoRetiredFileStore(root, db, taskId) {
     const full = resolve4(canonical, path);
     if (path === FILE_STORE_WORKSPACE_RELATIVE && residue.workspace_owner === null)
       continue;
-    if (!existsSync3(full))
+    if (!existsSync4(full))
       continue;
     if (db === undefined || typeof taskId !== "string" || taskId.length === 0)
       throw new KernelStoreSecurityError(`retired file-store authority is present (${label}: ${path}); import it with the supported migration before mutating this worktree`);
     if (!isRetiredFileProvablySuperseded(full, db, taskId))
       throw new KernelStoreSecurityError(`retired file-store authority is present (${label}: ${path}) and does not belong to this task; import it with the supported migration before mutating this worktree`);
   }
-  if (existsSync3(resolve4(canonical, FILE_STORE_TRANSACTIONS_RELATIVE))) {
+  if (existsSync4(resolve4(canonical, FILE_STORE_TRANSACTIONS_RELATIVE))) {
     const entries = readdirNames(resolve4(canonical, FILE_STORE_TRANSACTIONS_RELATIVE));
     const pending = entries.filter((entry) => entry.endsWith(".json") && entry !== "storage-layout-migration.json");
     if (pending.length > 0)
@@ -4585,7 +4610,7 @@ function retiredFileStoreConflict(root, db, taskId) {
     ...residue.task_entries.length > 0 ? [[".imm/state/tasks", "task records"]] : []
   ];
   for (const [path, label] of authority)
-    if (existsSync3(resolve4(canonical, path)))
+    if (existsSync4(resolve4(canonical, path)))
       return `retired file-store authority is present (${label}: ${path}); import it with the supported migration before mutating this worktree`;
   const storeHasTask = db !== null && taskId !== null && readRunRowByTask(db, taskId) !== null;
   if (!storeHasTask) {
@@ -4594,11 +4619,11 @@ function retiredFileStoreConflict(root, db, taskId) {
       [FILE_STORE_WORKSPACE_RELATIVE, "workspace owner"]
     ];
     for (const [path, label] of derived)
-      if ((path !== FILE_STORE_WORKSPACE_RELATIVE || residue.workspace_owner !== null) && existsSync3(resolve4(canonical, path)))
+      if ((path !== FILE_STORE_WORKSPACE_RELATIVE || residue.workspace_owner !== null) && existsSync4(resolve4(canonical, path)))
         return `retired file-store authority is present (${label}: ${path}); import it with the supported migration before mutating this worktree`;
   }
   const transactions = resolve4(canonical, FILE_STORE_TRANSACTIONS_RELATIVE);
-  if (existsSync3(transactions)) {
+  if (existsSync4(transactions)) {
     const pending = readdirNames(transactions).filter((entry) => entry.endsWith(".json") && entry !== "storage-layout-migration.json");
     if (pending.length > 0)
       return `retired file-store transaction marker is present (${pending[0]}); settle it with the runtime that wrote it before mutating this worktree`;
@@ -5756,7 +5781,7 @@ function serializeTaskTombstone(tombstone) {
 import { spawnSync as spawnSync3 } from "node:child_process";
 import { createHash as createHash8 } from "node:crypto";
 import {
-  existsSync as existsSync4,
+  existsSync as existsSync5,
   lstatSync as lstatSync7,
   mkdirSync as mkdirSync3,
   readFileSync as readFileSync7,
@@ -5849,7 +5874,7 @@ function writeEnrollmentBaseline(root, claimedPaths = [], wholeWorkspaceDelivery
 }
 function readEnrollmentBaseline(root) {
   const baselinePath = enrollmentBaselinePath(root);
-  if (!existsSync4(baselinePath))
+  if (!existsSync5(baselinePath))
     return null;
   try {
     const baseline = JSON.parse(readFileSync7(baselinePath, "utf8"));
@@ -5888,7 +5913,7 @@ function isRuntimeAuthorityPath(path) {
 }
 function fileFingerprint(root, relativePath) {
   const absolutePath = resolve6(root, relativePath);
-  if (!existsSync4(absolutePath))
+  if (!existsSync5(absolutePath))
     return "missing";
   const stat = lstatSync7(absolutePath);
   if (stat.isSymbolicLink())
@@ -6458,7 +6483,7 @@ function inScopeTrackedDrift(projectRoot, tree, scopeHint, deliveryPaths = []) {
 
 // plugins/immune-brain/runtime/role_prompt_bridge.ts
 import { createHash as createHash9 } from "node:crypto";
-import { existsSync as existsSync5, readFileSync as readFileSync8 } from "node:fs";
+import { existsSync as existsSync6, readFileSync as readFileSync8 } from "node:fs";
 import { join as join6, dirname as dirname5, resolve as resolve7 } from "node:path";
 import { fileURLToPath } from "node:url";
 var RUNTIME_DIR = dirname5(fileURLToPath(import.meta.url));
@@ -6530,7 +6555,7 @@ function currentReviewContractHash() {
 function sharedReferenceDir() {
   for (const dir of rolePromptSearchDirs(RUNTIME_DIR)) {
     const references = join6(dir, "..", "docs", "reference");
-    if (existsSync5(references))
+    if (existsSync6(references))
       return resolve7(references);
   }
   return null;
@@ -6539,7 +6564,7 @@ function loadRolePrompt(role) {
   const spec = roleSpec(role);
   for (const dir of rolePromptSearchDirs(RUNTIME_DIR)) {
     const path = join6(dir, spec.file);
-    if (existsSync5(path))
+    if (existsSync6(path))
       return readFileSync8(path, "utf8");
   }
   throw new Error(`internal role prompt is not packaged: ${role}`);
@@ -6872,7 +6897,7 @@ async function projectAssurance(root, taskId, diffProvider = taskDeliveryIdentit
 // plugins/immune-brain/runtime/plugin_source_skew.ts
 import { createHash as createHash10 } from "node:crypto";
 import { execFileSync as execFileSync4, spawnSync as spawnSync4 } from "node:child_process";
-import { existsSync as existsSync6, readFileSync as readFileSync9, realpathSync as realpathSync7, statSync as statSync3 } from "node:fs";
+import { existsSync as existsSync7, readFileSync as readFileSync9, realpathSync as realpathSync7, statSync as statSync3 } from "node:fs";
 import { dirname as dirname7, join as join8, sep as sep4 } from "node:path";
 
 // plugins/immune-brain/runtime/kernel/runtime_contracts.ts
@@ -6894,7 +6919,7 @@ var MAX_LEVELS = 8;
 function pluginRootAbove(dir) {
   let current = dir;
   for (let level = 0;level < MAX_LEVELS; level++) {
-    if (existsSync6(join8(current, PLUGIN_MANIFEST)))
+    if (existsSync7(join8(current, PLUGIN_MANIFEST)))
       return current;
     const parent = dirname7(current);
     if (parent === current)
@@ -6909,7 +6934,7 @@ function runtimeClaudePluginDir(start = runningRuntimeSource()) {
 }
 function sameBuild(a, b) {
   const left = join8(a, BUILD_PROXY), right = join8(b, BUILD_PROXY);
-  if (!existsSync6(left) || !existsSync6(right))
+  if (!existsSync7(left) || !existsSync7(right))
     return false;
   if (statSync3(left).size !== statSync3(right).size)
     return false;
@@ -6918,7 +6943,7 @@ function sameBuild(a, b) {
 function pluginSourceSkewWarning(root, loadedFrom = runningRuntimeSource()) {
   try {
     const workspace = join8(root, WORKSPACE_PLUGIN_DIR);
-    if (!existsSync6(join8(workspace, PLUGIN_MANIFEST)))
+    if (!existsSync7(join8(workspace, PLUGIN_MANIFEST)))
       return null;
     const loaded = pluginRootAbove(loadedFrom);
     if (!loaded)
@@ -8316,7 +8341,7 @@ function readDerivedFilesAt(root, commit) {
 
 // plugins/immune-brain/runtime/session_result_slot.ts
 import { createHash as createHash15 } from "node:crypto";
-import { existsSync as existsSync7, lstatSync as lstatSync8, mkdirSync as mkdirSync4, readFileSync as readFileSync12, readdirSync as readdirSync4, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { existsSync as existsSync8, lstatSync as lstatSync8, mkdirSync as mkdirSync4, readFileSync as readFileSync12, readdirSync as readdirSync4, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join10 } from "node:path";
 var SLOT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 var RESULT_NAME = "result.json";
@@ -8326,7 +8351,7 @@ function freshSlotDirectory(cwd, id) {
   const sessions = join10(cwd, SESSION_RESULT_SLOTS_RELATIVE);
   mkdirSync4(sessions, { recursive: true });
   const ignore = join10(sessions, ".gitignore");
-  if (!existsSync7(ignore))
+  if (!existsSync8(ignore))
     writeFileSync4(ignore, `*
 `);
   const directory = join10(sessions, id);
@@ -8676,7 +8701,7 @@ function createReviewPacketWriter(root) {
 // plugins/immune-brain/runtime/assurance/verdict_authority.ts
 import { randomUUID as randomUUID5 } from "node:crypto";
 import { execFileSync as execFileSync9 } from "node:child_process";
-import { existsSync as existsSync8 } from "node:fs";
+import { existsSync as existsSync9 } from "node:fs";
 import { join as join12, resolve as resolve10 } from "node:path";
 
 // plugins/immune-brain/runtime/kernel/application.ts
@@ -9477,7 +9502,7 @@ function stagePlanningArtifactTransition(root, record) {
     ...isLocal ? [] : [intentActive, intentArchive],
     ...specActive ? [specActive, specActive.replace("docs/specs/", "docs/specs/archive/")] : []
   ];
-  const paths = candidates.filter((path) => existsSync8(join12(root, path)) || execFileSync9("git", ["ls-files", "--cached", "--", path], { cwd: root, encoding: "utf8" }).trim().length > 0);
+  const paths = candidates.filter((path) => existsSync9(join12(root, path)) || execFileSync9("git", ["ls-files", "--cached", "--", path], { cwd: root, encoding: "utf8" }).trim().length > 0);
   if (paths.length === 0)
     return;
   execFileSync9("git", ["add", "--", ...paths], {
@@ -11105,7 +11130,7 @@ function createMcpRuntime(profile, options = {}) {
           ...baseResult,
           ...!explicitTaskId && activeTaskId ? { active_task: activeTaskId } : {},
           risk_floor: {
-            present: existsSync9(join13(workspace, RISK_FLOOR_DECLARATION_PATH)),
+            present: existsSync10(join13(workspace, RISK_FLOOR_DECLARATION_PATH)),
             path: RISK_FLOOR_DECLARATION_PATH
           },
           loaded_bundle: { path: bundle.path, sha256_prefix: bundle.sha256?.slice(0, 12) ?? null }
@@ -12387,7 +12412,7 @@ class AntigravityReviewHost {
 }
 
 // plugins/immune-brain/runtime/antigravity/lane_guard.ts
-import { existsSync as existsSync13, lstatSync as lstatSync17, readdirSync as readdirSync9, realpathSync as realpathSync18 } from "node:fs";
+import { existsSync as existsSync14, lstatSync as lstatSync17, readdirSync as readdirSync9, realpathSync as realpathSync18 } from "node:fs";
 import { randomUUID as randomUUID11 } from "node:crypto";
 import { homedir as homedir3, tmpdir as tmpdir7 } from "node:os";
 import { join as join27 } from "node:path";
@@ -13080,7 +13105,7 @@ function observeSettledParentCompletion(root, requiredTaskIds) {
 }
 
 // plugins/immune-brain/runtime/github_issue_tracker_bodies.ts
-import { existsSync as existsSync10 } from "node:fs";
+import { existsSync as existsSync11 } from "node:fs";
 import { resolve as resolve13 } from "node:path";
 function displayName(value, name, max) {
   if (typeof value !== "string" || !value.trim())
@@ -13146,7 +13171,7 @@ async function attachBlockedBy(root, gh, operation, repository, childNumber, blo
   return confirmed;
 }
 function carrierConflict(root, operation, initiativeId) {
-  if (!existsSync10(resolve13(root, "docs", "initiatives", `${initiativeId}.md`)))
+  if (!existsSync11(resolve13(root, "docs", "initiatives", `${initiativeId}.md`)))
     return null;
   return result(operation, "permanent_failure", `Initiative carrier conflict: docs/initiatives/${initiativeId}.md already owns this slug locally; remove the duplicate carrier before using the GitHub projection`);
 }
@@ -14166,7 +14191,7 @@ function planSerialInitiativeQueue(root, observation) {
 }
 
 // plugins/immune-brain/runtime/host-core/run_continuation_session.ts
-import { existsSync as existsSync12, lstatSync as lstatSync15, realpathSync as realpathSync14, renameSync as renameSync4, rmSync as rmSync10 } from "node:fs";
+import { existsSync as existsSync13, lstatSync as lstatSync15, realpathSync as realpathSync14, renameSync as renameSync4, rmSync as rmSync10 } from "node:fs";
 import { randomUUID as randomUUID10 } from "node:crypto";
 import { basename as basename4, dirname as dirname12, isAbsolute as isAbsolute9, join as join23, relative as relative6, resolve as resolve18 } from "node:path";
 
@@ -14266,7 +14291,7 @@ import { dirname as dirname11, join as join22 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/cli_review.ts
 import { execFileSync as execFileSync11 } from "node:child_process";
-import { accessSync as accessSync2, closeSync as closeSync8, constants as constants7, existsSync as existsSync11, fstatSync as fstatSync7, openSync as openSync8, readFileSync as readFileSync14, readSync as readSync4, realpathSync as realpathSync11, rmSync as rmSync7, writeFileSync as writeFileSync6 } from "node:fs";
+import { accessSync as accessSync2, closeSync as closeSync8, constants as constants7, existsSync as existsSync12, fstatSync as fstatSync7, openSync as openSync8, readFileSync as readFileSync14, readSync as readSync4, realpathSync as realpathSync11, rmSync as rmSync7, writeFileSync as writeFileSync6 } from "node:fs";
 import { createHash as createHash22 } from "node:crypto";
 import { delimiter as delimiter2, dirname as dirname9, join as join18, resolve as resolve16 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
@@ -14329,7 +14354,7 @@ function sessionRunnerPath() {
   let dir = dirname9(fileURLToPath4(import.meta.url));
   for (let level = 0;level < 5; level++) {
     const candidate = join18(dir, "bin", "imm-kernel");
-    if (existsSync11(candidate))
+    if (existsSync12(candidate))
       return candidate;
     dir = dirname9(dir);
   }
@@ -14461,7 +14486,7 @@ function reclaimStaleReviewSnapshots(root) {
         continue;
       const rest = ref.slice(REVIEW_SNAPSHOT_REF_PREFIX.length + 1);
       const isOwnScoped = ref.startsWith(scopedPrefix);
-      const isReclaimableLegacy = !rest.includes("/") && (existsSync11(join18(root, SESSION_RESULT_SLOTS_RELATIVE, `review-${rest}`)) || isSingleWorktree());
+      const isReclaimableLegacy = !rest.includes("/") && (existsSync12(join18(root, SESSION_RESULT_SLOTS_RELATIVE, `review-${rest}`)) || isSingleWorktree());
       if (!isOwnScoped && !isReclaimableLegacy)
         continue;
       try {
@@ -14615,7 +14640,7 @@ function resolveAuthorityReviewPromptPath(moduleDir = dirname9(fileURLToPath4(im
     resolve16(moduleDir, "dist/role-prompts/authority-review.md")
   ];
   for (const candidate of candidates) {
-    if (existsSync11(candidate))
+    if (existsSync12(candidate))
       return candidate;
   }
   throw new ReviewPreparationError("review_host_unavailable", `authority-review prompt not found from ${moduleDir}`, "Reinstall or rebuild the immune-brain plugin so runtime/prompts/authority-review.md ships, then call `advance_assurance`");
@@ -16080,7 +16105,7 @@ var blank = () => ({
 var statePath = (host, sessionId, root) => join23(cacheDir(root, host.cache_name), `${sessionHash(sessionId)}.continuation`);
 var callPath = (host, toolId, root) => join23(cacheDir(root, host.cache_name), `${sessionHash(toolId)}.continuation-call`);
 function drop(host, path, root) {
-  if (!existsSync12(path))
+  if (!existsSync13(path))
     return;
   if (!ensurePrivateDir(cacheDir(root, host.cache_name)))
     return;
@@ -16091,7 +16116,7 @@ function drop(host, path, root) {
   } catch {}
 }
 function readLast(path, dir) {
-  if (dir && existsSync12(dir) && !ensurePrivateDir(dir))
+  if (dir && existsSync13(dir) && !ensurePrivateDir(dir))
     throw new Error("continuation directory could not be verified");
   let stat;
   try {
@@ -16236,7 +16261,7 @@ async function applyRunContinuationEvent(host, root, session, event) {
   if (event.kind === "prompt") {
     if (event.releases)
       drop(host, statePath(host, sessionId, root), root);
-    else if (existsSync12(statePath(host, sessionId, root)))
+    else if (existsSync13(statePath(host, sessionId, root)))
       resumeSuspendedRun(host, root, sessionId);
     return { kind: "none" };
   }
@@ -18626,7 +18651,7 @@ function dropConversationConfirmations(conversationId, root) {
     return;
   dropPrivate(serialGrantPath(conversationId, root));
   const dir = cacheDir(root, ANTIGRAVITY_CACHE_DIR);
-  if (!existsSync13(dir))
+  if (!existsSync14(dir))
     return;
   const prefix = `${sessionHash(conversationId)}.`;
   try {
@@ -18698,7 +18723,7 @@ function recordPhaseEntryPrompt(conversationId, prompt, cwd, locations = {}) {
   const contPath = join27(cacheDir(storeRoot, ANTIGRAVITY_CACHE_DIR), `${sessionHash(conversationId)}.continuation`);
   if (releasesRunBinding(prompt, recognized === "plan" ? "planner" : null) || recognized === "run") {
     dropPrivate(contPath);
-  } else if (existsSync13(contPath)) {
+  } else if (existsSync14(contPath)) {
     try {
       resumeSuspendedRun({ cache_name: ANTIGRAVITY_CACHE_DIR }, storeRoot, conversationId);
     } catch {}
@@ -19031,7 +19056,7 @@ async function prepareEnrollConfirmation(conversationId, sync, locations) {
 async function prepareTaskAuthorityConfirmation(conversationId, sync, locations) {
   const { call, cwd, root, stepIdx, admissionId } = sync;
   const taskId = String(call.opArgs.task_id ?? "");
-  if (!existsSync13(join27(cwd, ".imm")))
+  if (!existsSync14(join27(cwd, ".imm")))
     return { decision: "allow" };
   let workspaceRealpath;
   try {

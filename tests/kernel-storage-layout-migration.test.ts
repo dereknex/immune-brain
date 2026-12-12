@@ -350,6 +350,48 @@ describe("inspectStorageLayout failure branches", () => {
 		writeFileSync(join(root, ".imm", "tasks", "mystery.bin"), "not a known owner file");
 		expect(inspectStorageLayout(root).layout).toBe("invalid");
 	});
+
+	it("reports ready and verifies a cleanly closed WAL store with no sidecars", async () => {
+		const { classifyStoreFile, verifyStoreFile } = await import("../plugins/immune-brain/runtime/kernel/sqlite_store");
+		const walRoots = [realpathSync(tempRoot()), realpathSync(tempRoot()), realpathSync(tempRoot())];
+		// Initialize and checkpoint each WAL store in a child process so no SQLite
+		// handle stays open in this process when the empty sidecars are absent.
+		execFileSync("bun", [
+			"-e",
+			`
+				import { DatabaseSync } from "node:sqlite";
+				import { withKernelStoreLockForTask } from "./plugins/immune-brain/runtime/kernel/storage_commit";
+				for (const root of ${JSON.stringify(walRoots)}) {
+					withKernelStoreLockForTask(root, "wal-ready-check", () => undefined);
+					const db = new DatabaseSync(root + "/.imm/state/kernel.sqlite");
+					db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+					db.close();
+				}
+			`,
+		]);
+		for (const root of walRoots) {
+			const dbPath = join(root, ".imm", "state", "kernel.sqlite");
+			rmSync(`${dbPath}-shm`, { force: true });
+			rmSync(`${dbPath}-wal`, { force: true });
+			expect(existsSync(dbPath)).toBe(true);
+			expect(existsSync(`${dbPath}-shm`)).toBe(false);
+			expect(existsSync(`${dbPath}-wal`)).toBe(false);
+		}
+
+		expect(inspectStorageLayout(walRoots[0]!).layout).toBe("ready");
+		expect(classifyStoreFile(walRoots[1]!, join(walRoots[1]!, ".imm", "state", "kernel.sqlite"))).toBe("binding_ok");
+		expect(() => verifyStoreFile(walRoots[2]!, join(walRoots[2]!, ".imm", "state", "kernel.sqlite"))).not.toThrow();
+	});
+
+	it("reports invalid with blocking_path for a corrupt kernel.sqlite", () => {
+		const root = tempRoot();
+		mkdirSync(join(root, ".imm", "state"), { recursive: true });
+		writeFileSync(join(root, ".imm", "state", "kernel.sqlite"), "not a sqlite database");
+		const inspection = inspectStorageLayout(root);
+		expect(inspection.layout).toBe("invalid");
+		expect(inspection.blocking_path).toBe(".imm/state/kernel.sqlite");
+		expect(inspection.reason).toContain("kernel store is unreadable");
+	});
 });
 describe("explicit SQLite import of the retired file store (A1)", () => {
 	async function runMigration(

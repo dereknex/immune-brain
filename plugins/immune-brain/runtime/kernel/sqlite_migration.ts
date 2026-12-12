@@ -46,6 +46,7 @@ import {
 	STATE_RELATIVE,
 	auditTaskRecordPath,
 	auditTerminalProofPath,
+	withReadOnlySqlite,
 } from "./storage_paths";
 import {
 	classifyStoreFile,
@@ -636,8 +637,7 @@ function verifyCandidateStore(root: string, tasks: LegacyTask[]): void {
 	// Schema version and worktree binding are verified before any row compare, so
 	// a candidate built for another worktree can never be published here.
 	verifyStoreFile(root, target);
-	const db = new DatabaseSync(target, { readOnly: true });
-	try {
+	withReadOnlySqlite(target, (db) => {
 		const rows = db
 			.prepare("SELECT run_id, task_id, state, record_json, terminal_proof_json, intent_content_hash, claim_status, audit_exported_at FROM runs")
 			.all() as Array<Record<string, unknown>>;
@@ -662,9 +662,7 @@ function verifyCandidateStore(root: string, tasks: LegacyTask[]): void {
 		const workspace = db.prepare("SELECT current_run_id FROM workspace WHERE id = 1").get() as Record<string, unknown> | undefined;
 		if (!workspace) throw new Error("candidate store has no workspace row");
 		if (workspace.current_run_id !== null) throw new Error("candidate store claims a current run");
-	} finally {
-		db.close();
-	}
+	});
 }
 
 /**
@@ -742,11 +740,6 @@ function coreLiveLegacyOwnerReason(root: string): string | null {
 	return null;
 }
 
-/** Open the published store read-only for a recovery check. */
-function openPublishedStore(root: string, canonical: string): DatabaseSync {
-	return new DatabaseSync(canonical, { readOnly: true });
-}
-
 function publishedRow(db: DatabaseSync, taskId: string): Record<string, unknown> | null {
 	const row = db
 		.prepare("SELECT run_id, state, record_json, terminal_proof_json, intent_content_hash FROM runs WHERE task_id = ?")
@@ -760,9 +753,8 @@ function publishedRow(db: DatabaseSync, taskId: string): Record<string, unknown>
  * removed part of them, and every survivor must still be exactly the authority
  * the store published.
  */
-function verifyPublishedRows(root: string, canonical: string, tasks: LegacyTask[]): void {
-	const db = openPublishedStore(root, canonical);
-	try {
+function verifyPublishedRows(_root: string, canonical: string, tasks: LegacyTask[]): void {
+	withReadOnlySqlite(canonical, (db) => {
 		for (const task of tasks) {
 			const row = publishedRow(db, task.taskId);
 			if (!row) throw new Error(`the surviving legacy task ${task.taskId} is not part of the published import`);
@@ -772,9 +764,7 @@ function verifyPublishedRows(root: string, canonical: string, tasks: LegacyTask[
 			if (row.intent_content_hash !== task.recordHash) throw new Error(`the surviving legacy task ${task.taskId} differs from the published record hash`);
 			if (String(row.terminal_proof_json) !== task.proofJson) throw new Error(`the surviving legacy task ${task.taskId} differs from the published proof`);
 		}
-	} finally {
-		db.close();
-	}
+	});
 }
 
 interface OrphanProof {
@@ -825,8 +815,7 @@ function collectOrphanProofs(root: string): OrphanProof[] {
  */
 function retireOrphanProofs(root: string, canonical: string, orphans: OrphanProof[]): void {
 	if (orphans.length === 0) return;
-	const db = openPublishedStore(root, canonical);
-	try {
+	withReadOnlySqlite(canonical, (db) => {
 		for (const orphan of orphans) {
 			const row = publishedRow(db, orphan.taskId);
 			if (!row || String(row.terminal_proof_json) !== orphan.proofJson) continue;
@@ -835,9 +824,7 @@ function retireOrphanProofs(root: string, canonical: string, orphans: OrphanProo
 				throw new Error(`${orphan.evidence} does not hold the committed bytes of the orphan proof; refusing to retire it`);
 			rmSync(orphan.path, { force: true });
 		}
-	} finally {
-		db.close();
-	}
+	});
 }
 
 /**

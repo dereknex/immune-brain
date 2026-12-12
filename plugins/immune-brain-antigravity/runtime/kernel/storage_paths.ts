@@ -17,6 +17,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	constants as FS_CONSTANTS,
+	existsSync,
 	lstatSync,
 	openSync,
 	readFileSync,
@@ -579,6 +580,44 @@ function readStoreMeta(db: DatabaseSync, key: string): string | null {
 	return row && typeof row.value === "string" ? row.value : null;
 }
 
+const READONLY_WAL_OPEN_ERROR = /unable to open database file|CANTOPEN|readonly/i;
+
+function closeSqliteQuietly(db: DatabaseSync | null): void {
+	if (!db) return;
+	try {
+		db.close();
+	} catch {
+		// The connection is already closed.
+	}
+}
+
+/**
+ * Run a read-only SQLite inspection on an existing database file.
+ *
+ * A cleanly closed WAL database keeps no `-shm` file, and a read-only
+ * connection (notably under Bun's `node:sqlite`) cannot rebuild it. When that
+ * happens on an existing file, fall back to a `query_only` plain connection so
+ * SQLite can materialize its journal state without writing authority.
+ */
+export function withReadOnlySqlite<T>(path: string, operation: (db: DatabaseSync) => T): T {
+	let db: DatabaseSync | null = null;
+	try {
+		db = new DatabaseSync(path, { readOnly: true });
+		return operation(db);
+	} catch (error) {
+		closeSqliteQuietly(db);
+		db = null;
+		const message = error instanceof Error ? error.message : String(error);
+		if (!READONLY_WAL_OPEN_ERROR.test(message) || !existsSync(path)) throw error;
+		db = new DatabaseSync(path);
+		db.exec("PRAGMA busy_timeout = 5000");
+		db.exec("PRAGMA query_only = ON");
+		return operation(db);
+	} finally {
+		closeSqliteQuietly(db);
+	}
+}
+
 /**
  * SQLite authority store facts: presence plus schema/binding validity. The
  * inspector stays read-only and never repairs; an incompatible or foreign
@@ -589,36 +628,30 @@ function readKernelStoreFacts(root: string): { present: boolean; reason: string 
 	if (status === "absent") return { present: false, reason: null };
 	if (status !== "file")
 		return { present: true, reason: `${KERNEL_DB_RELATIVE} is ${status}` };
-	let db: DatabaseSync | null = null;
 	try {
-		db = new DatabaseSync(resolve(root, KERNEL_DB_RELATIVE), { readOnly: true });
-		const version = readStoreMeta(db, "schema_version");
-		if (version !== String(KERNEL_STORE_SCHEMA_VERSION))
-			return {
-				present: true,
-				reason: `kernel store schema version ${version ?? "missing"} is incompatible with this runtime (${KERNEL_STORE_SCHEMA_VERSION})`,
-			};
-		const workspaceId = readStoreMeta(db, "workspace_id");
-		const binding = readStoreMeta(db, "workspace_binding");
-		if (!workspaceId || !binding)
-			return { present: true, reason: "kernel store identity metadata is missing" };
-		if (kernelStoreBindingDigest(realpathSync(root), workspaceId) !== binding)
-			return {
-				present: true,
-				reason: "kernel store belongs to a different worktree; restore it into its binding worktree or run the supported rebinding",
-			};
-		return { present: true, reason: null };
+		return withReadOnlySqlite(resolve(root, KERNEL_DB_RELATIVE), (db) => {
+			const version = readStoreMeta(db, "schema_version");
+			if (version !== String(KERNEL_STORE_SCHEMA_VERSION))
+				return {
+					present: true,
+					reason: `kernel store schema version ${version ?? "missing"} is incompatible with this runtime (${KERNEL_STORE_SCHEMA_VERSION})`,
+				};
+			const workspaceId = readStoreMeta(db, "workspace_id");
+			const binding = readStoreMeta(db, "workspace_binding");
+			if (!workspaceId || !binding)
+				return { present: true, reason: "kernel store identity metadata is missing" };
+			if (kernelStoreBindingDigest(realpathSync(root), workspaceId) !== binding)
+				return {
+					present: true,
+					reason: "kernel store belongs to a different worktree; restore it into its binding worktree or run the supported rebinding",
+				};
+			return { present: true, reason: null };
+		});
 	} catch (error) {
 		return {
 			present: true,
 			reason: `kernel store is unreadable: ${error instanceof Error ? error.message : String(error)}`,
 		};
-	} finally {
-		try {
-			db?.close();
-		} catch {
-			// The connection is already closed.
-		}
 	}
 }
 
@@ -800,6 +833,7 @@ export function inspectStorageLayout(root: string): StorageLayoutInspection {
 				pending_marker: null,
 				dirty_affected_paths: dirty ?? [],
 				reason: store.reason,
+				blocking_path: KERNEL_DB_RELATIVE,
 			});
 		}
 		if (storeConflictAuthority) {

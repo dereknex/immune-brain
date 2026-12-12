@@ -38,6 +38,7 @@ import {
 	KERNEL_STORE_SCHEMA_VERSION,
 	kernelStoreBindingDigest,
 	kernelStoreIdentityPath,
+	withReadOnlySqlite,
 } from "./storage_paths";
 
 export { KERNEL_STORE_SCHEMA_VERSION };
@@ -473,9 +474,26 @@ export function verifyStoreFile(root: string, path: string): void {
 	const canonical = canonicalRoot(root);
 	const resolved = resolve(path);
 	assertSafeStoreTarget(canonical, resolved);
-	const db = openStoreFile(canonical, resolved, { readOnly: true });
-	if (!db) throw new KernelStoreSecurityError(`store file is missing: ${path}`);
-	db.close();
+	if (!existsSync(resolved))
+		throw new KernelStoreSecurityError(`store file is missing: ${path}`);
+	let initialized = false;
+	try {
+		initialized = withReadOnlySqlite(resolved, (db) => {
+			applyPragmas(db, DEFAULT_BUSY_TIMEOUT_MS, false);
+			assertSchema(db, canonical);
+			return (
+				(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='store_meta'").get() as
+					| { name?: unknown }
+					| undefined) !== undefined
+			);
+		});
+	} catch (error) {
+		if (error instanceof KernelStoreSecurityError) throw error;
+		throw new KernelStoreSecurityError(
+			`kernel store could not be opened at ${KERNEL_DB_RELATIVE}: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+	if (!initialized) throw new KernelStoreSecurityError(`store file is missing: ${path}`);
 }
 
 /**
@@ -490,23 +508,18 @@ export function classifyStoreFile(root: string, path: string): "uninitialized" |
 	const canonical = canonicalRoot(root);
 	const resolved = resolve(path);
 	assertSafeStoreTarget(canonical, resolved);
-	let db: DatabaseSync;
+	if (!existsSync(resolved)) return "uninitialized";
 	try {
-		db = new DatabaseSync(resolved, { readOnly: true });
+		return withReadOnlySqlite(resolved, (db) => {
+			const rows = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name?: unknown }>;
+			if (!new Set(rows.map((row) => String(row.name))).has("store_meta")) return "uninitialized";
+			const workspaceId = readMeta(db, "workspace_id");
+			const binding = readMeta(db, "workspace_binding");
+			if (!workspaceId || !binding) return "uninitialized";
+			return workspaceBinding(canonical, workspaceId) === binding ? "binding_ok" : "foreign";
+		});
 	} catch {
 		return "uninitialized";
-	}
-	try {
-		const rows = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name?: unknown }>;
-		if (!new Set(rows.map((row) => String(row.name))).has("store_meta")) return "uninitialized";
-		const workspaceId = readMeta(db, "workspace_id");
-		const binding = readMeta(db, "workspace_binding");
-		if (!workspaceId || !binding) return "uninitialized";
-		return workspaceBinding(canonical, workspaceId) === binding ? "binding_ok" : "foreign";
-	} catch {
-		return "uninitialized";
-	} finally {
-		db.close();
 	}
 }
 
