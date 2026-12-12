@@ -1,5 +1,11 @@
 # Changelog
 
+## 12.3.2
+
+### Patch Changes
+
+- [`91f7d62`](https://github.com/dereknex/immune-brain/commit/91f7d62f1b70979e57600bba5570f363bb2952ac) - Fix false `layout_not_ready` ("kernel store is unreadable: unable to open database file") failures when inspecting or verifying a cleanly closed WAL-mode `.imm/state/kernel.sqlite` with no `-shm` sidecar under Bun's `node:sqlite`: share a `withReadOnlySqlite()` helper across `readKernelStoreFacts`, `verifyStoreFile`, `classifyStoreFile`, and migration store verification that falls back to a `PRAGMA query_only = ON` connection when `{ readOnly: true }` cannot materialize WAL journal state, and include `blocking_path: ".imm/state/kernel.sqlite"` when the store is genuinely unreadable or misbound.
+
 ## 12.3.1
 
 ### Patch Changes
