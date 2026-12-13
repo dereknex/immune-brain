@@ -7,7 +7,7 @@ import { afterAll, describe, expect, mock, setDefaultTimeout, spyOn, test } from
 // run 3-4s interactively, so bun's 5s default makes them flake under load (a CI
 // runner or the Kernel QA environment). Bound them explicitly instead.
 setDefaultTimeout(60_000);
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync, rmSync, existsSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync, rmSync, existsSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -25,6 +25,7 @@ import { createMutationAuthorityCapabilityForTest } from "./fixtures/mutation-au
 import { readTaskRecordRaw } from "../plugins/immune-brain/runtime/kernel/storage";
 import { writePersistedSerialInitiative } from "../plugins/immune-brain/runtime/host-core/runtime_base";
 import { PLUGIN_VERSION } from "../plugins/immune-brain/runtime/plugin_version";
+import { watchBundleIdentity } from "../plugins/immune-brain/runtime/plugin_source_skew";
 import { createMcpRuntime } from "../plugins/immune-brain/runtime/claude/mcp_server";
 import { captureReviewFacts, type ReviewFacts } from "../plugins/immune-brain/.pi-extension/pi-canary-review-bundle";
 import { snapshotDigest, type SnapshotDescriptor } from "../plugins/immune-brain/.pi-extension/pi-canary-assurance-progression.ts";
@@ -1660,5 +1661,138 @@ async function capturedToolFailure(promise: Promise<unknown>): Promise<Record<st
 			},
 		);
 		expect(cancelled).toBe("cancel");
+	});
+
+	test("status omits task_id cleanly, surfaces preflight storage_layout, risk_floor, local_intents, and kernel_cli_path, and fails fast on unreadable layout", async () => {
+		const root = mkdtempSync(join(tmpdir(), "pi-status-preflight-"));
+		try {
+			execFileSync("git", ["init", "-q", "-b", "main"], { cwd: root });
+			execFileSync("git", ["config", "user.name", "Test"], { cwd: root });
+			execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: root });
+			writeFileSync(join(root, ".gitignore"), ".imm/\n");
+			execFileSync("git", ["add", ".gitignore"], { cwd: root });
+			execFileSync("git", ["commit", "-qm", "init"], { cwd: root });
+			mkdirSync(join(root, ".imm", "state", "intents"), { recursive: true });
+			writeFileSync(
+				join(root, ".imm", "state", "intents", "settings-redesign-1651.intent.json"),
+				JSON.stringify({ task_id: "settings-redesign-1651" }),
+			);
+			// Symlinks under .imm/state/intents/ must be skipped, never followed.
+			const outside = join(root, "outside.json");
+			writeFileSync(outside, JSON.stringify({ task_id: "escaped-task" }));
+			symlinkSync(outside, join(root, ".imm", "state", "intents", "escaped.intent.json"));
+
+			const { tools } = loadSurface();
+			const kernel = tools.find((tool) => tool.name === "imm_kernel_canary")!;
+			expect(Check(kernel.parameters as never, { action: { op: "status" } })).toBe(true);
+
+			const ui = makeUI();
+			const ctx = makeCtx(root, ui);
+			const idleResult = await kernel.execute("status-idle", { action: { op: "status" } }, undefined, undefined, ctx);
+			const idle = JSON.parse(idleResult.content[0].text);
+			expect(idle.plugin_version).toBe(PLUGIN_VERSION);
+			expect(idle.task_id).toBeNull();
+			expect(idle.active_task).toBeNull();
+			expect(idle.storage_layout).toEqual({ layout: "ready" });
+			expect(idle.risk_floor).toEqual({ present: false, path: RISK_FLOOR_DECLARATION_PATH });
+			expect(idle.local_intents).toEqual([
+				{ task_id: "settings-redesign-1651", path: ".imm/state/intents/settings-redesign-1651.intent.json" },
+			]);
+			expect(typeof idle.kernel_cli_path).toBe("string");
+			expect(idle.kernel_cli_path.endsWith("/bin/imm-kernel")).toBe(true);
+			expect(idle.blocked_by).toBeUndefined();
+
+			// A corrupted/unreadable kernel.sqlite fails fast directly on status
+			// (even with an explicit task_id) without attempting projection.
+			writeFileSync(join(root, ".imm", "state", "kernel.sqlite"), "not a valid sqlite database");
+			const brokenResult = await kernel.execute("status-broken", { task_id: "explicit-task", action: { op: "status" } }, undefined, undefined, ctx);
+			const broken = JSON.parse(brokenResult.content[0].text);
+			expect(broken.blocked_by).toBe("layout_not_ready");
+			expect(broken.projection_error).toBeUndefined();
+			expect(broken.storage_layout.layout).toBe("invalid");
+			expect(broken.storage_layout.blocking_path).toBe(".imm/state/kernel.sqlite");
+			expect(broken.recovery_action).toContain(".imm/state/kernel.sqlite");
+			expect(broken.warnings).toContainEqual(expect.objectContaining({ code: "layout_not_ready" }));
+
+			// Slug-only enroll must still enforce tui_required and layout_not_ready
+			// ahead of Initiative slug resolution.
+			let nonTuiErr = "";
+			try {
+				await kernel.execute("slug-non-tui", { action: { op: "enroll", initiative_slug: "missing-init" } }, undefined, undefined, makeCtx(root, makeUI(), "rpc"));
+			} catch (error) {
+				nonTuiErr = error instanceof Error ? error.message : String(error);
+			}
+			expect(JSON.parse(nonTuiErr).code).toBe("tui_required");
+
+			let brokenSlugErr = "";
+			try {
+				await kernel.execute("slug-broken-layout", { action: { op: "enroll", initiative_slug: "missing-init" } }, undefined, undefined, ctx);
+			} catch (error) {
+				brokenSlugErr = error instanceof Error ? error.message : String(error);
+			}
+			expect(JSON.parse(brokenSlugErr).code).toBe("layout_not_ready");
+
+			// On an enrolled workspace, status without task_id resolves the active task automatically.
+			const enrolledRoot = makeEnrolledRoot();
+			try {
+				const activeRes = await kernel.execute("status-active", { action: { op: "status" } }, undefined, undefined, makeCtx(enrolledRoot, makeUI()));
+				const active = JSON.parse(activeRes.content[0].text);
+				expect(active.task_id).toBe(TASK);
+				expect(active.active_task).toBe(TASK);
+				expect(active.lifecycle).toBe("active");
+				expect(active.storage_layout).toEqual({ layout: "ready" });
+			} finally {
+				rmSync(enrolledRoot, { recursive: true, force: true });
+			}
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("stale Pi extension bundle surfaces blocked_by plugin_bundle_stale on status and refuses enroll before touching Kernel state", async () => {
+		const root = mkdtempSync(join(tmpdir(), "pi-bundle-stale-"));
+		try {
+			execFileSync("git", ["init", "-q", "-b", "main"], { cwd: root });
+			execFileSync("git", ["config", "user.name", "Test"], { cwd: root });
+			execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: root });
+			writeFileSync(join(root, ".gitignore"), ".imm/\n");
+			execFileSync("git", ["add", ".gitignore"], { cwd: root });
+			execFileSync("git", ["commit", "-qm", "init"], { cwd: root });
+
+			const bundlePath = join(root, "imm-canary-work.ts");
+			const initialBytes = "// build 1\n";
+			writeFileSync(bundlePath, initialBytes);
+			const expectedPrefix = createHash("sha256").update(initialBytes).digest("hex").slice(0, 12);
+			const { tools } = loadSurface({
+				bundleIdentity: watchBundleIdentity(bundlePath),
+			});
+			const kernel = tools.find((tool) => tool.name === "imm_kernel_canary")!;
+			const ctx = makeCtx(root, makeUI());
+
+			const freshStatus = JSON.parse((await kernel.execute("s1", { action: { op: "status" } }, undefined, undefined, ctx)).content[0].text);
+			expect(freshStatus.blocked_by).toBeUndefined();
+			expect(freshStatus.loaded_bundle).toEqual({ path: bundlePath, sha256_prefix: expectedPrefix });
+
+			// Exercise the real file watcher via an actual on-disk update.
+			writeFileSync(bundlePath, "// build 2 — updated on disk after extension startup\n");
+			const staleStatus = JSON.parse((await kernel.execute("s2", { action: { op: "status" } }, undefined, undefined, ctx)).content[0].text);
+			expect(staleStatus.blocked_by).toBe("plugin_bundle_stale");
+			expect(staleStatus.recovery_action).toContain("/reload");
+			expect(staleStatus.warnings).toContainEqual(expect.objectContaining({ code: "plugin_bundle_stale", paths: [bundlePath] }));
+
+			let enrollError: string | null = null;
+			try {
+				await kernel.execute("e1", { task_id: "any-task", action: { op: "enroll" } }, undefined, undefined, ctx);
+			} catch (error) {
+				enrollError = error instanceof Error ? error.message : String(error);
+			}
+			expect(enrollError).not.toBeNull();
+			const parsed = JSON.parse(enrollError!);
+			expect(parsed.code).toBe("plugin_bundle_stale");
+			expect(parsed.next_action).toContain("/reload");
+			expect(existsSync(join(root, ".imm", "state", "kernel.sqlite"))).toBe(false);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 });

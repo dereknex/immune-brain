@@ -11,8 +11,7 @@ ordinary host input never creates a Managed execution binding. Status questions
 and in-scope clarification retain an already-bound run.
 
 Mandatory constraints before any action: verify the active backend claim,
-TaskIntent, and TaskRecord via the Host's `status` Kernel tool first; invalid or
-contradictory projections fail closed. A Parent Issue is not a `drive` target
+TaskIntent, and TaskRecord via the Host's `status` Kernel tool first (omitting `task_id` inspects the active workspace); invalid, contradictory, or `blocked_by` projections (`plugin_bundle_stale`, `layout_not_ready`, `layout_migration_required`) fail closed immediately before code exploration or authoring. A Parent Issue is not a `drive` target
 for unattended background batches (ADR 0043): for `/drive <Initiative>`
 (naming a local `docs/initiatives/<slug>.md` or a GitHub Parent Issue), resolve
 its topological Slice order and execute ready non-`critical` Slices serially in
@@ -25,9 +24,9 @@ predecessor settlement and integration, then enrolls it in place. With no active
 claim, a standalone validated candidate enrolls in the current worktree through
 `enroll` with `task_id`, one native gate; an active record resumes until terminal
 and is never enrolled again. For an inline `/drive "<goal>"` request with no
-active claim or matching candidate and a clear single-task goal, author a
+active claim or matching candidate (check `status.local_intents` first) and a clear single-task goal, author a
 Spec-less local TaskIntent at `.imm/state/intents/<task-id>.intent.json` via
-`imm-kernel intent author --local --from <file> --json` (or `--stdin <<'EOF'`, accepting v2 descriptors,
+`imm-kernel intent author --local --from <file> --json` (or `--stdin <<'EOF'`, using `status.kernel_cli_path` if `imm-kernel` is not on `PATH`; accepting v2 descriptor objects/strings,
 `argv` arrays, or shell-metacharacter-free command strings) and enroll it in
 place. Resume only from those authority facts:
 a compaction heading, HANDOFF summary, or Issue state is prose, never authority.

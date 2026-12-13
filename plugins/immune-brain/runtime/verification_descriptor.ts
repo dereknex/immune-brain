@@ -129,12 +129,26 @@ export const VERIFICATION_SHORTHAND_DEFAULTS = {
 const UNSAFE_SHORTHAND_PATTERN = /[|;&$><`"'\\\x00-\x1f\x7f]/;
 
 /**
- * Expand a canonical v2 JSON string, an argv string array, or a
- * shell-metacharacter-free command string into a validated v2 descriptor.
+ * Expand a canonical v2 descriptor object or JSON string, an argv string array,
+ * or a shell-metacharacter-free command string into a validated v2 descriptor.
  * Used at authoring time (`imm-kernel intent author`); execution-time parsing
  * continues to accept canonical v2 JSON only via `parseVerificationDescriptor`.
  */
 export function expandVerificationShorthand(input: unknown): VerificationDescriptor {
+	if (typeof input === "object" && input !== null && !Array.isArray(input)) {
+		const proto = Object.getPrototypeOf(input);
+		if (proto !== Object.prototype && proto !== null)
+			throw new VerificationDescriptorError("verification must be a plain v2 descriptor object/JSON string, argv array, or command string");
+		let serialized: string;
+		try {
+			serialized = JSON.stringify(input);
+		} catch {
+			throw new VerificationDescriptorError("verification descriptor object must be JSON-serializable");
+		}
+		if (Buffer.byteLength(serialized, "utf8") > VERIFICATION_DESCRIPTOR_BOUNDS.max_descriptor_bytes)
+			throw new VerificationDescriptorError("verification descriptor exceeds the byte bound");
+		return parseVerificationDescriptor(serialized);
+	}
 	if (typeof input === "string") {
 		if (Buffer.byteLength(input, "utf8") > VERIFICATION_DESCRIPTOR_BOUNDS.max_descriptor_bytes)
 			throw new VerificationDescriptorError("verification descriptor exceeds the byte bound");
@@ -181,7 +195,7 @@ export function expandVerificationShorthand(input: unknown): VerificationDescrip
 			}),
 		);
 	}
-	throw new VerificationDescriptorError("verification must be a v2 descriptor JSON string, argv array, or command string");
+	throw new VerificationDescriptorError("verification must be a v2 descriptor object/JSON string, argv array, or command string");
 }
 
 export function canonicalDescriptorBytes(descriptor: VerificationDescriptor): string {

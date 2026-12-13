@@ -16,7 +16,7 @@
 
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stdin, stdout } from "node:process";
 import type { Readable, Writable } from "node:stream";
@@ -35,6 +35,7 @@ import { deliveryOf, type AssuranceCoordinatorPorts } from "../assurance/coordin
 import type { VerdictAuthority } from "../assurance/verdict_authority";
 import type { SettleCommitResult } from "../assurance/workflow_autocommit";
 import { readSettledTaskEvidence } from "../kernel/storage";
+import { inspectStorageLayout, listLocalCandidateIntents, statusLayoutPreflight } from "../kernel/storage_paths";
 import { writeSlotResult } from "../session_result_slot";
 import { watchBundleIdentity, type BundleIdentityWatch } from "../plugin_source_skew";
 import { parseReworkChoice, reworkExitLines, type ReworkChoice } from "../kernel/assurance_projection";
@@ -430,6 +431,8 @@ export function createMcpRuntime(profile: McpHostProfile, options: McpRuntimeOpt
 	// changes, authority calls refuse with a reconnect action instead of failing
 	// later as an unrelated refusal such as run_entry_required.
 	const bundle = options.bundleIdentity ?? watchBundleIdentity(profile.bundlePath);
+	const kernelCliCandidate = resolve(dirname(profile.bundlePath), "../../bin/imm-kernel");
+	const kernelCliPath = existsSync(kernelCliCandidate) ? kernelCliCandidate : null;
 	const staleBundleMessage = () => `this MCP server started from ${bundle.path}, which changed on disk after startup; it still runs the old bundle`;
 	const consumeAdmission = options.consumePhaseAdmission ?? ((toolCallId: string, operation: GatedTool) => profile.consumePhaseAdmission(toolCallId, operation));
 	// The environment version fallback stays disabled on this connection: these
@@ -534,18 +537,24 @@ export function createMcpRuntime(profile: McpHostProfile, options: McpRuntimeOpt
 			if (name === "status") {
 				refuseSuppliedAuthority(args);
 				const explicitTaskId = typeof args.task_id === "string" ? args.task_id.trim() : "";
-				const activeTaskId = explicitTaskId ? null : runtime.resolveActiveTaskId();
+				const layoutPreflight = statusLayoutPreflight(await inspectStorageLayout(workspace));
+				const localIntents = listLocalCandidateIntents(workspace);
+				const activeTaskId = layoutPreflight.blocked_by || explicitTaskId ? null : runtime.resolveActiveTaskId();
 				const targetTaskId = explicitTaskId || activeTaskId;
-				const baseResult = targetTaskId
+				const baseResult = !layoutPreflight.blocked_by && targetTaskId
 					? await runtime.status(targetTaskId)
 					: {
 							contract: "assurance_kernel/assurance_projection/v1",
-							task_id: null,
+							task_id: explicitTaskId || null,
 							active_task: null,
 							error: null,
 							claim: null,
 							projection: null,
 						};
+				const baseWarnings = deduplicateWarnings([
+					...("warnings" in baseResult && Array.isArray(baseResult.warnings) ? baseResult.warnings : []),
+					...layoutPreflight.warnings,
+				]);
 				const result = compactStatusResult({
 					plugin_version: PLUGIN_VERSION,
 					...baseResult,
@@ -554,17 +563,30 @@ export function createMcpRuntime(profile: McpHostProfile, options: McpRuntimeOpt
 						present: existsSync(join(workspace, RISK_FLOOR_DECLARATION_PATH)),
 						path: RISK_FLOOR_DECLARATION_PATH,
 					},
+					storage_layout: layoutPreflight.storage_layout,
+					local_intents: localIntents,
+					...(kernelCliPath ? { kernel_cli_path: kernelCliPath } : {}),
 					loaded_bundle: { path: bundle.path, sha256_prefix: bundle.sha256?.slice(0, 12) ?? null },
+					...(baseWarnings.length > 0 ? { warnings: baseWarnings } : {}),
 				});
-				if (!bundle.stale()) return result;
-				const warnings = deduplicateWarnings(result.warnings);
-				const recoveryAction = "reconnect the immune-brain MCP server (/mcp, then reconnect immune-brain) so it loads the current bundle, then retry in the current Host";
-				return {
-					...result,
-					blocked_by: "plugin_bundle_stale",
-					recovery_action: recoveryAction,
-					warnings: [...warnings, { code: "plugin_bundle_stale", paths: [bundle.path], message: `${staleBundleMessage()}; authority calls refuse until the immune-brain MCP server is reconnected` }],
-				};
+				if (bundle.stale()) {
+					const warnings = deduplicateWarnings(result.warnings);
+					const recoveryAction = "reconnect the immune-brain MCP server (/mcp, then reconnect immune-brain) so it loads the current bundle, then retry in the current Host";
+					return {
+						...result,
+						blocked_by: "plugin_bundle_stale",
+						recovery_action: recoveryAction,
+						warnings: [...warnings, { code: "plugin_bundle_stale", paths: [bundle.path], message: `${staleBundleMessage()}; authority calls refuse until the immune-brain MCP server is reconnected` }],
+					};
+				}
+				if (layoutPreflight.blocked_by) {
+					return {
+						...result,
+						blocked_by: layoutPreflight.blocked_by,
+						recovery_action: layoutPreflight.recovery_action,
+					};
+				}
+				return result;
 			}
 			// Enrollment accepts task_id, or initiative_slug alone (auto-resolving the first queued Slice).
 			if (name === "enroll") {

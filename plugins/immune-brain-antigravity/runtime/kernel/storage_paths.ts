@@ -952,3 +952,103 @@ function assertNewLayoutRootsSafe(root: string): string | null {
 	}
 	return null;
 }
+
+export interface LocalCandidateIntentSummary {
+	task_id: string;
+	path: string;
+}
+
+const MAX_LOCAL_INTENT_PREVIEW_BYTES = 65_536;
+
+/**
+ * Read-only listing of Spec-less local TaskIntent candidates under
+ * `.imm/state/intents/*.intent.json`, surfaced on `status` so follow-up `/drive`
+ * runs discover and reuse an existing candidate instead of re-authoring.
+ */
+export function listLocalCandidateIntents(root: string): LocalCandidateIntentSummary[] {
+	const dir = resolve(root, LOCAL_INTENTS_RELATIVE);
+	if (!existsSync(dir)) return [];
+	let entries: string[];
+	try {
+		const dirStat = lstatSync(dir);
+		if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return [];
+		entries = readdirSync(dir);
+	} catch {
+		return [];
+	}
+	const results: LocalCandidateIntentSummary[] = [];
+	for (const name of entries) {
+		if (!name.endsWith(".intent.json")) continue;
+		const fullPath = resolve(dir, name);
+		let size: number;
+		try {
+			const stat = lstatSync(fullPath);
+			if (stat.isSymbolicLink() || !stat.isFile()) continue;
+			size = stat.size;
+		} catch {
+			continue;
+		}
+		const rel = `${LOCAL_INTENTS_RELATIVE}/${name}`;
+		let taskId = name.slice(0, -".intent.json".length);
+		if (size <= MAX_LOCAL_INTENT_PREVIEW_BYTES) {
+			try {
+				const parsed = JSON.parse(readFileSync(fullPath, "utf8")) as { task_id?: unknown };
+				if (typeof parsed?.task_id === "string" && parsed.task_id.trim()) taskId = parsed.task_id.trim();
+			} catch {
+				// Fallback to filename stem so even malformed local drafts remain visible.
+			}
+		}
+		results.push({ task_id: taskId, path: rel });
+	}
+	return results.sort((a, b) => a.task_id.localeCompare(b.task_id) || a.path.localeCompare(b.path));
+}
+
+export interface StatusLayoutPreflight {
+	storage_layout: {
+		layout: StorageLayoutStatus;
+		reason?: string;
+		blocking_path?: string;
+	};
+	blocked_by?: "layout_not_ready" | "layout_migration_required";
+	recovery_action?: string;
+	warnings: Array<{ code: string; paths: string[]; message: string }>;
+}
+
+/**
+ * Read-only storage-layout summary for `status` so Hosts fail fast on blocked
+ * layouts before spending turns exploring or authoring an Intent.
+ */
+export function statusLayoutPreflight(inspection: StorageLayoutInspection): StatusLayoutPreflight {
+	const storage_layout = {
+		layout: inspection.layout,
+		...(inspection.reason ? { reason: inspection.reason } : {}),
+		...(inspection.blocking_path ? { blocking_path: inspection.blocking_path } : {}),
+	};
+	const warnings: Array<{ code: string; paths: string[]; message: string }> = [];
+	for (const path of inspection.unrecognized_paths ?? []) {
+		warnings.push({
+			code: "unrecognized_state_entry",
+			paths: [path],
+			message: `${path} is not recognized Kernel state; it was left in place and does not block`,
+		});
+	}
+	if (inspection.layout === "ready") return { storage_layout, warnings };
+	if (inspection.layout === "migration_required" || inspection.layout === "recovery_required") {
+		const recovery_action = "run imm-kernel migrate --storage-layout (or trigger a Kernel mutation to migrate), commit the affected migration diff, then retry in the current Host";
+		warnings.push({
+			code: "layout_migration_required",
+			paths: inspection.dirty_affected_paths,
+			message: `storage layout (${inspection.layout}): ${inspection.reason ?? "migration required"}`,
+		});
+		return { storage_layout, blocked_by: "layout_migration_required", recovery_action, warnings };
+	}
+	const recovery_action = inspection.blocking_path
+		? `${inspection.blocking_path} is Kernel-owned or a known .imm/state entry: do not move or delete it; inspect and repair that entry in place, then retry`
+		: "resolve the reported storage layout condition, then retry";
+	warnings.push({
+		code: "layout_not_ready",
+		paths: inspection.blocking_path ? [inspection.blocking_path] : [],
+		message: `storage layout (${inspection.layout}): ${inspection.reason ?? "storage layout is not ready"}`,
+	});
+	return { storage_layout, blocked_by: "layout_not_ready", recovery_action, warnings };
+}

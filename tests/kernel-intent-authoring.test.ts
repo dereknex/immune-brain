@@ -24,6 +24,7 @@ import { runKernelCommand } from "../plugins/immune-brain/runtime/commands/kerne
 import { StdinInputError, readBoundedStdin } from "../plugins/immune-brain/runtime/commands/kernel_core";
 import { INTENT_MAX_BYTES, parseTaskIntentV1 } from "../plugins/immune-brain/runtime/kernel/intent";
 import { policyV1CanonicalBytes } from "../plugins/immune-brain/runtime/managed_task_routing_policy";
+import { intentAuthorHelp } from "../plugins/immune-brain/runtime/v4_runtime";
 
 const roots: string[] = [];
 
@@ -350,6 +351,15 @@ describe("imm-kernel intent author", () => {
 					acceptance: [
 						{ id: "A1", assertion: "cmd shorthand", verification: "bun test tests/fixture.test.ts" },
 						{ id: "A2", assertion: "argv shorthand", verification: ["bun", "test", "tests/other.test.ts"] },
+						{
+							id: "A3",
+							assertion: "v2 object descriptor",
+							verification: {
+								contract: "assurance_kernel/verification_descriptor/v2",
+								command: { executable: "bun", argv: ["test", "tests/obj.test.ts"], cwd: ".", timeout_ms: 120000, max_output_bytes: 65536 },
+								environment: { prepare: null, writable_paths: [] },
+							},
+						},
 					],
 				}),
 			);
@@ -365,6 +375,29 @@ describe("imm-kernel intent author", () => {
 				command: { executable: "bun", argv: ["test", "tests/other.test.ts"], cwd: ".", timeout_ms: 180000, max_output_bytes: 65536 },
 				environment: { prepare: null, writable_paths: [] },
 			});
+			expect(JSON.parse(written.acceptance[2].verification)).toEqual({
+				contract: "assurance_kernel/verification_descriptor/v2",
+				command: { executable: "bun", argv: ["test", "tests/obj.test.ts"], cwd: ".", timeout_ms: 120000, max_output_bytes: 65536 },
+				environment: { prepare: null, writable_paths: [] },
+			});
+
+			const badObject = authorArgs(
+				root,
+				["--local", "--stdin", "--json"],
+				candidate({
+					task_id: "task-bad-object-desc",
+					scope_hint: ["src/a.ts"],
+					acceptance: [{ id: "A1", assertion: "x", verification: { contract: "wrong/v1", command: { executable: "bun", argv: ["test"], cwd: ".", timeout_ms: 1000, max_output_bytes: 1024 } } }],
+				}),
+			);
+			expect(badObject.returncode).toBe(1);
+			expect(JSON.parse(badObject.stdout).error.code).toBe("intent_invalid");
+			expect(existsSync(join(root, ".imm/state/intents/task-bad-object-desc.intent.json"))).toBe(false);
+
+			const help = intentAuthorHelp();
+			expect(help).toContain("15 counted paths");
+			expect(help).toContain("scope_size_reason");
+			expect(help).toContain("JSON objects or strings");
 
 			const unsafe = authorArgs(
 				root,

@@ -2556,6 +2556,8 @@ describe("MCP host profile", () => {
 			expect(idleStatus.active_task).toBeNull();
 			expect(idleStatus.task_id).toBeNull();
 			expect(idleStatus.blocked_by).toBeUndefined();
+			expect(idleStatus.storage_layout).toEqual({ layout: "ready" });
+			expect(idleStatus.local_intents).toEqual([]);
 
 			// enroll({ initiative_slug }) without task_id resolves the first queued Slice and enrolls it.
 			const enrolled = await mcp.callTool("enroll", { initiative_slug: "s2-init" }, { toolCallId: "enroll-1", admissionId: "enroll-1" });
@@ -2592,6 +2594,17 @@ describe("MCP host profile", () => {
 			expect(typeof staleStatus.recovery_action).toBe("string");
 			expect(staleStatus.warnings).toContainEqual(expect.objectContaining({ code: "plugin_bundle_stale" }));
 			await expect(mcp.callTool("advance_assurance", { task_id: "s2-init-a" })).rejects.toThrow("bundle");
+
+			// Blocked storage layout short-circuits before projecting the task, even with an explicit task_id.
+			stale = false;
+			rmSync(join(root, ".imm", "state", "kernel.sqlite-wal"), { force: true });
+			rmSync(join(root, ".imm", "state", "kernel.sqlite-shm"), { force: true });
+			writeFileSync(join(root, ".imm", "state", "kernel.sqlite"), "corrupt sqlite bytes");
+			const brokenLayoutStatus = await mcp.callTool("status", { task_id: "s2-init-a" });
+			expect(brokenLayoutStatus.blocked_by).toBe("layout_not_ready");
+			expect(brokenLayoutStatus.error).toBeNull();
+			expect((brokenLayoutStatus.storage_layout as { layout?: string; blocking_path?: string })?.layout).toBe("invalid");
+			expect((brokenLayoutStatus.storage_layout as { blocking_path?: string })?.blocking_path).toBe(".imm/state/kernel.sqlite");
 
 			const driveDoc = readFileSync(resolve(import.meta.dir, "../plugins/immune-brain/dist/drive.md"), "utf8");
 			expect(driveDoc).toContain("plugin_bundle_stale");

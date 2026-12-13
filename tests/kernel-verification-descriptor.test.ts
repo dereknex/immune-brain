@@ -155,4 +155,21 @@ describe("shared verification descriptor parser", () => {
 			rmSync(tempRoot, { recursive: true, force: true });
 		}
 	});
+
+	test("expandVerificationShorthand rejects non-plain and cyclic objects with VerificationDescriptorError", () => {
+		const { expandVerificationShorthand, VerificationDescriptorError } =
+			require("../plugins/immune-brain/runtime/verification_descriptor");
+		class FakeDescriptor {
+			toJSON() {
+				return {
+					contract: "assurance_kernel/verification_descriptor/v2",
+					command: { executable: "bun", argv: ["test"], cwd: ".", timeout_ms: 1000, max_output_bytes: 1024 },
+				};
+			}
+		}
+		expect(() => expandVerificationShorthand(new FakeDescriptor())).toThrow(VerificationDescriptorError);
+		const cyclic: Record<string, unknown> = { contract: "assurance_kernel/verification_descriptor/v2" };
+		cyclic.self = cyclic;
+		expect(() => expandVerificationShorthand(cyclic)).toThrow(VerificationDescriptorError);
+	});
 });

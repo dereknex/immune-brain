@@ -6,6 +6,7 @@ import { buildAssuranceSnapshot } from "../runtime/assurance/verdict_authority";
 import { NativeAuthorityError, type NativeConfirmationInput, type NativeConfirmationPort, type NativeConfirmationResult } from "../runtime/host-core/interaction";
 import { type AssuranceProjectionResult, parseReworkChoice, projectAssurance, reworkExitLines } from "../runtime/kernel/assurance_projection";
 import { parseProjectTaskIntent, readTaskIntent, type ReadTaskIntentResult, withNextScope } from "../runtime/kernel/intent";
+import type { BundleIdentityWatch } from "../runtime/plugin_source_skew";
 import { readTaskRecordRaw } from "../runtime/kernel/storage";
 import type { TaskIntentV1, TaskRecord } from "../runtime/kernel/types";
 import { taskDeliveryIdentity } from "../runtime/workspace_scope";
@@ -45,6 +46,7 @@ export interface CanaryWorkExtensionDependencies {
 	reviewSoftDeadlineMs?: number;
 	reviewPreparationTimeoutMs?: number;
 	reviewSpawnTimeoutMs?: number;
+	bundleIdentity?: BundleIdentityWatch;
 }
 
 /**

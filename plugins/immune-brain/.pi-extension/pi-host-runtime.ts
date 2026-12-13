@@ -77,6 +77,14 @@ export class PiRuntime {
 		return this.runtime.status(...args);
 	}
 
+	resolveActiveTaskId(): string | null {
+		return this.runtime.resolveActiveTaskId();
+	}
+
+	resolveInitiativeFirstTaskId(initiativeSlug: string): Promise<string> {
+		return this.runtime.resolveInitiativeFirstTaskId(initiativeSlug);
+	}
+
 	async advance(
 		taskId: string,
 		signal?: AbortSignal,

@@ -9,12 +9,19 @@ import { activeTaskNotice } from "../runtime/assurance/active_task_notice";
 import { projectTaskStatus, type StatusProjectionResult } from "../runtime/assurance/coordinator";
 import { recognizePhaseEntry } from "../runtime/assurance/phase_entry";
 import { deriveAuthorizationOperation } from "../runtime/authorization_operation";
+import { resolveConfig } from "../runtime/config/layered_config";
+import { readGitIntegrationPreference } from "../runtime/git_integration_preference";
 import { NativeAuthorityError } from "../runtime/host-core/interaction";
 import { readBackendClaim } from "../runtime/kernel/backend_claim";
+import { RISK_FLOOR_DECLARATION_PATH } from "../runtime/kernel/risk_floor";
 import { readTaskRecordRaw, withKernelStoreLockForTask } from "../runtime/kernel/storage";
 import { migrateLegacyLayout } from "../runtime/kernel/storage_layout_migration";
-import { inspectStorageLayout } from "../runtime/kernel/storage_paths";
+import { inspectStorageLayout, listLocalCandidateIntents, statusLayoutPreflight } from "../runtime/kernel/storage_paths";
+import { pluginSourceSkewWarning, watchBundleIdentity, type BundleIdentityWatch } from "../runtime/plugin_source_skew";
 import { PLUGIN_VERSION } from "../runtime/plugin_version";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { renderCanaryCall, renderCanaryResult } from "./pi-canary-assurance";
 import { PiReviewHost } from "./pi-canary-assurance-progression";
 import { clearTerminalTaskRailOnInput, notifyOnce, presentTaskOverviewOverlay, presentTaskRail, presentTaskRailResult, resetInteractionPresentation, USER_ATTENTION_EVENT, type UserAttentionEventV1 } from "./pi-canary-interaction";
@@ -61,6 +68,59 @@ const TASK_INTENT_SCHEMA = Type.Object({
 
 export type { AssuranceRole } from "./pi-canary-assurance";
 
+const PI_EXTENSION_FILE = fileURLToPath(import.meta.url);
+const PI_EXTENSION_DIR = dirname(PI_EXTENSION_FILE);
+const PI_STALE_BUNDLE_RECOVERY =
+	"reload or restart Pi (/reload or restart the Pi session) so it loads the current immune-brain extension, then retry in the current Host";
+
+/**
+ * Watch both the loaded Pi extension entry and the shared runtime build proxy
+ * so updating either `.pi-extension/` or `runtime/` marks the loaded extension
+ * stale until Pi reloads.
+ */
+function defaultPiBundleIdentity(): BundleIdentityWatch {
+	const bundled = resolve(PI_EXTENSION_DIR, "../dist/claude/mcp-server.mjs");
+	const runtimeProxy = existsSync(bundled) ? bundled : resolve(PI_EXTENSION_DIR, "../runtime/plugin_version.ts");
+	const paths = [...new Set([PI_EXTENSION_FILE, runtimeProxy])];
+	const watchers = paths.map((path) => watchBundleIdentity(path));
+	let staleWatcher: BundleIdentityWatch | null = null;
+	return {
+		get path() {
+			return (staleWatcher ?? watchers[0])!.path;
+		},
+		get sha256() {
+			return (staleWatcher ?? watchers[0])!.sha256;
+		},
+		stale() {
+			if (staleWatcher) return true;
+			for (const watcher of watchers) {
+				if (watcher.stale()) {
+					staleWatcher = watcher;
+					return true;
+				}
+			}
+			return false;
+		},
+	};
+}
+
+function defaultKernelCliPath(): string | null {
+	const candidate = resolve(PI_EXTENSION_DIR, "../bin/imm-kernel");
+	return existsSync(candidate) ? candidate : null;
+}
+
+function deduplicateStatusWarnings<T extends { code?: string; message?: string; paths?: unknown }>(warnings: readonly T[]): T[] {
+	const seen = new Set<string>();
+	const out: T[] = [];
+	for (const warning of warnings) {
+		const key = `${String(warning.code ?? "")}:${String(warning.message ?? "")}:${JSON.stringify(warning.paths ?? [])}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push(warning);
+	}
+	return out;
+}
+
 export default function (
 	pi: ExtensionAPI,
 	dependencies: CanaryWorkExtensionDependencies = {},
@@ -68,6 +128,10 @@ export default function (
 	// A second copy of the plugin in this process registers nothing (C-1).
 	const claim = claimProcess(copySource(import.meta.url));
 	if (!claim.active) { announceSkippedCopy(pi as never, claim); return; }
+	const bundle = dependencies.bundleIdentity ?? defaultPiBundleIdentity();
+	const kernelCliPath = defaultKernelCliPath();
+	const staleBundleMessage = () =>
+		`this Pi extension started from ${bundle.path}, which changed on disk after startup; it still runs the old plugin build (${PLUGIN_VERSION})`;
 	// One progression per extension load, published for the batch gate to reuse.
 	// Reusing whatever instance a previous load left behind would leak another
 	// session's Review reservations into this one, so the load always replaces it.
@@ -228,7 +292,7 @@ export default function (
 			"After awaiting_user, call request_authorization directly so the host opens the single native confirmation; do not ask for chat pre-confirmation or ask the user to copy or report a command.",
 		],
 		parameters: Type.Object({
-			task_id: Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }),
+			task_id: Type.Optional(Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" })),
 			action: Type.Union([
 				Type.Object({ op: Type.Literal("status") }),
 				Type.Object({ op: Type.Literal("enroll"), initiative_slug: Type.Optional(Type.String()) }),
@@ -268,10 +332,242 @@ export default function (
 			]),
 		}),
 		prepareArguments: prepareActionArgs,
-		execute: async (toolCallId: string, params: { task_id: string; action: { op: string; initiative_slug?: string; verdict?: unknown; result?: string } }, signal: AbortSignal | undefined, onUpdate: ((update: ReturnType<typeof toolResult>) => void) | undefined, ctx: ExtensionContext) => {
-			const { task_id: taskId, action } = params;
+		execute: async (toolCallId: string, params: { task_id?: string; action: { op: string; initiative_slug?: string; verdict?: unknown; result?: string } }, signal: AbortSignal | undefined, onUpdate: ((update: ReturnType<typeof toolResult>) => void) | undefined, ctx: ExtensionContext) => {
+			const { action } = params;
+			const rawTaskId = typeof params.task_id === "string" ? params.task_id.trim() : "";
 			railContext = ctx;
 			runtime.bindWorkspace(ctx.cwd);
+			if (action.op === "status") {
+				const explicitTaskId = rawTaskId;
+				const layoutPreflight = statusLayoutPreflight(await inspectStorageLayout(ctx.cwd));
+				const localIntents = listLocalCandidateIntents(ctx.cwd);
+				const bundleStale = bundle.stale();
+				const activeTaskId = layoutPreflight.blocked_by || explicitTaskId ? null : runtime.resolveActiveTaskId();
+				const targetTaskId = explicitTaskId || activeTaskId;
+				const riskFloor = {
+					present: existsSync(join(ctx.cwd, RISK_FLOOR_DECLARATION_PATH)),
+					path: RISK_FLOOR_DECLARATION_PATH,
+				};
+				const loadedBundle = {
+					path: bundle.path,
+					sha256_prefix: bundle.sha256?.slice(0, 12) ?? null,
+				};
+				const staleWarning = bundleStale
+					? [{
+						code: "plugin_bundle_stale",
+						paths: [bundle.path],
+						message: `${staleBundleMessage()}; authority calls refuse until Pi reloads the current extension`,
+					}]
+					: [];
+				const blocked = bundleStale
+					? { blocked_by: "plugin_bundle_stale" as const, recovery_action: PI_STALE_BUNDLE_RECOVERY }
+					: layoutPreflight.blocked_by
+						? { blocked_by: layoutPreflight.blocked_by, recovery_action: layoutPreflight.recovery_action }
+						: {};
+				const commonExtras = {
+					risk_floor: riskFloor,
+					storage_layout: layoutPreflight.storage_layout,
+					local_intents: localIntents,
+					...(kernelCliPath ? { kernel_cli_path: kernelCliPath } : {}),
+					loaded_bundle: loadedBundle,
+					...blocked,
+				};
+				// Short-circuit before touching the SQLite store when storage layout is
+				// blocked or no target task exists, so a broken layout fails fast.
+				if (layoutPreflight.blocked_by || !targetTaskId) {
+					const preference = readGitIntegrationPreference(ctx.cwd);
+					const config = resolveConfig(ctx.cwd);
+					const skew = pluginSourceSkewWarning(ctx.cwd);
+					const warnings = deduplicateStatusWarnings([
+						...(skew ? [skew] : []),
+						...(preference.diagnostic ? [{ code: "invalid_git_integration", paths: preference.source ? [preference.source] : [], message: preference.diagnostic }] : []),
+						...config.diagnostics.filter((d) => d.severity === "error").map((d) => ({ code: "config_invalid", paths: [d.file], message: d.message })),
+						...layoutPreflight.warnings,
+						...staleWarning,
+					]);
+					const status = {
+						plugin_version: PLUGIN_VERSION,
+						task_id: explicitTaskId || null,
+						active_task: null,
+						run_id: null,
+						record_revision: "",
+						workspace_revision: "",
+						intent_revision: 0,
+						intent_content_hash: "",
+						diff_hash: "",
+						lifecycle: "",
+						artifact_state: "",
+						risk: "",
+						next_obligation: "none",
+						fresh_acceptance_ids: [],
+						missing_acceptance_ids: [],
+						stale_attestation_ids: [],
+						fresh_approval_kinds: [],
+						missing_approval_kinds: [],
+						blocking_finding_ids: [],
+						unresolved_user_decision_ids: [],
+						replan_required_ids: [],
+						independence_violations: [],
+						open_user_decision_count: 0,
+						completion_ready: false,
+						authorization: { state: "none", blocked: null },
+						git_integration: { mode: preference.mode, source: preference.source },
+						config,
+						...commonExtras,
+						...(warnings.length > 0 ? { warnings } : {}),
+					};
+					const details = {
+						state: "status",
+						operation: "status",
+						plugin_version: PLUGIN_VERSION,
+						lifecycle: "",
+						artifact_state: "",
+						task_state: status,
+						git_integration: status.git_integration,
+						config,
+						...commonExtras,
+						...(warnings.length > 0 ? { warnings } : {}),
+						result: blocked.blocked_by ? `blocked: ${blocked.blocked_by}` : "no active workspace task",
+						next_action: blocked.recovery_action ?? "none",
+					};
+					return toolResult(JSON.stringify(status, null, 2), details);
+				}
+				presentTaskRailResult(ctx, targetTaskId, {
+					state: "running",
+					operation: action.op,
+					result: `${action.op} started`,
+					next_action: "Wait for the foreground Tool result",
+				});
+				const projection: StatusProjectionResult = await projectTaskStatus(ctx.cwd, targetTaskId);
+				if (projection.error) {
+					if (blocked.blocked_by) {
+						const warnings = deduplicateStatusWarnings([
+							...(projection.warnings ?? []),
+							...layoutPreflight.warnings,
+							...staleWarning,
+						]);
+						const status = {
+							plugin_version: PLUGIN_VERSION,
+							...(!explicitTaskId && activeTaskId ? { task_id: activeTaskId, active_task: activeTaskId } : {}),
+							projection_error: projection.error,
+							...(projection.git_integration ? { git_integration: projection.git_integration } : {}),
+							...(projection.config ? { config: projection.config } : {}),
+							...commonExtras,
+							...(warnings.length > 0 ? { warnings } : {}),
+						};
+						const details = {
+							state: "blocked",
+							operation: "status",
+							plugin_version: PLUGIN_VERSION,
+							...commonExtras,
+							...(warnings.length > 0 ? { warnings } : {}),
+							result: projection.error,
+							next_action: blocked.recovery_action ?? "inspect authority state",
+						};
+						presentTaskRailResult(ctx, targetTaskId, details);
+						return toolResult(JSON.stringify(status, null, 2), details);
+					}
+					const nextAction = recoveryActionForAssuranceFailure(projection.error) ?? "inspect authority state";
+					const details = {
+						state: "blocked",
+						operation: action.op,
+						result: projection.error,
+						next_action: nextAction,
+					};
+					presentTaskRailResult(ctx, targetTaskId, details);
+					return failCanaryTool(targetTaskId, action.op, "blocked", "projection_unavailable", projection.error, details.next_action);
+				}
+				const state = projection.projection;
+				const fresh = state.fresh_acceptance_ids.length;
+				const total = fresh + state.missing_acceptance_ids.length;
+				const blockers = state.blocking_finding_ids.length
+					+ state.unresolved_user_decision_ids.length
+					+ state.replan_required_ids.length;
+				const warnings = deduplicateStatusWarnings([
+					...(projection.warnings ?? []),
+					...layoutPreflight.warnings,
+					...staleWarning,
+				]);
+				const gitIntegration = projection.git_integration ? { git_integration: projection.git_integration } : {};
+				const configEvidence = projection.config ? { config: projection.config } : {};
+				const status = {
+					plugin_version: PLUGIN_VERSION,
+					...(!explicitTaskId && activeTaskId ? { task_id: activeTaskId, active_task: activeTaskId } : {}),
+					...state,
+					...gitIntegration,
+					...configEvidence,
+					...commonExtras,
+					...(warnings.length > 0 ? { warnings } : {}),
+				};
+				const details = {
+					state: "status",
+					operation: "status",
+					plugin_version: PLUGIN_VERSION,
+					lifecycle: state.lifecycle,
+					artifact_state: state.artifact_state,
+					task_state: state,
+					...gitIntegration,
+					...configEvidence,
+					...commonExtras,
+					...(warnings.length > 0 ? { warnings } : {}),
+					result: `${fresh}/${total} acceptance items fresh; ${blockers} blocker${blockers === 1 ? "" : "s"}${warnings.map((warning) => `; ${warning.message}`).join("")}`,
+					next_action: blocked.recovery_action ?? state.next_obligation,
+				};
+				presentTaskRailResult(ctx, targetTaskId, details);
+				return toolResult(JSON.stringify(status, null, 2), details);
+			}
+			// Stale bundle gate (aligns with MCP server): refuse every authority
+			// mutation once the extension's bundle on disk changed after startup.
+			if (bundle.stale()) {
+				return failCanaryTool(
+					rawTaskId || "(workspace)",
+					action.op,
+					"blocked",
+					"plugin_bundle_stale",
+					staleBundleMessage(),
+					PI_STALE_BUNDLE_RECOVERY,
+				);
+			}
+			// Enforce TUI boundary before any slug resolution or Kernel mutation.
+			if (ctx.mode !== "tui")
+				return failCanaryTool(rawTaskId || (action.initiative_slug?.trim() ?? ""), action.op, "blocked", "tui_required", "Kernel mutation is TUI-only", "invoke the TUI Tool");
+			let taskId = rawTaskId;
+			if (!taskId && action.op === "enroll" && typeof action.initiative_slug === "string" && action.initiative_slug.trim()) {
+				const slug = action.initiative_slug.trim();
+				// Check storage layout before resolving the Initiative slug so a broken
+				// or migration-pending layout is never masked by a resolver error.
+				const preSlugInspection = await inspectStorageLayout(ctx.cwd);
+				if (preSlugInspection.layout === "migration_required" || preSlugInspection.layout === "recovery_required") {
+					const migration = await migrateLegacyLayout(ctx.cwd);
+					const summary = migration.outcome === "migrated"
+						? `Legacy storage migrated (${migration.affected_paths.length} paths); commit the affected migration diff and retry ${action.op}`
+						: `Mutation blocked by storage layout (${migration.outcome}): ${migration.reason ?? preSlugInspection.reason ?? ""}`;
+					return failCanaryTool(slug, action.op, "blocked", "layout_migration_required", summary, "commit the migration diff and retry");
+				}
+				if (preSlugInspection.layout !== "ready") {
+					const recovery = preSlugInspection.blocking_path
+						? `${preSlugInspection.blocking_path} is Kernel-owned or a known .imm/state entry: do not move or delete it; inspect and repair that entry in place, then retry ${action.op}`
+						: `resolve the reported storage layout condition, then retry ${action.op}`;
+					return failCanaryTool(slug, action.op, "blocked", "layout_not_ready", `Mutation blocked by storage layout (${preSlugInspection.layout}): ${preSlugInspection.reason ?? ""}`, recovery);
+				}
+				try {
+					taskId = await runtime.resolveInitiativeFirstTaskId(slug);
+				} catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
+					const native = error instanceof NativeAuthorityError ? error : null;
+					return failCanaryTool(
+						slug,
+						action.op,
+						"blocked",
+						native?.reasonCode ?? "enrollment_refused",
+						message,
+						native?.recoveryAction ?? "resolve the reported condition, then enroll again",
+					);
+				}
+			}
+			if (!taskId) {
+				return failCanaryTool("", action.op, "blocked", "task_id_required", "task_id is required for this operation", "provide task_id and retry");
+			}
 			presentTaskRailResult(ctx, taskId, {
 				state: "running",
 				operation: action.op,
@@ -284,39 +580,35 @@ export default function (
 			// migration and STOPS until the affected diff is committed.
 			// Unrecognized .imm/state entries never block a mutation; they ride along as warnings.
 			const layoutWarnings: { code: string; paths: string[]; message: string }[] = [];
-			if (action.op !== "status") {
-				if (ctx.mode !== "tui")
-					return failCanaryTool(taskId, action.op, "blocked", "tui_required", "Kernel mutation is TUI-only", "invoke the TUI Tool");
-				try {
-					// Recovery also retires a leftover derived claim/owner file whose
-					// task the store already holds: that file is inert, not authority.
-					await withKernelStoreLockForTask(ctx.cwd, taskId, () => undefined);
-				} catch (error) {
-					return failCanaryTool(taskId, action.op, "blocked", "layout_recovery_failed", `Kernel transaction recovery failed: ${error instanceof Error ? error.message : String(error)}`, "resolve the pending marker and retry");
-				}
-				const inspection = await inspectStorageLayout(ctx.cwd);
-				if (inspection.layout === "migration_required" || inspection.layout === "recovery_required") {
-					const migration = await migrateLegacyLayout(ctx.cwd);
-					const summary = migration.outcome === "migrated"
-						? `Legacy storage migrated (${migration.affected_paths.length} paths); commit the affected migration diff and retry ${action.op}`
-						: `Mutation blocked by storage layout (${migration.outcome}): ${migration.reason ?? inspection.reason ?? ""}`;
-					return failCanaryTool(taskId, action.op, "blocked", "layout_migration_required", summary, "commit the migration diff and retry");
-				}
-				if (inspection.layout !== "ready") {
-					// The layout only blocks on Kernel-owned or known entries; never advise
-					// moving or deleting them.
-					const recovery = inspection.blocking_path
-						? `${inspection.blocking_path} is Kernel-owned or a known .imm/state entry: do not move or delete it; inspect and repair that entry in place, then retry ${action.op}`
-						: `resolve the reported storage layout condition, then retry ${action.op}`;
-					return failCanaryTool(taskId, action.op, "blocked", "layout_not_ready", `Mutation blocked by storage layout (${inspection.layout}): ${inspection.reason ?? ""}`, recovery);
-				}
-				for (const path of inspection.unrecognized_paths ?? []) {
-					layoutWarnings.push({
-						code: "unrecognized_state_entry",
-						paths: [path],
-						message: `${path} is not recognized Kernel state; it was left in place and did not block`,
-					});
-				}
+			try {
+				// Recovery also retires a leftover derived claim/owner file whose
+				// task the store already holds: that file is inert, not authority.
+				await withKernelStoreLockForTask(ctx.cwd, taskId, () => undefined);
+			} catch (error) {
+				return failCanaryTool(taskId, action.op, "blocked", "layout_recovery_failed", `Kernel transaction recovery failed: ${error instanceof Error ? error.message : String(error)}`, "resolve the pending marker and retry");
+			}
+			const inspection = await inspectStorageLayout(ctx.cwd);
+			if (inspection.layout === "migration_required" || inspection.layout === "recovery_required") {
+				const migration = await migrateLegacyLayout(ctx.cwd);
+				const summary = migration.outcome === "migrated"
+					? `Legacy storage migrated (${migration.affected_paths.length} paths); commit the affected migration diff and retry ${action.op}`
+					: `Mutation blocked by storage layout (${migration.outcome}): ${migration.reason ?? inspection.reason ?? ""}`;
+				return failCanaryTool(taskId, action.op, "blocked", "layout_migration_required", summary, "commit the migration diff and retry");
+			}
+			if (inspection.layout !== "ready") {
+				// The layout only blocks on Kernel-owned or known entries; never advise
+				// moving or deleting them.
+				const recovery = inspection.blocking_path
+					? `${inspection.blocking_path} is Kernel-owned or a known .imm/state entry: do not move or delete it; inspect and repair that entry in place, then retry ${action.op}`
+					: `resolve the reported storage layout condition, then retry ${action.op}`;
+				return failCanaryTool(taskId, action.op, "blocked", "layout_not_ready", `Mutation blocked by storage layout (${inspection.layout}): ${inspection.reason ?? ""}`, recovery);
+			}
+			for (const path of inspection.unrecognized_paths ?? []) {
+				layoutWarnings.push({
+					code: "unrecognized_state_entry",
+					paths: [path],
+					message: `${path} is not recognized Kernel state; it was left in place and did not block`,
+				});
 			}
 			if (action.op === "enroll") {
 				if (ctx.mode !== "tui") return failCanaryTool(taskId, action.op, "blocked", "tui_required", "literal-user authorization is TUI-only", "invoke the TUI Tool");
@@ -554,11 +846,7 @@ export default function (
 				return toolResult(JSON.stringify(enriched, null, 2), enriched);
 			}
 			const requested = requestedScope(action as { op: string; next_intent?: unknown });
-			// Status is a read: unstaged in-scope paths come back as a warning. Every
-			// other operation projects through the refusing delivery identity.
-			const projection: StatusProjectionResult = action.op === "status"
-				? await projectTaskStatus(ctx.cwd, taskId)
-				: await projectAssuranceForTask(ctx.cwd, taskId, requested);
+			const projection: StatusProjectionResult = await projectAssuranceForTask(ctx.cwd, taskId, requested);
 			if (projection.error) {
 				const nextAction = recoveryActionForAssuranceFailure(projection.error) ?? "inspect authority state";
 				const details = {
@@ -569,33 +857,6 @@ export default function (
 				};
 				presentTaskRailResult(ctx, taskId, details);
 				return failCanaryTool(taskId, action.op, "blocked", "projection_unavailable", projection.error, details.next_action);
-			}
-			if (action.op === "status") {
-				const state = projection.projection;
-				const fresh = state.fresh_acceptance_ids.length;
-				const total = fresh + state.missing_acceptance_ids.length;
-				const blockers = state.blocking_finding_ids.length
-					+ state.unresolved_user_decision_ids.length
-					+ state.replan_required_ids.length;
-				const warnings = projection.warnings ?? [];
-				const gitIntegration = projection.git_integration ? { git_integration: projection.git_integration } : {};
-				const configEvidence = projection.config ? { config: projection.config } : {};
-				const status = { plugin_version: PLUGIN_VERSION, ...state, ...gitIntegration, ...configEvidence, ...(warnings.length > 0 ? { warnings } : {}) };
-				const details = {
-					state: "status",
-					operation: "status",
-					plugin_version: PLUGIN_VERSION,
-					lifecycle: state.lifecycle,
-					artifact_state: state.artifact_state,
-					task_state: state,
-					...gitIntegration,
-					...configEvidence,
-					...(warnings.length > 0 ? { warnings } : {}),
-					result: `${fresh}/${total} acceptance items fresh; ${blockers} blocker${blockers === 1 ? "" : "s"}${warnings.map((warning) => `; ${warning.message}`).join("")}`,
-					next_action: state.next_obligation,
-				};
-				presentTaskRailResult(ctx, taskId, details);
-				return toolResult(JSON.stringify(status, null, 2), details);
 			}
 			const claim = projection.claim;
 			if (!claim || claim.task_id !== taskId) {

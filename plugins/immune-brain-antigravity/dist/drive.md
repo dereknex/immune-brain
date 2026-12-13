@@ -19,7 +19,7 @@ to ordinary input (Pi `before_agent_start`, Claude Code `UserPromptSubmit`)
 naming the task, its next obligation and its scope: before committing or
 modifying files inside that scope, read `status` and tell the user the task is
 active and what it waits for. The notice resumes nothing. Read the current Host's `status` projection first (pass `task_id`, or omit it to inspect the active workspace task) and verify the exact active backend claim,
-TaskIntent, and TaskRecord. If `status` reports `blocked_by: "plugin_bundle_stale"` (or a `plugin_bundle_stale` warning), halt immediately before calling `enroll` or any other authority tool and report the exact `/mcp` reconnect recovery action. Invalid or contradictory projections fail closed. A
+TaskIntent, and TaskRecord. If `status` reports `blocked_by: "plugin_bundle_stale"` (or a `plugin_bundle_stale` warning), halt immediately before exploring code, authoring an Intent, or calling `enroll` or any other authority tool and report the exact recovery action (`status.recovery_action`: `/mcp` reconnect on Claude, `/reload` or Pi restart on Pi). Likewise, if `status` reports `blocked_by: "layout_not_ready"` or `"layout_migration_required"`, halt immediately and report `status.storage_layout` plus `status.recovery_action` without spending turns exploring or authoring. Invalid or contradictory projections fail closed. A
 candidate TaskIntent is not Enrollment authority. A Parent Issue is not a
 `drive` target: no batch runs inside Immune-Brain (ADR 0043 Slice 3), so for
 single-task routing name its first unblocked Child instead and drive each Child
@@ -64,15 +64,15 @@ Direct Path, unmanaged implementation, or automatic retry.
 An active claim resumes from its Kernel facts in its own worktree and is never
 enrolled again.
 
-For an inline `/drive "<goal>"` entry when `status` shows no active claim, no
+For an inline `/drive "<goal>"` (or standalone GitHub Issue) entry when `status` shows no active claim, no
 existing `docs/plans/<task-id>.intent.json` or
-`.imm/state/intents/<task-id>.intent.json` candidate matches, and the goal is
+`.imm/state/intents/<task-id>.intent.json` candidate matches (check `status.local_intents` and targeted `rg -l` instead of listing all of `docs/plans/`), and the goal is
 clear and single-task: author a Spec-less local TaskIntent at
 `.imm/state/intents/<task-id>.intent.json` using
-`imm-kernel intent author --local --from <file> --json` (or `--stdin <<'EOF'`; no `docs/specs/`, no
+`imm-kernel intent author --local --from <file> --json` (or `--stdin <<'EOF'`; if `imm-kernel` is not on `PATH`, run `status.kernel_cli_path` directly; no `docs/specs/`, no
 `docs/plans/`, and no Git tracking required; `acceptance[i].verification`
-accepts canonical `verification_descriptor/v2` JSON, `argv` arrays, or
-shell-metacharacter-free command strings). Validate it with
+accepts canonical `verification_descriptor/v2` JSON objects or strings, `argv` arrays, or
+shell-metacharacter-free command strings; keep `scope_hint` within 15 counted paths or supply `scope_size_reason`). When authoring from a GitHub Issue, account for every acceptance item from the Issue — never silently drop manual/browser verification items (keep them explicit or report them to the user). Validate it with
 `imm-kernel intent validate .imm/state/intents/<task-id>.intent.json --json`
 (`enrollment_ready: true` without Git tracking), then immediately call `enroll`
 with `task_id` (outer-ring `routine` enrolls without a secondary popup under the

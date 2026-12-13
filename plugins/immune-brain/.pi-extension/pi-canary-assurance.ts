@@ -25,7 +25,7 @@ export interface AssuranceResultPresentation {
 
 
 export interface CanaryToolArgs {
-	task_id: string;
+	task_id?: string;
 	action: { op: string };
 }
 
@@ -33,7 +33,7 @@ export function renderCanaryCall(args: CanaryToolArgs, theme: Theme): Component 
 	return renderStructuredCall(
 		"imm_kernel_canary",
 		args.action?.op ?? "unknown",
-		args.task_id,
+		args.task_id ?? "(active)",
 		theme,
 	);
 }
