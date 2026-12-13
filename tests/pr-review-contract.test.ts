@@ -111,4 +111,59 @@ describe("pr-review contract", () => {
 		expect(contract).toContain("never auto-`--approve` unless the user explicitly requested approval");
 		expect(contract).toContain("Skip inline per-line comments");
 	});
+
+	test("bounds prep scope in steps 2-3, enforces explicit Pi foreground dispatch, and mandates the read-only prompt guard", () => {
+		const contract = flat(CONTRACT);
+		const scopeStart = contract.indexOf("### 2. Assess review scope");
+		const fanOutStart = contract.indexOf("### 3. Fan out");
+		const verifyStart = contract.indexOf("### 4. Verify before blocking a merge");
+		expect(scopeStart).toBeGreaterThan(-1);
+		expect(fanOutStart).toBeGreaterThan(scopeStart);
+		expect(verifyStart).toBeGreaterThan(fanOutStart);
+
+		const step2 = contract.slice(scopeStart, fanOutStart);
+		expect(step2).toContain("do not read the full diff or duplicate the reviewer's full-diff analysis before the subagent returns");
+
+		const step3 = contract.slice(fanOutStart, verifyStart);
+		expect(step3).toContain("pass `run_in_background: false` explicitly");
+		expect(step3).toContain("do not rely on omitting the parameter, which defaults to background");
+		expect(step3).toContain("do not read the full diff or duplicate the reviewer's full-diff analysis before the subagent returns");
+		expect(step3).toContain("**Mandatory read-only guard**");
+		expect(step3).toContain("required checklist item for every `Review` prompt");
+		expect(step3).toContain('"modify nothing, post nothing"');
+	});
+
+	test("enforces the Step 4 refutation bar and non-negotiable Blocking examples", () => {
+		const contract = flat(CONTRACT);
+		const verifyStart = contract.indexOf("### 4. Verify before blocking a merge");
+		const reportStart = contract.indexOf("### 5. Report");
+		expect(verifyStart).toBeGreaterThan(-1);
+		expect(reportStart).toBeGreaterThan(verifyStart);
+
+		const step4 = contract.slice(verifyStart, reportStart);
+		expect(step4).toContain("Cite the exact `file:line` range");
+		expect(step4).toContain("trace the specific trigger sequence");
+		expect(step4).toContain("never refute using an adjacent branch");
+		expect(step4).toContain("static impression");
+		expect(step4).toContain("multi-step or cross-turn state-machine claims");
+		expect(step4).toContain("`mutate -> re-query -> persist watermark/fingerprint`");
+		expect(step4).toContain("dismissal on static intuition is prohibited");
+		expect(step4).toContain("keep it Blocking or surface it explicitly as unrefuted for a human or stronger-model decision");
+		expect(step4).toContain("Non-negotiable Blocking examples");
+		expect(step4).toContain("Unusable or dead-end error recovery instructions");
+		expect(step4).toContain("command the runtime rejects in that state");
+		expect(step4).toContain("Corrupt or unreadable state that silently deletes durable history");
+	});
+
+	test("requires Step 5 disproved/downgraded summary to account for every dropped or downgraded Blocking item", () => {
+		const contract = flat(CONTRACT);
+		const reportStart = contract.indexOf("### 5. Report");
+		const postStart = contract.indexOf("### 6. Post review feedback");
+		expect(reportStart).toBeGreaterThan(-1);
+		expect(postStart).toBeGreaterThan(reportStart);
+
+		const step5 = contract.slice(reportStart, postStart);
+		expect(step5).toContain("**disproved/downgraded**");
+		expect(step5).toContain("accounts for **every** subagent Blocking item that was dropped or moved to Advisory");
+	});
 });

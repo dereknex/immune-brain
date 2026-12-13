@@ -62,6 +62,12 @@ generated API clients, fixtures. Subtract them, then decide:
 - Real code in the tens of thousands, or a migration that renames/deletes what
   other open PRs still touch -> say so and hand the sequencing decision back.
 
+**Keep prep bounded to scoping and context gathering.** Gather only the PR
+metadata, file list, linked issue, and applicable standards rules needed to
+frame the prompt; do not read the full diff or duplicate the reviewer's
+full-diff analysis before the subagent returns (unless running inline solo
+review).
+
 ### 3. Fan out
 
 Small or medium diff (up to a few hundred real lines) -> **one read-only
@@ -83,11 +89,14 @@ read-only `general-purpose` subagent (or Host equivalent such as Antigravity
 `invoke_subagent`) bounded by the prompt's `"modify nothing, post nothing"`
 rule. On Hosts that support parallel read-only subagents (for example Claude
 Code `Agent` or Antigravity `invoke_subagent`), dispatch the layer reviewers
-concurrently in a single turn; on Pi, run foreground reviewers sequentially with
-read-only tools. Do not depend on single-Host proprietary tools — pass any
-external or MCP-sourced PR context explicitly in the prompt, and always include
-an explicit `"modify nothing, post nothing"` instruction whenever the subagent
-has shell access. If a Host's reviewer agent emits a structured summary trailer
+concurrently in a single turn; on Pi, pass `run_in_background: false` explicitly
+(do not rely on omitting the parameter, which defaults to background) and run
+foreground reviewers sequentially with read-only tools. While waiting for a
+reviewer subagent, do not read the full diff or duplicate the reviewer's
+full-diff analysis before the subagent returns. Do not depend on single-Host
+proprietary tools — pass any external or MCP-sourced PR context explicitly in
+the prompt, and always include an explicit `"modify nothing, post nothing"`
+instruction in every `Review` prompt (not only when shell access is visible). If a Host's reviewer agent emits a structured summary trailer
 (such as `[SCORE: x/10] [VERDICT: ...] [BLOCKING: n] [ADVISORY: n]`), do not
 ask it to drop it; verify that `BLOCKING: n` matches numbered findings and
 re-run a malformed reply rather than reconstructing its findings.
@@ -99,7 +108,8 @@ Each reviewer prompt must contain:
 - The standards sources, discovered not assumed: root `AGENTS.md` / `CLAUDE.md` / `CONTRIBUTING.md`, the nearest `AGENTS.md` in a touched package, architecture docs, and [Code Quality Guard](docs/reference/code-quality-guard.md) when applicable. **Paste the rules that apply** — an agent expected to rediscover layer boundaries will not enforce them.
 - Its exact file list plus `"review these and nothing else"`, so parallel agents don't duplicate.
 - The two axes below, as separate sections of the answer.
-- A word cap (400-450), the return format from step 5, and `"modify nothing, post nothing"`.
+- A word cap (400-450) and the return format from step 5.
+- **Mandatory read-only guard** (required checklist item for every `Review` prompt): include the exact phrase `"modify nothing, post nothing"`.
 
 Two axes:
 
@@ -134,11 +144,31 @@ advisory:
    manifests/configs (`envFrom`, base/overlay ConfigMaps, environment bindings)
    before writing "not configured".
 
+**Refutation bar — dismissing or downgrading a `Review` Blocking finding
+requires proof, not intuition:**
+
+- Cite the exact `file:line` range the reviewer flagged and trace the specific
+  trigger sequence the reviewer claims — never refute using an adjacent branch,
+  a neighboring call site, or a static impression.
+- For multi-step or cross-turn state-machine claims (for example,
+  `mutate -> re-query -> persist watermark/fingerprint`), dismissal on static
+  intuition is prohibited: trace every state transition through the actual code
+  or run a targeted repro. If the full sequence cannot be disproved by code
+  trace or repro, keep it Blocking or surface it explicitly as unrefuted for a
+  human or stronger-model decision.
+
 Bar for blocking: *this change loses data, hides a real failure, breaks a
-contract, ships a wrong result, or opens a security hole.* "I would have
-structured it differently" is advisory, always. One blocking finding in a PR is
-normal; several usually means the bar slipped. If a claim survives, quote what
-you read that proves it.
+contract, ships a wrong result, or opens a security hole.* Non-negotiable
+Blocking examples (do not downgrade to Advisory or `pass`):
+
+- Unusable or dead-end error recovery instructions — guidance telling the
+  operator to run a command the runtime rejects in that state.
+- Corrupt or unreadable state that silently deletes durable history instead of
+  failing closed.
+
+"I would have structured it differently" is advisory, always. One blocking
+finding in a PR is normal; several usually means the bar slipped. If a claim
+survives, quote what you read that proves it.
 
 ### 5. Report
 
@@ -148,9 +178,12 @@ line each, then what you did **not** do — CI status (`"pending"` when
 `gh pr checks` is not green; never call a suite passing because an agent said
 its shards pass), what was not reproduced locally, and what was not read.
 
-Also list the subagent claims you **disproved**, with the reason. That is the
-most useful part of the report and it disappears if you only relay
-confirmations.
+Also include a complete **disproved/downgraded** list that accounts for **every**
+subagent Blocking item that was dropped or moved to Advisory, with the exact
+`file:line` and reason for each (and mark any multi-step claim you could not
+disprove as unrefuted rather than silently dropping it). That is the most useful
+part of the report and it disappears if you only relay confirmations or omit
+downgraded items.
 
 ### 6. Post review feedback
 
