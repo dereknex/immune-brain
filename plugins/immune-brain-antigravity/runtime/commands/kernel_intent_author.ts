@@ -236,13 +236,33 @@ export function runIntentAuthor(args: string[], root: string): KernelExecution {
 			),
 		};
 	}
-	if (layout.layout === "recovery_required" || layout.layout === "migration_required") {
+	if (layout.layout === "recovery_required") {
+		const marker = layout.pending_marker ? ` (${layout.pending_marker})` : "";
+		return {
+			result: errorResult(
+				"layout_recovery_required",
+				layout.reason
+					? `${layout.reason}; settle or recover the pending transaction marker${marker} with the runtime that wrote it before retrying`
+					: `a retired transaction marker${marker} exists; settle or recover the pending transaction marker${marker} with the runtime that wrote it first`,
+				1,
+			),
+			journal: journalFor(
+				"intent",
+				null,
+				"rejected",
+				"source_invalid",
+				null,
+				`Settle or recover the pending transaction marker${marker} with the runtime that wrote it, then retry intent author.`,
+			),
+		};
+	}
+	if (layout.layout === "migration_required") {
 		// Authoring never migrates implicitly: the retired layout is converted by
 		// the explicit claimless command only, so creating a draft cannot publish a
 		// database or retire historical files behind the operator's back.
 		return {
 			result: errorResult(
-				layout.layout === "recovery_required" ? "layout_recovery_required" : "layout_migration_required",
+				"layout_migration_required",
 				`${layout.reason ?? "storage layout is not ready"}; run imm-kernel migrate --storage-layout first`,
 				1,
 			),
