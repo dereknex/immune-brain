@@ -19,7 +19,7 @@ to ordinary input (Pi `before_agent_start`, Claude Code `UserPromptSubmit`)
 naming the task, its next obligation and its scope: before committing or
 modifying files inside that scope, read `status` and tell the user the task is
 active and what it waits for. The notice resumes nothing. Read the current Host's `status` projection first (pass `task_id`, or omit it to inspect the active workspace task) and verify the exact active backend claim,
-TaskIntent, and TaskRecord. If `status` reports `blocked_by: "plugin_bundle_stale"` (or a `plugin_bundle_stale` warning), halt immediately before exploring code, authoring an Intent, or calling `enroll` or any other authority tool and report the exact recovery action (`status.recovery_action`: `/mcp` reconnect on Claude, `/reload` or Pi restart on Pi). Likewise, if `status` reports `blocked_by: "layout_not_ready"` or `"layout_migration_required"`, halt immediately and report `status.storage_layout` plus `status.recovery_action` without spending turns exploring or authoring. Invalid or contradictory projections fail closed. A
+TaskIntent, and TaskRecord. If `status` reports `blocked_by: "plugin_bundle_stale"` (or a `plugin_bundle_stale` warning), halt immediately before exploring code, authoring an Intent, or calling `enroll` or any other authority tool and report the exact recovery action (`status.recovery_action`: `/mcp` reconnect on Claude, `/reload` or Pi restart on Pi). Likewise, if `status` reports `blocked_by: "layout_not_ready"`, `"layout_migration_required"`, or `"layout_recovery_required"`, halt immediately and report `status.storage_layout` plus `status.recovery_action` without spending turns exploring or authoring. Invalid or contradictory projections fail closed. A
 candidate TaskIntent is not Enrollment authority. A Parent Issue is not a
 `drive` target: no batch runs inside Immune-Brain (ADR 0043 Slice 3), so for
 single-task routing name its first unblocked Child instead and drive each Child
@@ -492,7 +492,14 @@ correction loop.
 For `layout_not_ready`, the failure names a Kernel-owned or known `.imm/state`
 entry that conflicts with the layout: report that path and the one recovery action
 it returns, never move or delete the entry, then stop; do not read runtime source
-to diagnose the layout. Unrecognized `.imm/state` entries are warnings that never
+to diagnose the layout. For `layout_migration_required`, a retired owner-free
+file store awaits migration: report `status.storage_layout` and the returned
+`imm-kernel migrate --storage-layout` recovery action, then stop. For
+`layout_recovery_required`, a pending retired transaction marker blocks
+migration and `imm-kernel migrate --storage-layout` refuses it: report
+`status.storage_layout` and the returned `recovery_action` to settle or recover
+that marker with the writing runtime first, never advise running
+`imm-kernel migrate --storage-layout` before settling, then stop. Unrecognized `.imm/state` entries are warnings that never
 block: report them only if the result lists them. A serial Initiative `enrollment_refused` that lists TaskIntents not
 Git-tracked opened no gate: report those paths so the user can add or commit them,
 then enter `drive` again.

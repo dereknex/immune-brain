@@ -11,7 +11,7 @@ ordinary host input never creates a Managed execution binding. Status questions
 and in-scope clarification retain an already-bound run.
 
 Mandatory constraints before any action: verify the active backend claim,
-TaskIntent, and TaskRecord via the Host's `status` Kernel tool first (omitting `task_id` inspects the active workspace); invalid, contradictory, or `blocked_by` projections (`plugin_bundle_stale`, `layout_not_ready`, `layout_migration_required`) fail closed immediately before code exploration or authoring. A Parent Issue is not a `drive` target
+TaskIntent, and TaskRecord via the Host's `status` Kernel tool first (omitting `task_id` inspects the active workspace); invalid, contradictory, or `blocked_by` projections (`plugin_bundle_stale`, `layout_not_ready`, `layout_migration_required`, `layout_recovery_required`) fail closed immediately before code exploration or authoring. A Parent Issue is not a `drive` target
 for unattended background batches (ADR 0043): for `/drive <Initiative>`
 (naming a local `docs/initiatives/<slug>.md` or a GitHub Parent Issue), resolve
 its topological Slice order and execute ready non-`critical` Slices serially in

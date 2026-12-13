@@ -1732,6 +1732,33 @@ async function capturedToolFailure(promise: Promise<unknown>): Promise<Record<st
 			}
 			expect(JSON.parse(brokenSlugErr).code).toBe("layout_not_ready");
 
+			// A pending retired transaction marker (recovery_required) projects
+			// layout_recovery_required without advising imm-kernel migrate --storage-layout.
+			rmSync(join(root, ".imm", "state", "kernel.sqlite"), { force: true });
+			mkdirSync(join(root, ".imm", "state", "transactions"), { recursive: true });
+			writeFileSync(
+				join(root, ".imm", "state", "transactions", "storage-layout-migration.json"),
+				JSON.stringify({ contract: "assurance_kernel/storage_layout_migration/v1" }) + "\n",
+			);
+			const recoveryResult = await kernel.execute("status-recovery", { action: { op: "status" } }, undefined, undefined, ctx);
+			const recovery = JSON.parse(recoveryResult.content[0].text);
+			expect(recovery.blocked_by).toBe("layout_recovery_required");
+			expect(recovery.storage_layout.layout).toBe("recovery_required");
+			expect(recovery.warnings).toContainEqual(expect.objectContaining({ code: "layout_recovery_required" }));
+			expect(recovery.recovery_action).not.toContain("migrate --storage-layout");
+			expect(recovery.recovery_action).toMatch(/settle or recover.*runtime that wrote it/i);
+
+			let recoverySlugErr = "";
+			try {
+				await kernel.execute("slug-recovery-layout", { action: { op: "enroll", initiative_slug: "missing-init" } }, undefined, undefined, ctx);
+			} catch (error) {
+				recoverySlugErr = error instanceof Error ? error.message : String(error);
+			}
+			const parsedRecoveryErr = JSON.parse(recoverySlugErr);
+			expect(parsedRecoveryErr.code).toBe("layout_recovery_required");
+			expect(parsedRecoveryErr.next_action).not.toContain("commit the migration diff");
+			expect(parsedRecoveryErr.next_action).not.toContain("migrate --storage-layout");
+
 			// On an enrolled workspace, status without task_id resolves the active task automatically.
 			const enrolledRoot = makeEnrolledRoot();
 			try {

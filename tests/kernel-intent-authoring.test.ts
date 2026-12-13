@@ -21,8 +21,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { runKernelCommand } from "../plugins/immune-brain/runtime/commands/kernel";
+import { executeKernelCommand } from "../plugins/immune-brain/runtime/commands/kernel_command";
 import { StdinInputError, readBoundedStdin } from "../plugins/immune-brain/runtime/commands/kernel_core";
 import { INTENT_MAX_BYTES, parseTaskIntentV1 } from "../plugins/immune-brain/runtime/kernel/intent";
+import { statusLayoutPreflight, type StorageLayoutInspection } from "../plugins/immune-brain/runtime/kernel/storage_paths";
 import { policyV1CanonicalBytes } from "../plugins/immune-brain/runtime/managed_task_routing_policy";
 import { intentAuthorHelp } from "../plugins/immune-brain/runtime/v4_runtime";
 
@@ -287,6 +289,58 @@ describe("imm-kernel intent author", () => {
 			expect(JSON.parse(result.stdout).error.code).toBe(
 				"layout_migration_blocked",
 			);
+		});
+	});
+
+	it("separates recovery_required from migration_required in statusLayoutPreflight and intent author guidance", () => {
+		const base: Omit<StorageLayoutInspection, "layout" | "pending_marker" | "reason"> = {
+			contract: "assurance_kernel/storage_layout_inspection/v1",
+			old_authority_present: true,
+			dirty_affected_paths: [".imm/tasks/old.json"],
+		};
+		const recovery = statusLayoutPreflight({
+			...base,
+			layout: "recovery_required",
+			pending_marker: ".imm/state/transactions/storage-layout-migration.json",
+			reason: "a retired transaction marker exists; settle it with the runtime that wrote it before importing authority into SQLite",
+		});
+		const migration = statusLayoutPreflight({
+			...base,
+			layout: "migration_required",
+			pending_marker: null,
+			reason: "an owner-free retired file store exists; it must be imported into the SQLite authority store by the supported migration",
+		});
+
+		expect(recovery.blocked_by).toBe("layout_recovery_required");
+		expect(migration.blocked_by).toBe("layout_migration_required");
+		expect(recovery.blocked_by).not.toBe(migration.blocked_by);
+		expect(recovery.warnings[0]?.code).toBe("layout_recovery_required");
+		expect(migration.warnings[0]?.code).toBe("layout_migration_required");
+		expect(recovery.warnings[0]?.code).not.toBe(migration.warnings[0]?.code);
+		expect(recovery.warnings[0]?.paths).toContain(".imm/state/transactions/storage-layout-migration.json");
+		expect(recovery.storage_layout.pending_marker).toBe(".imm/state/transactions/storage-layout-migration.json");
+		expect(migration.recovery_action).toContain("imm-kernel migrate --storage-layout");
+		expect(recovery.recovery_action).not.toContain("migrate --storage-layout");
+		expect(recovery.recovery_action).toMatch(/settle or recover.*runtime that wrote it/i);
+
+		withRepo((root) => {
+			activateRetiredPolicy(root);
+			mkdirSync(join(root, ".imm", "state", "transactions"), { recursive: true });
+			writeFileSync(
+				join(root, ".imm", "state", "transactions", "storage-layout-migration.json"),
+				JSON.stringify({ contract: "assurance_kernel/storage_layout_migration/v1" }) + "\n",
+			);
+			const execution = executeKernelCommand(
+				["intent", "author", "docs/plans/task-001-intent-author.intent.json", "--stdin", "--json"],
+				root,
+			);
+			expect(execution.result.returncode).toBe(1);
+			const payload = JSON.parse(execution.result.stdout);
+			expect(payload.error.code).toBe("layout_recovery_required");
+			expect(payload.error.message).not.toContain("migrate --storage-layout");
+			expect(payload.error.message).toMatch(/settle or recover.*runtime that wrote it/i);
+			expect(execution.journal.recovery_hint).not.toContain("migrate --storage-layout");
+			expect(execution.journal.recovery_hint).toMatch(/settle or recover.*runtime that wrote it/i);
 		});
 	});
 

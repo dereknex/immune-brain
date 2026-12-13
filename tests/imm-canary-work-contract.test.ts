@@ -37,8 +37,13 @@ describe("drive Kernel routing contract", () => {
 		const flat = failure.replace(/\s+/g, " ");
 		expect(flat).toContain("For `layout_not_ready`, the failure names a Kernel-owned or known `.imm/state` entry");
 		expect(flat).toContain("never move or delete the entry");
+		expect(flat).toContain("For `layout_migration_required`, a retired owner-free file store awaits migration");
+		expect(flat).toContain("For `layout_recovery_required`, a pending retired transaction marker blocks migration");
+		expect(flat).toContain("settle or recover that marker with the writing runtime first");
 		expect(flat).toContain("Unrecognized `.imm/state` entries are warnings that never block");
 		expect(flat).toContain("do not read runtime source to diagnose the layout");
+		const skill = read("plugins/immune-brain/skills/drive/SKILL.md");
+		expect(skill).toContain("layout_recovery_required");
 	});
 	test("the Pi loop surface retires imm_loop_action, loop_contract.ts, and loopResultDetails", () => {
 		const piSource = read("plugins/immune-brain/.pi-extension/imm-canary-work.ts");

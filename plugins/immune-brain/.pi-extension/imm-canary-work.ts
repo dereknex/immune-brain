@@ -537,7 +537,18 @@ export default function (
 				// Check storage layout before resolving the Initiative slug so a broken
 				// or migration-pending layout is never masked by a resolver error.
 				const preSlugInspection = await inspectStorageLayout(ctx.cwd);
-				if (preSlugInspection.layout === "migration_required" || preSlugInspection.layout === "recovery_required") {
+				if (preSlugInspection.layout === "recovery_required") {
+					const preflight = statusLayoutPreflight(preSlugInspection);
+					return failCanaryTool(
+						slug,
+						action.op,
+						"blocked",
+						"layout_recovery_required",
+						`Mutation blocked by storage layout (recovery_required): ${preSlugInspection.reason ?? "a retired transaction marker exists"}`,
+						preflight.recovery_action ?? "settle or recover the pending retired transaction marker with the runtime that wrote it first, then retry",
+					);
+				}
+				if (preSlugInspection.layout === "migration_required") {
 					const migration = await migrateLegacyLayout(ctx.cwd);
 					const summary = migration.outcome === "migrated"
 						? `Legacy storage migrated (${migration.affected_paths.length} paths); commit the affected migration diff and retry ${action.op}`
@@ -588,7 +599,18 @@ export default function (
 				return failCanaryTool(taskId, action.op, "blocked", "layout_recovery_failed", `Kernel transaction recovery failed: ${error instanceof Error ? error.message : String(error)}`, "resolve the pending marker and retry");
 			}
 			const inspection = await inspectStorageLayout(ctx.cwd);
-			if (inspection.layout === "migration_required" || inspection.layout === "recovery_required") {
+			if (inspection.layout === "recovery_required") {
+				const preflight = statusLayoutPreflight(inspection);
+				return failCanaryTool(
+					taskId,
+					action.op,
+					"blocked",
+					"layout_recovery_required",
+					`Mutation blocked by storage layout (recovery_required): ${inspection.reason ?? "a retired transaction marker exists"}`,
+					preflight.recovery_action ?? "settle or recover the pending retired transaction marker with the runtime that wrote it first, then retry",
+				);
+			}
+			if (inspection.layout === "migration_required") {
 				const migration = await migrateLegacyLayout(ctx.cwd);
 				const summary = migration.outcome === "migrated"
 					? `Legacy storage migrated (${migration.affected_paths.length} paths); commit the affected migration diff and retry ${action.op}`

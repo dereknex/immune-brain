@@ -1368,7 +1368,8 @@ function statusLayoutPreflight(inspection) {
   const storage_layout = {
     layout: inspection.layout,
     ...inspection.reason ? { reason: inspection.reason } : {},
-    ...inspection.blocking_path ? { blocking_path: inspection.blocking_path } : {}
+    ...inspection.blocking_path ? { blocking_path: inspection.blocking_path } : {},
+    ...inspection.pending_marker ? { pending_marker: inspection.pending_marker } : {}
   };
   const warnings = [];
   for (const path of inspection.unrecognized_paths ?? []) {
@@ -1380,7 +1381,18 @@ function statusLayoutPreflight(inspection) {
   }
   if (inspection.layout === "ready")
     return { storage_layout, warnings };
-  if (inspection.layout === "migration_required" || inspection.layout === "recovery_required") {
+  if (inspection.layout === "recovery_required") {
+    const marker = inspection.pending_marker ? `pending retired transaction marker (${inspection.pending_marker})` : "pending retired transaction marker";
+    const recovery_action = `settle or recover the ${marker} with the runtime that wrote it first, then retry in the current Host`;
+    const paths = Array.from(new Set([...inspection.pending_marker ? [inspection.pending_marker] : [], ...inspection.dirty_affected_paths]));
+    warnings.push({
+      code: "layout_recovery_required",
+      paths,
+      message: `storage layout (${inspection.layout}): ${inspection.reason ?? "recovery required"}`
+    });
+    return { storage_layout, blocked_by: "layout_recovery_required", recovery_action, warnings };
+  }
+  if (inspection.layout === "migration_required") {
     const recovery_action = "run imm-kernel migrate --storage-layout (or trigger a Kernel mutation to migrate), commit the affected migration diff, then retry in the current Host";
     warnings.push({
       code: "layout_migration_required",
