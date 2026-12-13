@@ -1,5 +1,23 @@
 # Changelog
 
+## 12.3.3
+
+### Patch Changes
+
+- [`4997679`](https://github.com/dereknex/immune-brain/commit/4997679bfb34ae67dc7aba2ff9c626cb07c88027) - Harden Pi `imm_kernel_canary` preflight and `imm-kernel intent author` ergonomics:
+
+  - Add disk bundle staleness detection (`plugin_bundle_stale`) to the Pi extension (`imm-canary-work.ts`), failing closed on stale mutations and surfacing `blocked_by`, `recovery_action`, and `loaded_bundle` on `status` to match the MCP server.
+  - Make `task_id` optional on `imm_kernel_canary` so `status` omits `task_id` cleanly (resolving the active workspace task or idle state) and `enroll` can resolve `initiative_slug` without a redundant `task_id`.
+  - Pre-project read-only `storage_layout` (with fail-fast `blocked_by: "layout_not_ready" | "layout_migration_required"`), `risk_floor`, `local_intents` (`.imm/state/intents/*.intent.json`), and `kernel_cli_path` on `status` across Pi and MCP Hosts.
+  - Accept canonical `verification_descriptor/v2` plain JSON objects in `expandVerificationShorthand` (`imm-kernel intent author`) and document the 15-path `scope_hint` cap and `scope_size_reason` in `imm-kernel intent author --help`.
+  - Update `drive` guidance (`dist/drive.md`, `skills/drive/SKILL.md`) to halt immediately on `status.blocked_by`, prefer `status.local_intents` and `status.kernel_cli_path`, and preserve all GitHub Issue acceptance items when authoring local TaskIntents.
+
+- [#628](https://github.com/dereknex/immune-brain/pull/628) [`5724f41`](https://github.com/dereknex/immune-brain/commit/5724f41e5270edd2267338f340a102da27b5be5e) Thanks [@dereknex](https://github.com/dereknex)! - Separate `recovery_required` from `migration_required` across Kernel storage-layout preflight, authoring, Pi mutation gates, and `drive` guidance:
+  - Emit distinct `blocked_by: "layout_recovery_required"`, warning code `layout_recovery_required`, and `storage_layout.pending_marker` in `statusLayoutPreflight()` (`storage_paths.ts`), directing operators to settle or recover the pending retired transaction marker with the runtime that wrote it instead of running `imm-kernel migrate --storage-layout`.
+  - Update `imm-kernel intent author` (`kernel_intent_author.ts`) error message and journal `next_action` for `layout_recovery_required` to instruct settling/recovering the pending transaction marker with the writing runtime rather than running `imm-kernel migrate --storage-layout`.
+  - Handle `recovery_required` explicitly in Pi extension mutation layout gates (`imm-canary-work.ts`) without calling `migrateLegacyLayout` or reporting `layout_migration_required`.
+  - Document `layout_recovery_required` distinctly from `layout_migration_required` in `plugins/immune-brain/dist/drive.md` and `plugins/immune-brain/skills/drive/SKILL.md`.
+
 ## 12.3.2
 
 ### Patch Changes
