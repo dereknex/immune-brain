@@ -95,17 +95,17 @@ export const CLAUDE_REVIEW_SETTINGS = JSON.stringify({
 });
 
 /** Resolve the reviewer executable from PATH as the Lane supervisor does; absent means unavailable. */
-function reviewBinary(host: ReviewProfile["host"]): string | null {
+function reviewBinary(host: ReviewProfile["host"], env: NodeJS.ProcessEnv = process.env): string | null {
 	const name = REVIEW_BINARY[host];
-	return (process.env.PATH ?? "").split(delimiter)
+	return (env.PATH ?? process.env.PATH ?? "").split(delimiter)
 		.map((dir) => join(dir || ".", name))
 		.find((path) => {
 			try { accessSync(path, constants.X_OK); return true; } catch { return false; }
 		}) ?? null;
 }
 
-function requireReviewBinary(profile: ReviewProfile): void {
-	if (reviewBinary(profile.host)) return;
+function requireReviewBinary(profile: ReviewProfile, env: NodeJS.ProcessEnv = process.env): void {
+	if (reviewBinary(profile.host, env)) return;
 	throw new ReviewPreparationError("review_host_unavailable",
 		`review_host ${profile.host} executable ${REVIEW_BINARY[profile.host]} is not on PATH`,
 		`Install ${REVIEW_BINARY[profile.host]} on PATH or bind another host in \`agents.profiles\` in the user config, then call \`advance_assurance\``);
@@ -609,7 +609,7 @@ export class CliReviewHost implements AssuranceHostPort {
 		const profile = request.profile ?? review.profile;
 		// The transport comes first: without Herdr or herdr-core nothing can run, whatever is installed.
 		const transport = reviewTransport(this.env);
-		requireReviewBinary(profile);
+		requireReviewBinary(profile, this.env);
 		const slotId = `verify-${request.operationId}`;
 		const slot = allocateResultSlot(review.root, slotId, request.prompt, "verify-packet.md");
 		const awaitRecord = join(slot.directory, "session-await.json");
@@ -673,7 +673,7 @@ export class CliReviewHost implements AssuranceHostPort {
 		}
 		// The transport comes first: without Herdr or herdr-core nothing can run, whatever is installed.
 		const transport = reviewTransport(this.env);
-		requireReviewBinary(profile);
+		requireReviewBinary(profile, this.env);
 		reclaimStaleReviewSnapshots(root);
 		const tree = reviewTreeState(root);
 		pinSnapshot(root, request.operationId, tree);

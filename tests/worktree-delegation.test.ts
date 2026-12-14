@@ -187,6 +187,7 @@ describe("host-only imm-kernel grant-worktree delegation", () => {
 		git("init", "-q", "-b", "feat/unattended-node");
 		git("config", "user.email", "test@example.com");
 		git("config", "user.name", "Test User");
+		git("config", "core.hooksPath", "/dev/null");
 		writeFileSync(join(root, "README.md"), "fixture\n");
 		git("add", "-A");
 		git("commit", "-qm", "initial fixture");
@@ -279,10 +280,59 @@ describe("host-only imm-kernel grant-worktree delegation", () => {
 
 	test("refuses in-session CLI grant-worktree even with cleaned env vars and blocks obfuscated shell forms across all hosts", async () => {
 		const root = createSandboxRepo({ branch: "feat/agent-boundary" });
-		const denied = runKernelGrantWorktreeCommand(["--unattended", "--json"], root);
-		expect(denied.returncode).toBe(1);
-		expect(JSON.parse(denied.stdout).error.code).toBe("agent_self_grant_refused");
+		// Real CLI subprocess invoked under a known agent ancestor with all agent env vars stripped:
+		// must fail closed via OS process-tree ancestry even when running on a clean CI host.
+		const agentDir = mkdtempSync(join(tmpdir(), "imm-fake-agent-"));
+		roots.push(agentDir);
+		const fakeAgentWrapper = join(agentDir, "claude");
+		writeFileSync(fakeAgentWrapper, '#!/bin/sh\n"$@"\nrc=$?\nexit "$rc"\n');
+		chmodSync(fakeAgentWrapper, 0o755);
+		const ancestorDenied = spawnSync(fakeAgentWrapper, [BIN, "grant-worktree", "--unattended", "--json"], {
+			cwd: root,
+			env: cleanHostEnv(),
+			encoding: "utf8",
+		});
+		expect(ancestorDenied.status).toBe(1);
+		const ancestorParsed = JSON.parse(ancestorDenied.stdout);
+		expect(ancestorParsed.error.code).toBe("agent_self_grant_refused");
+		expect(ancestorParsed.error.message).toContain("in-session agent process ancestor detected");
+		expect(ancestorParsed.error.message).toContain("claude");
 		expect(existsSync(join(root, KERNEL_DB_RELATIVE))).toBe(false);
+
+		// In-process agent host marker refuses grant-worktree even with cleaned env vars.
+		const inProcessMarked = spawnSync(
+			process.execPath,
+			[
+				"-e",
+				`import { markInSessionAgentHostProcess } from ${JSON.stringify(resolve(import.meta.dir, "../plugins/immune-brain/runtime/kernel/worktree_delegation.ts"))};
+				import { runKernelGrantWorktreeCommand } from ${JSON.stringify(resolve(import.meta.dir, "../plugins/immune-brain/runtime/commands/kernel_command.ts"))};
+				markInSessionAgentHostProcess("pi_extension");
+				const res = runKernelGrantWorktreeCommand(["--unattended", "--json"], process.cwd());
+				process.stdout.write(res.stdout);
+				process.exit(res.returncode);`,
+			],
+			{ cwd: root, env: cleanHostEnv(), encoding: "utf8" },
+		);
+		expect(inProcessMarked.status).toBe(1);
+		const markedParsed = JSON.parse(inProcessMarked.stdout);
+		expect(markedParsed.error.code).toBe("agent_self_grant_refused");
+		expect(markedParsed.error.message).toContain("running inside in-session agent host (pi_extension)");
+		expect(existsSync(join(root, KERNEL_DB_RELATIVE))).toBe(false);
+
+		// In-process CLI helper refuses when agent session env vars are present.
+		for (const envVar of ["ANTIGRAVITY_AGENT", "CLAUDECODE", "IMMUNE_BRAIN_AGENT_SESSION"] as const) {
+			const prev = process.env[envVar];
+			process.env[envVar] = "1";
+			try {
+				const denied = runKernelGrantWorktreeCommand(["--unattended", "--json"], root);
+				expect(denied.returncode).toBe(1);
+				expect(JSON.parse(denied.stdout).error.code).toBe("agent_self_grant_refused");
+				expect(existsSync(join(root, KERNEL_DB_RELATIVE))).toBe(false);
+			} finally {
+				if (prev === undefined) delete process.env[envVar];
+				else process.env[envVar] = prev;
+			}
+		}
 
 		const binResult = spawnSync(BIN, ["grant-worktree", "--unattended", "--json"], {
 			cwd: root,
@@ -291,6 +341,7 @@ describe("host-only imm-kernel grant-worktree delegation", () => {
 		});
 		expect(binResult.status).toBe(1);
 		expect(JSON.parse(binResult.stdout).error.code).toBe("agent_self_grant_refused");
+		expect(existsSync(join(root, KERNEL_DB_RELATIVE))).toBe(false);
 
 		const hookRoot = mkdtempSync(join(tmpdir(), "imm-guard-hooks-"));
 		roots.push(hookRoot);

@@ -13623,9 +13623,9 @@ var CLAUDE_REVIEW_SETTINGS = JSON.stringify({
   disableAllHooks: true,
   env: { BASH_MAX_OUTPUT_LENGTH: "150000" }
 });
-function reviewBinary(host) {
+function reviewBinary(host, env = process.env) {
   const name = REVIEW_BINARY[host];
-  return (process.env.PATH ?? "").split(delimiter2).map((dir) => join20(dir || ".", name)).find((path) => {
+  return (env.PATH ?? process.env.PATH ?? "").split(delimiter2).map((dir) => join20(dir || ".", name)).find((path) => {
     try {
       accessSync2(path, constants6.X_OK);
       return true;
@@ -13634,8 +13634,8 @@ function reviewBinary(host) {
     }
   }) ?? null;
 }
-function requireReviewBinary(profile) {
-  if (reviewBinary(profile.host))
+function requireReviewBinary(profile, env = process.env) {
+  if (reviewBinary(profile.host, env))
     return;
   throw new ReviewPreparationError("review_host_unavailable", `review_host ${profile.host} executable ${REVIEW_BINARY[profile.host]} is not on PATH`, `Install ${REVIEW_BINARY[profile.host]} on PATH or bind another host in \`agents.profiles\` in the user config, then call \`advance_assurance\``);
 }
@@ -13985,7 +13985,7 @@ class CliReviewHost {
     }
     const profile = request.profile ?? review.profile;
     const transport = reviewTransport(this.env);
-    requireReviewBinary(profile);
+    requireReviewBinary(profile, this.env);
     const slotId = `verify-${request.operationId}`;
     const slot = allocateResultSlot(review.root, slotId, request.prompt, "verify-packet.md");
     const awaitRecord = join20(slot.directory, "session-await.json");
@@ -14045,7 +14045,7 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
       throw new ReviewPreparationError("review_profile_required", "Review dispatch requires a review profile and none resolves", REVIEW_PROFILE_RECOVERY);
     }
     const transport = reviewTransport(this.env);
-    requireReviewBinary(profile);
+    requireReviewBinary(profile, this.env);
     reclaimStaleReviewSnapshots(root);
     const tree = reviewTreeState(root);
     pinSnapshot(root, request.operationId, tree);
