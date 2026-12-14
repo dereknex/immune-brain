@@ -38,6 +38,7 @@ import {
 } from "../host-core/private_file";
 import { readTaskTombstone } from "../kernel/backend_claim";
 import { readTaskRecordRaw } from "../kernel/storage";
+import { hasActiveWorktreeDelegation } from "../kernel/worktree_delegation";
 import { normalizeInitiativeSlug } from "../local_initiative";
 import { PAUSED_GATE_GUIDANCE, resumeSuspendedRun } from "../host-core/run_continuation_session";
 import { AntigravityRuntime } from "./kernel_ports";
@@ -617,6 +618,19 @@ function evaluatePreToolUseSync(
 ): SyncPreToolUseEvaluation {
 	const toolName = payload.toolCall.name;
 	const cwd = payload.workspacePaths?.[0] ?? process.cwd();
+	if (
+		(toolName === "run_command" || toolName === "Bash") &&
+		typeof payload.toolCall.args?.CommandLine === "string" &&
+		/\bimm-kernel\b.*\bgrant-worktree\b/.test(payload.toolCall.args.CommandLine)
+	) {
+		return {
+			done: true,
+			result: {
+				decision: "deny",
+				reason: "agent_self_grant_refused: in-session agents cannot invoke imm-kernel grant-worktree",
+			},
+		};
+	}
 
 	const call = extractPrivilegedCall(toolName, payload.toolCall.args ?? {});
 	if (!call) {
@@ -739,6 +753,7 @@ async function prepareEnrollConfirmation(
 ): Promise<PreToolUseHookDecision> {
 	const { call, cwd, root, stepIdx, admissionId } = sync;
 	if ("native_decision" in call.opArgs || "entry_token" in call.opArgs) return { decision: "allow" };
+	if (hasActiveWorktreeDelegation(cwd)) return { decision: "allow" };
 	const rawTaskId = typeof call.opArgs.task_id === "string" ? call.opArgs.task_id.trim() : "";
 	let initiativeSlug: string | undefined;
 	if (typeof call.opArgs.initiative_slug === "string" && call.opArgs.initiative_slug.trim()) {

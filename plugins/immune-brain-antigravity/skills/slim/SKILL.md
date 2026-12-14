@@ -25,3 +25,4 @@ or all references as an entry prerequisite.
 - approved mutation before any edit: [Mutation Envelope](../../dist/slim.md#mutation-envelope), [Approved Mutation](../../dist/slim.md#approved-mutation)
 - completion: [Verify and Report](../../dist/slim.md#verify-and-report)
 - interruption or changed candidate before resuming: [Manifest Approval and Recovery](../../dist/slim.md#manifest-approval-and-recovery); start a fresh scan
+- unattended sandbox single-round mode (active worktree lease or isolated-branch Draft-PR): [Unattended Sandbox Single-Round Mode](../../dist/slim.md#unattended-sandbox-single-round-mode)

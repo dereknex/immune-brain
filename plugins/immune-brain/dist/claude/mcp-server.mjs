@@ -933,6 +933,9 @@ function readMeta(db, key) {
 function writeMeta(db, key, value) {
   db.prepare("INSERT INTO store_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
 }
+function readStoreMetaKey(db, key) {
+  return readMeta(db, key);
+}
 function applyPragmas(db, busyTimeoutMs, writable) {
   if (writable) {
     db.exec("PRAGMA journal_mode = WAL");
@@ -1240,7 +1243,7 @@ var TASK_PHASES = ["working", "review", "done", "stopped"];
 var TASK_LIFECYCLES = ["active", "done", "stopped"];
 var TASK_ARTIFACT_STATES = ["active", "frozen"];
 var TASK_RISKS = ["routine", "material", "critical"];
-var RECORDED_ENROLLMENT_CONFIRMATION_SOURCES = ["user_session", "external_approval", "tracker_approval", "policy_auto"];
+var RECORDED_ENROLLMENT_CONFIRMATION_SOURCES = ["user_session", "external_approval", "delegated_worktree", "tracker_approval", "policy_auto"];
 var TASK_INTENT_CONTRACT_V1 = "assurance_kernel/task_intent/v1";
 var TASK_RECORD_CONTRACT_V2 = "assurance_kernel/task_record/v2";
 var TASK_RECORD_CONTRACT_V3 = "assurance_kernel/task_record/v3";
@@ -1647,6 +1650,72 @@ function parseVerificationDescriptor(text) {
     command: command(raw.command),
     environment: { prepare: env.prepare === undefined || env.prepare === null ? null : command(env.prepare), writable_paths: paths }
   };
+}
+var VERIFICATION_SHORTHAND_DEFAULTS = {
+  cwd: ".",
+  timeout_ms: 180000,
+  max_output_bytes: 65536,
+  environment: { prepare: null, writable_paths: [] }
+};
+var UNSAFE_SHORTHAND_PATTERN = /[|;&$><`"'\\\x00-\x1f\x7f]/;
+function expandVerificationShorthand(input) {
+  if (typeof input === "object" && input !== null && !Array.isArray(input)) {
+    const proto = Object.getPrototypeOf(input);
+    if (proto !== Object.prototype && proto !== null)
+      throw new VerificationDescriptorError("verification must be a plain v2 descriptor object/JSON string, argv array, or command string");
+    let serialized;
+    try {
+      serialized = JSON.stringify(input);
+    } catch {
+      throw new VerificationDescriptorError("verification descriptor object must be JSON-serializable");
+    }
+    if (Buffer.byteLength(serialized, "utf8") > VERIFICATION_DESCRIPTOR_BOUNDS.max_descriptor_bytes)
+      throw new VerificationDescriptorError("verification descriptor exceeds the byte bound");
+    return parseVerificationDescriptor(serialized);
+  }
+  if (typeof input === "string") {
+    if (Buffer.byteLength(input, "utf8") > VERIFICATION_DESCRIPTOR_BOUNDS.max_descriptor_bytes)
+      throw new VerificationDescriptorError("verification descriptor exceeds the byte bound");
+    if (input.trimStart().startsWith("{"))
+      return parseVerificationDescriptor(input);
+    if (UNSAFE_SHORTHAND_PATTERN.test(input))
+      throw new VerificationDescriptorError("verification_shorthand_unsafe: verification command shorthand must not contain shell metacharacters or control characters");
+    const trimmed = input.trim();
+    if (!trimmed)
+      throw new VerificationDescriptorError("verification_shorthand_unsafe: verification command shorthand must not be empty");
+    const tokens = trimmed.split(/ +/);
+    return parseVerificationDescriptor(JSON.stringify({
+      contract: VERIFICATION_DESCRIPTOR_CONTRACT,
+      command: {
+        executable: tokens[0],
+        argv: tokens.slice(1),
+        cwd: VERIFICATION_SHORTHAND_DEFAULTS.cwd,
+        timeout_ms: VERIFICATION_SHORTHAND_DEFAULTS.timeout_ms,
+        max_output_bytes: VERIFICATION_SHORTHAND_DEFAULTS.max_output_bytes
+      },
+      environment: VERIFICATION_SHORTHAND_DEFAULTS.environment
+    }));
+  }
+  if (Array.isArray(input)) {
+    if (input.length === 0 || !input.every((item) => typeof item === "string"))
+      throw new VerificationDescriptorError("verification argv shorthand must be a non-empty array of strings");
+    return parseVerificationDescriptor(JSON.stringify({
+      contract: VERIFICATION_DESCRIPTOR_CONTRACT,
+      command: {
+        executable: input[0],
+        argv: input.slice(1),
+        cwd: VERIFICATION_SHORTHAND_DEFAULTS.cwd,
+        timeout_ms: VERIFICATION_SHORTHAND_DEFAULTS.timeout_ms,
+        max_output_bytes: VERIFICATION_SHORTHAND_DEFAULTS.max_output_bytes
+      },
+      environment: VERIFICATION_SHORTHAND_DEFAULTS.environment
+    }));
+  }
+  throw new VerificationDescriptorError("verification must be a v2 descriptor object/JSON string, argv array, or command string");
+}
+function canonicalDescriptorBytes(descriptor) {
+  return `${JSON.stringify(descriptor, null, 2)}
+`;
 }
 
 // plugins/immune-brain/runtime/no_touch.ts
@@ -2558,7 +2627,7 @@ function parseTaskRecordAtVersion(raw, version) {
     "attestations",
     "findings",
     "history",
-    ...version === 4 ? ["git_base_head", "review_round_budget_extension", "residual_risk_acceptance", "confirmation_source"] : []
+    ...version === 4 ? ["git_base_head", "review_round_budget_extension", "residual_risk_acceptance", "confirmation_source", "authority_source"] : []
   ], "record", violations);
   const expectedContract = version === 4 ? TASK_RECORD_CONTRACT_V4 : TASK_RECORD_CONTRACT_V3;
   if (value.contract !== expectedContract)
@@ -2641,6 +2710,15 @@ function parseTaskRecordAtVersion(raw, version) {
     else
       confirmationSource = value.confirmation_source;
   }
+  let authoritySource;
+  if (value.authority_source !== undefined) {
+    if (version !== 4)
+      violations.push("record.authority_source is only valid on a v4 record");
+    else if (!RECORDED_ENROLLMENT_CONFIRMATION_SOURCES.includes(value.authority_source))
+      violations.push(`record.authority_source must be one of ${RECORDED_ENROLLMENT_CONFIRMATION_SOURCES.join(", ")}`);
+    else
+      authoritySource = value.authority_source;
+  }
   if (findings.some((finding) => finding.status === "accepted_risk") && residualRiskAcceptance === undefined)
     violations.push("record.residual_risk_acceptance is required while a finding is accepted_risk");
   if (residualRiskAcceptance) {
@@ -2691,6 +2769,7 @@ function parseTaskRecordAtVersion(raw, version) {
     ...version === 4 && budgetExtension !== undefined ? { review_round_budget_extension: budgetExtension } : {},
     ...version === 4 && residualRiskAcceptance !== undefined ? { residual_risk_acceptance: residualRiskAcceptance } : {},
     ...version === 4 && confirmationSource !== undefined ? { confirmation_source: confirmationSource } : {},
+    ...version === 4 && authoritySource !== undefined ? { authority_source: authoritySource } : {},
     attestations,
     findings,
     history
@@ -10972,7 +11051,7 @@ function listMcpTools() {
       type: "object",
       properties: {
         ...tool.name === "submit_session_result" ? {} : { task_id: { type: "string" } },
-        ...tool.name === "enroll" ? { initiative_slug: { type: "string" } } : {},
+        ...tool.name === "enroll" ? { initiative_slug: { type: "string" }, intent: { type: "object" } } : {},
         ...tool.name === "submit_session_result" ? { slot_id: { type: "string" }, result: { type: "string" } } : {},
         ...tool.name === "approve_breaking_intent_revision" || tool.name === "revise_intent" ? { next_intent: NEXT_INTENT_SCHEMA } : {},
         ...tool.name === "stop" || tool.name === "request_authorization" ? { reason: { type: "string" } } : {},
@@ -11273,7 +11352,11 @@ function createMcpRuntime(profile, options = {}) {
         const taskId = rawTaskId || (initiativeSlug ? await runtime.resolveInitiativeFirstTaskId(initiativeSlug) : "");
         if (!taskId)
           throw new Error("task_id or initiative_slug is required");
-        return runtime.enroll(taskId, gatedToolMeta(name, taskId, workspace, { ...meta, ...initiativeSlug ? { initiativeSlug } : {} }));
+        return runtime.enroll(taskId, gatedToolMeta(name, taskId, workspace, {
+          ...meta,
+          ...initiativeSlug ? { initiativeSlug } : {},
+          ...args.intent !== undefined ? { inlineIntent: args.intent } : {}
+        }));
       }
       const taskId = String(args.task_id ?? "");
       if (!taskId)
@@ -13086,7 +13169,7 @@ function consumePhaseAdmission(toolUseId, operation, root = tmpdir4()) {
 }
 
 // plugins/immune-brain/runtime/claude/run_continuation.ts
-import { realpathSync as realpathSync17, openSync as openSync8, fstatSync as fstatSync7, readSync as readSync4, closeSync as closeSync8 } from "node:fs";
+import { realpathSync as realpathSync18, openSync as openSync8, fstatSync as fstatSync7, readSync as readSync4, closeSync as closeSync8 } from "node:fs";
 import { tmpdir as tmpdir6, homedir as homedir3 } from "node:os";
 
 // plugins/immune-brain/runtime/assurance/review_mediation.ts
@@ -13179,13 +13262,13 @@ async function submitMediatedReview(coordinator, ctx, taskId, verdictInput, insp
 }
 
 // plugins/immune-brain/runtime/host-core/run_continuation_session.ts
-import { existsSync as existsSync12, lstatSync as lstatSync14, realpathSync as realpathSync16, renameSync as renameSync4, rmSync as rmSync10 } from "node:fs";
+import { existsSync as existsSync12, lstatSync as lstatSync14, realpathSync as realpathSync17, renameSync as renameSync4, rmSync as rmSync10 } from "node:fs";
 import { randomUUID as randomUUID11 } from "node:crypto";
-import { basename as basename3, dirname as dirname14, isAbsolute as isAbsolute10, join as join24, relative as relative5, resolve as resolve14 } from "node:path";
+import { basename as basename3, dirname as dirname14, isAbsolute as isAbsolute10, join as join24, relative as relative5, resolve as resolve15 } from "node:path";
 
 // plugins/immune-brain/runtime/host-core/runtime_base.ts
 import { createHash as createHash24, randomUUID as randomUUID10 } from "node:crypto";
-import { lstatSync as lstatSync13, mkdirSync as mkdirSync7, readFileSync as readFileSync17, realpathSync as realpathSync15, renameSync as renameSync3, rmSync as rmSync9, writeFileSync as writeFileSync9 } from "node:fs";
+import { lstatSync as lstatSync13, mkdirSync as mkdirSync7, readFileSync as readFileSync17, realpathSync as realpathSync16, renameSync as renameSync3, rmSync as rmSync9, writeFileSync as writeFileSync9 } from "node:fs";
 import { dirname as dirname13, join as join23 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/cli_review.ts
@@ -14293,13 +14376,86 @@ async function runDeterministicQa(snapshot, descriptors, options = {}) {
   };
 }
 
+// plugins/immune-brain/runtime/kernel/worktree_delegation.ts
+import { realpathSync as realpathSync15 } from "node:fs";
+import { resolve as resolve14 } from "node:path";
+var WORKTREE_DELEGATION_CONTRACT = "assurance_kernel/worktree_delegation/v1";
+var WORKTREE_DELEGATION_META_KEY = "worktree_delegation";
+function canonicalRoot3(root) {
+  try {
+    return realpathSync15(root);
+  } catch {
+    return resolve14(root);
+  }
+}
+function parseWorktreeDelegation(raw) {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    return null;
+  const record = raw;
+  if (record.contract !== WORKTREE_DELEGATION_CONTRACT)
+    return null;
+  if (typeof record.lease_id !== "string" || record.lease_id.length === 0)
+    return null;
+  if (typeof record.unattended !== "boolean")
+    return null;
+  if (typeof record.no_push !== "boolean")
+    return null;
+  if (typeof record.no_tracker !== "boolean")
+    return null;
+  if (typeof record.forced !== "boolean")
+    return null;
+  if (typeof record.granted_at !== "string" || record.granted_at.length === 0)
+    return null;
+  if (typeof record.actor !== "string" || record.actor.length === 0)
+    return null;
+  if (record.branch !== null && typeof record.branch !== "string")
+    return null;
+  if (typeof record.worktree_root !== "string" || record.worktree_root.length === 0)
+    return null;
+  return {
+    contract: WORKTREE_DELEGATION_CONTRACT,
+    lease_id: record.lease_id,
+    unattended: record.unattended,
+    no_push: record.no_push,
+    no_tracker: record.no_tracker,
+    forced: record.forced,
+    granted_at: record.granted_at,
+    actor: record.actor,
+    branch: record.branch,
+    worktree_root: record.worktree_root
+  };
+}
+function readWorktreeDelegation(root) {
+  const canonical = canonicalRoot3(root);
+  try {
+    const raw = withKernelRead(canonical, (db) => readStoreMetaKey(db, WORKTREE_DELEGATION_META_KEY));
+    if (!raw)
+      return null;
+    const parsed = parseWorktreeDelegation(JSON.parse(raw));
+    if (!parsed)
+      return null;
+    if (canonicalRoot3(parsed.worktree_root) !== canonical)
+      return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+function hasActiveWorktreeDelegation(root) {
+  const lease = readWorktreeDelegation(root);
+  return lease !== null && lease.unattended === true;
+}
+
 // plugins/immune-brain/runtime/kernel/enrollment_confirmation.ts
-function verifyEnrollmentConfirmation(_root, input, _intent) {
+function verifyEnrollmentConfirmation(root, input, _intent) {
   const source = input.source;
   if (source === "user_session")
     return { ok: true };
   if (source === "external_approval") {
     return input.external_approval_enabled === true ? { ok: true } : { ok: false, reason: "external_approval_disabled" };
+  }
+  if (source === "delegated_worktree") {
+    return hasActiveWorktreeDelegation(root) ? { ok: true } : { ok: false, reason: "delegated_worktree_inactive" };
   }
   return { ok: false, reason: `unknown_confirmation_source: ${String(source)}` };
 }
@@ -14554,7 +14710,7 @@ var VALID_HALT_REASONS = new Set([
 ]);
 function safeRealpath(root) {
   try {
-    return realpathSync15(root);
+    return realpathSync16(root);
   } catch {
     return null;
   }
@@ -15096,12 +15252,12 @@ function observeSessionSlot(workspace, outputPath) {
   let realWorkspace;
   let realSlotDir;
   try {
-    realWorkspace = realpathSync16(workspace);
-    const resolvedOutput = isAbsolute10(outputPath) ? outputPath : resolve14(realWorkspace, outputPath);
+    realWorkspace = realpathSync17(workspace);
+    const resolvedOutput = isAbsolute10(outputPath) ? outputPath : resolve15(realWorkspace, outputPath);
     const slotDir = dirname14(resolvedOutput);
     if (!lstatSync14(slotDir).isDirectory())
       return "unobserved";
-    realSlotDir = realpathSync16(slotDir);
+    realSlotDir = realpathSync17(slotDir);
   } catch {
     return "unobserved";
   }
@@ -15142,7 +15298,7 @@ function bindSessionSlot(metadata, outputPath, operation) {
 }
 function readSessionToolCall(host, root, toolId, operation, workspace) {
   const record = readLast(callPath(host, toolId, root), cacheDir(root, host.cache_name));
-  if (!record || record.operation !== operation || record.tool_use_id !== toolId || record.workspace !== realpathSync16(workspace) || typeof record.session_id !== "string" || !record.session_id || !host.entry_state(record.session_id)?.run_live)
+  if (!record || record.operation !== operation || record.tool_use_id !== toolId || record.workspace !== realpathSync17(workspace) || typeof record.session_id !== "string" || !record.session_id || !host.entry_state(record.session_id)?.run_live)
     return null;
   return record.session_id;
 }
@@ -15528,7 +15684,7 @@ async function runContinuationHookOutput(payload, root = tmpdir6()) {
   const sessionId = typeof payload.session_id === "string" ? payload.session_id : "";
   if (!sessionId)
     return null;
-  const workspace = realpathSync17(typeof payload.cwd === "string" && payload.cwd ? payload.cwd : process.cwd());
+  const workspace = realpathSync18(typeof payload.cwd === "string" && payload.cwd ? payload.cwd : process.cwd());
   const event = continuationEvent(payload, workspace);
   if (!event)
     return null;
@@ -15545,7 +15701,7 @@ import { execFileSync as execFileSync15, spawnSync as spawnSync7 } from "node:ch
 // plugins/immune-brain/runtime/kernel/pi_canary_prepare.ts
 import { createHash as createHash25 } from "node:crypto";
 import { spawnSync as spawnSync6 } from "node:child_process";
-import { resolve as resolve15 } from "node:path";
+import { resolve as resolve16 } from "node:path";
 var SOURCE_PATH = stateDatabasePath();
 var GIT_OBJECT_ID4 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 function readGitHead(root) {
@@ -15571,8 +15727,8 @@ function stableStringify2(value) {
 function preparePiCanary(root, input) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(input.task_id))
     throw new Error("task id must match [A-Za-z0-9][A-Za-z0-9._-]{0,127}");
-  const canonicalRoot = resolve15(root);
-  const statePath = resolve15(canonicalRoot, SOURCE_PATH);
+  const canonicalRoot = resolve16(root);
+  const statePath = resolve16(canonicalRoot, SOURCE_PATH);
   let intent = null;
   try {
     const read = readTaskIntent(canonicalRoot, input.task_id);
@@ -15681,8 +15837,8 @@ function inspectUpstreamDivergence(root) {
 }
 // plugins/immune-brain/runtime/assurance/workflow_autocommit.ts
 import { execFileSync as execFileSync16, spawnSync as spawnSync8 } from "node:child_process";
-import { accessSync as accessSync3, chmodSync as chmodSync2, constants as constants7, lstatSync as lstatSync15, mkdirSync as mkdirSync8, mkdtempSync as mkdtempSync3, readdirSync as readdirSync7, realpathSync as realpathSync18, rmSync as rmSync11, writeFileSync as writeFileSync10 } from "node:fs";
-import { isAbsolute as isAbsolute11, join as join25, resolve as resolve16 } from "node:path";
+import { accessSync as accessSync3, chmodSync as chmodSync2, constants as constants7, lstatSync as lstatSync15, mkdirSync as mkdirSync8, mkdtempSync as mkdtempSync3, readdirSync as readdirSync7, realpathSync as realpathSync19, rmSync as rmSync11, writeFileSync as writeFileSync10 } from "node:fs";
+import { isAbsolute as isAbsolute11, join as join25, resolve as resolve17 } from "node:path";
 import { tmpdir as tmpdir7 } from "node:os";
 function identityEnv(root) {
   const configured = (key) => {
@@ -15744,7 +15900,7 @@ function commitWithPathGuard(root, dirty, before, subject) {
   if (!version || Number(version[1]) < 2 || Number(version[1]) === 2 && Number(version[2]) < 29)
     throw new Error("automatic commit requires Git 2.29 or newer for its ref transaction guard");
   const targetRef = git4(root, ["rev-parse", "--symbolic-full-name", "HEAD"]).trim();
-  const originalHooks = resolve16(root, git4(root, ["rev-parse", "--git-path", "hooks"]).trim());
+  const originalHooks = resolve17(root, git4(root, ["rev-parse", "--git-path", "hooks"]).trim());
   const temporary = mkdtempSync3(join25(tmpdir7(), "imm-commit-hooks-"));
   const hooks = join25(temporary, "hooks");
   try {
@@ -15835,7 +15991,7 @@ exec ${quote(process.execPath)} ${quote(guard)} "$@"
   }
 }
 function commitWorkflowPaths(projectRoot, input) {
-  const root = realpathSync18(resolve16(projectRoot));
+  const root = realpathSync19(resolve17(projectRoot));
   const listed = [...new Set(input.paths)].sort();
   if (listed.length === 0)
     return { committed: false };
@@ -15845,7 +16001,7 @@ function commitWorkflowPaths(projectRoot, input) {
     throw new Error("automatic commit requires a one-line subject");
   input.signal?.throwIfAborted();
   const toplevel = git4(root, ["rev-parse", "--show-toplevel"]).trim();
-  if (realpathSync18(resolve16(toplevel)) !== root)
+  if (realpathSync19(resolve17(toplevel)) !== root)
     throw new Error("automatic commit requires the repository root as the project root");
   git4(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
   if (splitNull2(git4(root, ["ls-files", "--unmerged", "-z"])).length > 0)
@@ -15920,7 +16076,7 @@ function assertCleanGitTreeForPaths(root, paths) {
   for (const path of paths)
     assertListedPath(root, path);
   const toplevel = git4(root, ["rev-parse", "--show-toplevel"]).trim();
-  if (realpathSync18(resolve16(toplevel)) !== root)
+  if (realpathSync19(resolve17(toplevel)) !== root)
     throw new Error("automatic commit requires the repository root as the project root");
   git4(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
   if (splitNull2(git4(root, ["ls-files", "--unmerged", "-z"])).length > 0)
@@ -15930,7 +16086,7 @@ function assertCleanGitTreeForPaths(root, paths) {
     throw new Error(`automatic commit refuses assume-unchanged or skip-worktree paths: ${flagged.join(", ")}`);
 }
 function stageSettledAuditPaths(projectRoot, taskId, signal) {
-  const root = realpathSync18(resolve16(projectRoot));
+  const root = realpathSync19(resolve17(projectRoot));
   const evidence = readSettledTaskEvidence(root, taskId);
   const record = evidence?.record;
   if (!evidence || !record || record.lifecycle !== "done")
@@ -15965,16 +16121,25 @@ function commitSettledDelivery(projectRoot, taskId, signalOrOptions) {
   const { signal, sequentialInitiativeAuthorized } = resolveSettleCommitOptions(signalOrOptions);
   let root;
   let commitMode;
+  let delegationNoPush = false;
   try {
-    root = realpathSync18(resolve16(projectRoot));
+    root = realpathSync19(resolve17(projectRoot));
+    const delegation = readWorktreeDelegation(root);
+    const delegated = delegation?.unattended === true;
+    delegationNoPush = delegated && delegation.no_push === true;
     const prefMode = readGitIntegrationPreference(root).mode;
-    if (prefMode !== "auto" && !sequentialInitiativeAuthorized)
+    if (prefMode !== "auto" && !sequentialInitiativeAuthorized && !delegated)
       return null;
-    commitMode = prefMode === "auto" ? "auto" : "serial_initiative";
+    commitMode = delegated ? "delegated_worktree" : prefMode === "auto" ? "auto" : "serial_initiative";
   } catch {
     return null;
   }
-  const skipped = (reason) => ({ mode: commitMode, committed: false, reason });
+  const skipped = (reason) => ({
+    mode: commitMode,
+    committed: false,
+    reason,
+    ...delegationNoPush ? { no_push: true } : {}
+  });
   try {
     const evidence = readSettledTaskEvidence(root, taskId);
     const record = evidence?.record;
@@ -15988,7 +16153,7 @@ function commitSettledDelivery(projectRoot, taskId, signalOrOptions) {
     if (candidatePaths.length === 0)
       return skipped("the settled delivery changed no scoped path");
     const result = commitWorkflowPaths(root, { paths: candidatePaths, subject: settleCommitSubject(taskId), signal });
-    return result.committed ? { mode: commitMode, ...result } : skipped("the settled delivery is already committed");
+    return result.committed ? { mode: commitMode, ...result, ...delegationNoPush ? { no_push: true } : {} } : skipped("the settled delivery is already committed");
   } catch (error) {
     return skipped(error instanceof Error ? error.message : String(error));
   }
@@ -16027,7 +16192,7 @@ function deriveAuthorizationOperation(input) {
 
 // plugins/immune-brain/runtime/github_issue_tracker_core.ts
 import { spawn as spawn2 } from "node:child_process";
-import { resolve as resolve17 } from "node:path";
+import { resolve as resolve18 } from "node:path";
 var CONTRACT = "immune_brain/github_issue_tracker_result/v1";
 var PROTOCOL_MARKER = "<!-- immune-brain-tracker:v1 -->";
 var KIND_INITIATIVE_MARKER = "<!-- immune-brain:kind=initiative -->";
@@ -16445,7 +16610,7 @@ async function readBlockedByIds(root, gh, operation, repository, childNumber) {
 }
 async function observeGithubInitiative(root, initiativeId, gh = createGhTransport()) {
   const id = identifier(initiativeId, "initiative_id");
-  const source = await snapshot(resolve17(root), gh, "create-initiative");
+  const source = await snapshot(resolve18(root), gh, "create-initiative");
   if ("contract" in source)
     throw new Error(source.message);
   const parent = initiativeLookup(source.issues, source.repository.id, id);
@@ -16503,7 +16668,7 @@ async function observeGithubInitiative(root, initiativeId, gh = createGhTranspor
   };
 }
 // plugins/immune-brain/runtime/github_issue_tracker_operations.ts
-import { basename as basename4, relative as relative6, resolve as resolve19, sep as sep7 } from "node:path";
+import { basename as basename4, relative as relative6, resolve as resolve20, sep as sep7 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/parent_completion.ts
 function isDelivered(root, taskId) {
@@ -16527,7 +16692,7 @@ function observeSettledParentCompletion(root, requiredTaskIds) {
 
 // plugins/immune-brain/runtime/github_issue_tracker_bodies.ts
 import { existsSync as existsSync13 } from "node:fs";
-import { resolve as resolve18 } from "node:path";
+import { resolve as resolve19 } from "node:path";
 function displayName(value, name, max) {
   if (typeof value !== "string" || !value.trim())
     throw new Error(`${name} is required: publish a bounded display name instead of the full goal text`);
@@ -16592,7 +16757,7 @@ async function attachBlockedBy(root, gh, operation, repository, childNumber, blo
   return confirmed;
 }
 function carrierConflict(root, operation, initiativeId) {
-  if (!existsSync13(resolve18(root, "docs", "initiatives", `${initiativeId}.md`)))
+  if (!existsSync13(resolve19(root, "docs", "initiatives", `${initiativeId}.md`)))
     return null;
   return result(operation, "permanent_failure", `Initiative carrier conflict: docs/initiatives/${initiativeId}.md already owns this slug locally; remove the duplicate carrier before using the GitHub projection`);
 }
@@ -17242,7 +17407,11 @@ async function runGithubTrackerOperation(root, input, gh = createGhTransport()) 
   } catch (error) {
     return result(input.op, "permanent_failure", error instanceof Error ? error.message : String(error));
   }
-  const absoluteRoot = resolve19(root);
+  const absoluteRoot = resolve20(root);
+  const delegation = readWorktreeDelegation(absoluteRoot);
+  if (delegation?.unattended && delegation.no_tracker) {
+    return result(operation.op, "permanent_failure", "delegation_no_tracker: remote GitHub issue/PR writes are disabled by active worktree delegation (--no-tracker)");
+  }
   if (operation.op !== "mark-terminal") {
     const conflict = carrierConflict(absoluteRoot, operation.op, operation.initiative_id);
     if (conflict)
@@ -17396,7 +17565,8 @@ function buildTaskRecordV4(input, intent, gitBaseHead) {
     attestations: [],
     findings: [],
     history: [],
-    ...input.confirmation?.source === "external_approval" ? { confirmation_source: "external_approval" } : {}
+    ...input.confirmation?.source === "external_approval" ? { confirmation_source: "external_approval" } : {},
+    ...input.confirmation?.source === "delegated_worktree" ? { confirmation_source: "delegated_worktree", authority_source: "delegated_worktree" } : {}
   };
 }
 function runEnrollmentRehearsal(root, input, capability, registry) {
@@ -17540,10 +17710,10 @@ function enrollCanaryTask(root, input, registry) {
 import { execFileSync as execFileSync17 } from "node:child_process";
 import { createHash as createHash26 } from "node:crypto";
 import { lstatSync as lstatSync16, readFileSync as readFileSync18 } from "node:fs";
-import { resolve as resolve20 } from "node:path";
+import { resolve as resolve21 } from "node:path";
 function untrackedTaskIntentPath(root, taskId) {
   const path = `${INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
-  const stat = lstatSync16(resolve20(root, path), { throwIfNoEntry: false });
+  const stat = lstatSync16(resolve21(root, path), { throwIfNoEntry: false });
   if (!stat?.isFile())
     return null;
   try {
@@ -17564,7 +17734,7 @@ function localInitiativePath(initiativeSlug) {
   return `docs/initiatives/${initiativeSlug}.md`;
 }
 function hasLocalInitiative(root, initiativeSlug) {
-  const stat = lstatSync16(resolve20(root, localInitiativePath(initiativeSlug)), { throwIfNoEntry: false });
+  const stat = lstatSync16(resolve21(root, localInitiativePath(initiativeSlug)), { throwIfNoEntry: false });
   if (!stat)
     return false;
   if (!stat.isFile())
@@ -17583,7 +17753,7 @@ function observeLocalInitiative(root, initiativeSlug) {
   const slices = [];
   let inTasks = false;
   let fence = false;
-  for (const raw of readFileSync18(resolve20(root, path), "utf8").split(/\r?\n/)) {
+  for (const raw of readFileSync18(resolve21(root, path), "utf8").split(/\r?\n/)) {
     const line = raw.trim();
     if (line.startsWith("```")) {
       fence = !fence;
@@ -17882,8 +18052,8 @@ function planSerialInitiativeQueue(root, observation) {
 
 // plugins/immune-brain/runtime/host-core/runtime.ts
 import { execFileSync as execFileSync18 } from "node:child_process";
-import { readFileSync as readFileSync19, realpathSync as realpathSync19, writeFileSync as writeFileSync11 } from "node:fs";
-import { join as join26 } from "node:path";
+import { existsSync as existsSync14, mkdirSync as mkdirSync9, readFileSync as readFileSync19, realpathSync as realpathSync20, writeFileSync as writeFileSync11 } from "node:fs";
+import { dirname as dirname15, join as join26, resolve as resolve22 } from "node:path";
 class HostRuntime extends HostRuntimeBase {
   gateWaitListener;
   bindGateWaitListener(listener) {
@@ -17926,7 +18096,45 @@ ${divergence.notice}` : base;
     const projectedRisk = applyScopeRiskFloor(intent, readRiskFloor(this.cwd)).risk;
     return { preparation, intent, projectedRisk };
   }
-  async commitSliceEnrollment(taskId, preflight, confirmationRef, now, signal) {
+  materializeInlineLocalIntent(taskId, inlineIntent) {
+    if (this.previewing || inlineIntent === undefined || inlineIntent === null)
+      return;
+    const projectIntentPath = resolve22(this.cwd, "docs", "plans", `${taskId}.intent.json`);
+    const localPathRelative = localIntentSidecarPath(taskId);
+    const localIntentPath = resolve22(this.cwd, localPathRelative);
+    if (existsSync14(projectIntentPath) || existsSync14(localIntentPath))
+      return;
+    if (typeof inlineIntent !== "object" || Array.isArray(inlineIntent)) {
+      throw new EnrollmentRehearsalError(["inline intent must be an object"]);
+    }
+    const raw = inlineIntent;
+    const acceptance = Array.isArray(raw.acceptance) ? raw.acceptance.map((entry) => {
+      if (typeof entry === "object" && entry !== null && !Array.isArray(entry)) {
+        const item = entry;
+        return {
+          ...item,
+          ...Object.hasOwn(item, "verification") ? { verification: canonicalDescriptorBytes(expandVerificationShorthand(item.verification)) } : {}
+        };
+      }
+      return entry;
+    }) : raw.acceptance;
+    const candidate = {
+      ...raw,
+      contract: "assurance_kernel/task_intent/v1",
+      task_id: taskId,
+      revision: typeof raw.revision === "number" ? raw.revision : 1,
+      owner: "user",
+      acceptance
+    };
+    const parsed = parseProjectTaskIntent(this.cwd, candidate);
+    mkdirSync9(dirname15(localIntentPath), { recursive: true });
+    writeFileSync11(localIntentPath, `${JSON.stringify(parsed, null, 2)}
+`, {
+      encoding: "utf8",
+      flag: "wx"
+    });
+  }
+  async commitSliceEnrollment(taskId, preflight, confirmationRef, now, signal, confirmation = { source: "user_session" }) {
     const { preparation } = preflight;
     const capabilityBinding = {
       task_id: taskId,
@@ -17940,7 +18148,7 @@ ${divergence.notice}` : base;
     };
     const outcome = await enrollTask(this.cwd, this.enrollmentRegistry, {
       binding: capabilityBinding,
-      confirmation: { source: "user_session" },
+      confirmation,
       now,
       checkpoint: () => !signal?.aborted
     });
@@ -17958,9 +18166,14 @@ ${divergence.notice}` : base;
   }
   async enroll(taskId, meta) {
     const now = new Date().toISOString();
+    const delegation = readWorktreeDelegation(this.cwd);
+    const delegated = delegation?.unattended === true;
+    if (meta.inlineIntent !== undefined) {
+      this.materializeInlineLocalIntent(taskId, meta.inlineIntent);
+    }
     if (meta.initiativeSlug) {
       const slug = normalizeInitiativeSlug(meta.initiativeSlug);
-      const workspace = realpathSync19(this.cwd);
+      const workspace = realpathSync20(this.cwd);
       let existing = this.ensureSerialInitiativeLoaded();
       if (existing && (existing.halted || existing.cursor >= existing.queue.length)) {
         this.serialInitiative = null;
@@ -17980,7 +18193,7 @@ ${divergence.notice}` : base;
           ]);
         }
         const preflight = this.preflightSliceEnrollment(taskId, now);
-        if (preflight.projectedRisk === "critical") {
+        if (preflight.projectedRisk === "critical" && !delegated) {
           existing.halted = {
             reason: "critical_slice",
             task_id: taskId,
@@ -18000,7 +18213,7 @@ ${divergence.notice}` : base;
         }
         if (this.previewing)
           return null;
-        const confirmationRef = this.profile.confirmationRef({
+        const confirmationRef = delegated && delegation ? `delegated_worktree:${delegation.lease_id}` : this.profile.confirmationRef({
           connectionId: meta.sessionId,
           toolCallId: meta.toolCallId,
           requestId: existing.request_id,
@@ -18012,7 +18225,7 @@ ${divergence.notice}` : base;
           bindingDigest: preflight.preparation.digest,
           planDigest: existing.plan_digest
         });
-        await this.commitSliceEnrollment(taskId, preflight, confirmationRef, now, meta.signal);
+        await this.commitSliceEnrollment(taskId, preflight, confirmationRef, now, meta.signal, delegated ? { source: "delegated_worktree" } : { source: "user_session" });
         return {
           ...await this.status(taskId),
           state: "enrolled",
@@ -18038,25 +18251,36 @@ ${divergence.notice}` : base;
         throw new EnrollmentRehearsalError([`serial_initiative_order_mismatch: expected ${first.task_id}, got ${taskId}`]);
       }
       const preflight = this.preflightSliceEnrollment(taskId, now);
-      if (preflight.projectedRisk === "critical") {
+      if (preflight.projectedRisk === "critical" && !delegated) {
         throw new EnrollmentRehearsalError([
           `critical_slice_requires_human: critical Slice ${first.slice_id} (${taskId}) requires explicit single-task human confirmation`
         ]);
       }
-      this.emitGateWaitNotice("enroll", taskId);
-      const gate = await this.gate("enroll", { ...meta, taskId, initiativeSlug: plan.initiative_id }, {
-        risk: preflight.projectedRisk,
-        intentRevision: preflight.preparation.intent.revision,
-        intentContentHash: preflight.preparation.intent.content_hash,
-        bindingDigest: preflight.preparation.digest,
-        gitBaseNotice: this.buildEnrollmentGitBaseNotice(preflight.intent.goal, preflight.preparation.git_base_head, `serial Initiative ${plan.initiative_id}: ${plan.queue.length} slice(s)`),
-        initiativeSerial: this.buildSerialConfirmationPayload(plan)
-      });
+      let gateRequestId;
+      let gateConfirmationRef;
+      if (delegated && delegation) {
+        if (this.previewing)
+          return null;
+        gateRequestId = `delegated_worktree:${delegation.lease_id}`;
+        gateConfirmationRef = `delegated_worktree:${delegation.lease_id}`;
+      } else {
+        this.emitGateWaitNotice("enroll", taskId);
+        const gate = await this.gate("enroll", { ...meta, taskId, initiativeSlug: plan.initiative_id }, {
+          risk: preflight.projectedRisk,
+          intentRevision: preflight.preparation.intent.revision,
+          intentContentHash: preflight.preparation.intent.content_hash,
+          bindingDigest: preflight.preparation.digest,
+          gitBaseNotice: this.buildEnrollmentGitBaseNotice(preflight.intent.goal, preflight.preparation.git_base_head, `serial Initiative ${plan.initiative_id}: ${plan.queue.length} slice(s)`),
+          initiativeSerial: this.buildSerialConfirmationPayload(plan)
+        });
+        gateRequestId = gate.requestId;
+        gateConfirmationRef = gate.confirmation_ref;
+      }
       this.serialInitiative = {
         initiative_id: plan.initiative_id,
         carrier: plan.carrier,
         workspace,
-        request_id: gate.requestId,
+        request_id: gateRequestId,
         plan_digest: plan.plan_digest,
         queue: plan.queue,
         ordered: plan.ordered,
@@ -18066,7 +18290,7 @@ ${divergence.notice}` : base;
         halted: null
       };
       try {
-        await this.commitSliceEnrollment(taskId, preflight, gate.confirmation_ref, now, meta.signal);
+        await this.commitSliceEnrollment(taskId, preflight, gateConfirmationRef, now, meta.signal, delegated ? { source: "delegated_worktree" } : { source: "user_session" });
         this.persistSerialInitiative();
       } catch (error) {
         this.serialInitiative = null;
@@ -18083,7 +18307,13 @@ ${divergence.notice}` : base;
     const preflight = this.preflightSliceEnrollment(taskId, now);
     const { preparation, intent, projectedRisk } = preflight;
     let confirmationRef;
-    if (projectedRisk === "routine" && meta.entryToken) {
+    let confirmation = { source: "user_session" };
+    if (delegated && delegation) {
+      if (this.previewing)
+        return null;
+      confirmationRef = `delegated_worktree:${delegation.lease_id}`;
+      confirmation = { source: "delegated_worktree" };
+    } else if (projectedRisk === "routine" && meta.entryToken) {
       if (this.previewing)
         return null;
       confirmationRef = this.profile.confirmationRef({
@@ -18107,7 +18337,7 @@ ${divergence.notice}` : base;
       });
       confirmationRef = gate.confirmation_ref;
     }
-    await this.commitSliceEnrollment(taskId, preflight, confirmationRef, now, meta.signal);
+    await this.commitSliceEnrollment(taskId, preflight, confirmationRef, now, meta.signal, confirmation);
     return { ...await this.status(taskId), state: "enrolled", task_id: taskId };
   }
   async advance(taskId, signal, _meta) {
@@ -18187,7 +18417,7 @@ ${divergence.notice}` : base;
     }
     const firstSlice = plan.queue[0];
     const firstNow = new Date().toISOString();
-    const workspace = realpathSync19(this.cwd);
+    const workspace = realpathSync20(this.cwd);
     let firstPreflight;
     try {
       firstPreflight = this.preflightSliceEnrollment(firstSlice.task_id, firstNow);
@@ -18206,20 +18436,31 @@ ${divergence.notice}` : base;
         remaining: remainingFrom(new Set)
       };
     }
-    const gate = await this.gate("enroll", { ...meta, taskId: firstSlice.task_id, initiativeSlug: plan.initiative_id }, {
-      risk: firstPreflight.projectedRisk,
-      intentRevision: firstPreflight.preparation.intent.revision,
-      intentContentHash: firstPreflight.preparation.intent.content_hash,
-      bindingDigest: firstPreflight.preparation.digest,
-      gitBaseNotice: `Goal: ${firstPreflight.intent.goal}
+    const delegation = readWorktreeDelegation(this.cwd);
+    const delegated = delegation?.unattended === true;
+    let serialRequestId;
+    let serialConfirmationRef;
+    if (delegated && delegation) {
+      serialRequestId = `delegated_worktree:${delegation.lease_id}`;
+      serialConfirmationRef = `delegated_worktree:${delegation.lease_id}`;
+    } else {
+      const gate = await this.gate("enroll", { ...meta, taskId: firstSlice.task_id, initiativeSlug: plan.initiative_id }, {
+        risk: firstPreflight.projectedRisk,
+        intentRevision: firstPreflight.preparation.intent.revision,
+        intentContentHash: firstPreflight.preparation.intent.content_hash,
+        bindingDigest: firstPreflight.preparation.digest,
+        gitBaseNotice: `Goal: ${firstPreflight.intent.goal}
 Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.initiative_id}: ${plan.queue.length} slice(s))`,
-      initiativeSerial: this.buildSerialConfirmationPayload(plan)
-    });
+        initiativeSerial: this.buildSerialConfirmationPayload(plan)
+      });
+      serialRequestId = gate.requestId;
+      serialConfirmationRef = gate.confirmation_ref;
+    }
     const session = {
       initiative_id: plan.initiative_id,
       carrier: plan.carrier,
       workspace,
-      request_id: gate.requestId,
+      request_id: serialRequestId,
       plan_digest: plan.plan_digest,
       queue: plan.queue,
       ordered: plan.ordered,
@@ -18239,7 +18480,7 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
         }
         try {
           if (index === 0) {
-            await this.commitSliceEnrollment(slice.task_id, firstPreflight, gate.confirmation_ref, firstNow, meta.signal);
+            await this.commitSliceEnrollment(slice.task_id, firstPreflight, serialConfirmationRef, firstNow, meta.signal, delegated ? { source: "delegated_worktree" } : { source: "user_session" });
           } else {
             await this.enroll(slice.task_id, { ...meta, taskId: slice.task_id, initiativeSlug: plan.initiative_id });
           }
@@ -18341,6 +18582,10 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
     if (!settledKernelResult(result))
       return result;
     this.reconcileWorkspaceReviewRefs();
+    const delegation = readWorktreeDelegation(this.cwd);
+    if (delegation?.unattended && delegation.no_tracker) {
+      return { ...result, tracker: { skipped: true, reason: "delegation_no_tracker" } };
+    }
     try {
       const projection = await this.status(taskId);
       const tracker = await projectTerminalTrackerState({
@@ -18603,7 +18848,7 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
   }
   async resolveInitiativeFirstTaskId(initiativeSlug) {
     const slug = normalizeInitiativeSlug(initiativeSlug);
-    const workspace = realpathSync19(this.cwd);
+    const workspace = realpathSync20(this.cwd);
     let existing = this.ensureSerialInitiativeLoaded();
     if (existing && (existing.halted || existing.cursor >= existing.queue.length)) {
       existing = null;
@@ -18629,6 +18874,8 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
     return this.previewConfirmation(() => this.authorize(taskId, operation, meta, extra));
   }
   async previewEnrollment(taskId, meta) {
+    if (readWorktreeDelegation(this.cwd)?.unattended === true)
+      return null;
     return this.previewConfirmation(() => this.enroll(taskId, meta));
   }
 }

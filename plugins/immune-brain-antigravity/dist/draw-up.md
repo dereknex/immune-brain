@@ -764,3 +764,20 @@ a State Ledger. Keep historical Plan documentation strictly read-only.
 - Gate: Reference closure and inline clarification are complete; every confirmed requirement (and supplied `BR-*` item) is represented; no unresolved user decision remains; Planner-introduced decision deltas are confirmed; the candidate is Git-tracked and validates with `valid: true` and `enrollment_ready: true`; each acceptance has concrete focused verification. Plan-only requests stop here, and so does every other Planner request.
 - If gates pass: report the validated candidate (and, for an Initiative, the recommended first Task) and name a literal-user `drive` entry as the only next step. Do not invoke the current Host's native Enrollment Tool: Enrollment is the first step of `drive`, and a confirmation of the plan is not that entry.
 - If gates are not met: state which validation failures, unresolved verification paths, or material decision deltas remain; do not name a next skill.
+
+## Unattended Worktree Chaining
+
+When `imm-kernel inspect --json` reports an active `delegation.unattended: true`
+lease in an isolated worktree (never in a normal interactive session without a
+host lease), complex or cross-module changes may chain `draw-up` directly into
+`drive` inside the same unattended session without a mid-way human stop:
+
+- Lock the full contract, acceptance invariants, verification descriptors, and
+  `scope_hint` first (using `--local` git-ignored TaskIntent storage in
+  `.imm/state/intents/<task-id>.intent.json` + `.imm/state/kernel.sqlite` when
+  no git-tracked Spec/Intent is desired).
+- Transition directly into `drive` (`enroll` with `authority_source:
+  "delegated_worktree"` -> implementation -> deterministic QA -> isolated
+  Reviewer signature -> clean-worktree local commit `settle`).
+- When no active `delegation.unattended` lease is present, the standard
+  stop-at-handoff rule remains strictly unchanged.

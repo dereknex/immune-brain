@@ -142,3 +142,25 @@ Git history is the archive for obsolete non-authority documentation. Every
 `DELETE` entry reports `Recovery: git log -- <path>` so the user can restore
 content from history. Untracked, dirty, or non-Git candidates are never
 deleted.
+
+## Unattended Sandbox Single-Round Mode
+
+When `imm-kernel inspect --json` reports an active `delegation.unattended: true`
+worktree lease — or when the caller's instruction explicitly declares
+isolated-branch Draft-PR unattended mode on a non-default branch (never on
+`main` or `master`) — run one uninterrupted round without halting for a
+manifest approval hash:
+
+1. Run the read-only inventory and select only high-confidence obsolete
+   non-authority documentation edits/deletions with clear evidence inside the
+   Mutation Envelope (authority artifacts and active specs/intents remain
+   strictly excluded).
+2. Apply those high-confidence changes and re-run affected link/doc/contract
+   verification checks plus `git diff --check`.
+3. Create a single clean local commit on the isolated branch so the resulting
+   Draft PR diff serves as the hash-bound human review manifest; honor
+   `delegation.no_push` (never `git push`) and `delegation.no_tracker` (never
+   write to remote GitHub Issues or PRs).
+4. When neither an active lease nor explicit isolated-branch Draft-PR
+   unattended mode is declared, keep the default two-step hash-bound manifest
+   approval gate with no commit.

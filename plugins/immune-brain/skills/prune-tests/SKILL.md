@@ -26,3 +26,4 @@ or all references as an entry prerequisite.
 - approved mutation before any edit: [Mutation Envelope](../../dist/prune-tests.md#mutation-envelope), [Approved Mutation](../../dist/prune-tests.md#approved-mutation)
 - completion: [Verify and Report](../../dist/prune-tests.md#verify-and-report)
 - recovery or deletion recoverability: [Recovery](../../dist/prune-tests.md#recovery)
+- unattended sandbox single-round mode (active worktree lease or isolated-branch Draft-PR): [Unattended Sandbox Single-Round Mode](../../dist/prune-tests.md#unattended-sandbox-single-round-mode)

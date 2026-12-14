@@ -45,7 +45,7 @@ function isDeliveryAttachment(path: string): boolean {
 	return path === ".imm/audit" || path.startsWith(".imm/audit/");
 }
 
-function isNonDeliveryPath(path: string): boolean {
+export function isNonDeliveryPath(path: string): boolean {
 	return isDeliveryAttachment(path) || isRuntimeAuthorityPath(path);
 }
 
@@ -461,7 +461,7 @@ function headEntry(root: string, head: string, path: string): GitTreeEntry | nul
 	);
 }
 
-function taskPathMatchesScope(path: string, scope: string[]): boolean {
+export function taskPathMatchesScope(path: string, scope: string[]): boolean {
 	return scope.some((scopePath) => pathMatchesScope(path, scopePath));
 }
 

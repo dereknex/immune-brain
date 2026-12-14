@@ -16,14 +16,13 @@ export type TaskRisk = (typeof TASK_RISKS)[number];
  * states the configuration enables it. ADR 0043 retired the Loop daemon's
  * unattended `tracker_approval` and `policy_auto` sources.
  */
-export const ENROLLMENT_CONFIRMATION_SOURCES = ["user_session", "external_approval"] as const;
+export const ENROLLMENT_CONFIRMATION_SOURCES = ["user_session", "external_approval", "delegated_worktree"] as const;
 export type EnrollmentConfirmationSource = (typeof ENROLLMENT_CONFIRMATION_SOURCES)[number];
 /**
  * The sources a TaskRecord may carry: a record settled before ADR 0043 can still
- * name a retired unattended source, so reading it stays tolerant. No Enrollment
- * writes one any more.
+ * name a retired unattended source, so reading it stays tolerant.
  */
-export const RECORDED_ENROLLMENT_CONFIRMATION_SOURCES = ["user_session", "external_approval", "tracker_approval", "policy_auto"] as const;
+export const RECORDED_ENROLLMENT_CONFIRMATION_SOURCES = ["user_session", "external_approval", "delegated_worktree", "tracker_approval", "policy_auto"] as const;
 export type RecordedEnrollmentConfirmationSource = (typeof RECORDED_ENROLLMENT_CONFIRMATION_SOURCES)[number];
 
 export type EvidenceStatus = "passed" | "failed" | "blocked";
@@ -348,6 +347,11 @@ export interface TaskRecordV4 extends Omit<TaskRecordV3, "contract"> {
 	 * unattended sources existed stays byte-identical.
 	 */
 	confirmation_source?: RecordedEnrollmentConfirmationSource;
+	/**
+	 * Authorizing delegation regime for this TaskIntent (e.g. `delegated_worktree`).
+	 * Optional and additive so legacy and interactive records remain byte-identical.
+	 */
+	authority_source?: RecordedEnrollmentConfirmationSource;
 }
 
 /**

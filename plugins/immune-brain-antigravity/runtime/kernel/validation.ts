@@ -663,7 +663,7 @@ export function parseTaskRecordAtVersion(raw: unknown, version: 3 | 4): TaskReco
 	rejectUnknown(
 		value,
 		["contract", "task_id", "intent_snapshot", "intent_ref", "lifecycle", "artifact_state", "baseline", "attestations", "findings", "history",
-			...(version === 4 ? ["git_base_head", "review_round_budget_extension", "residual_risk_acceptance", "confirmation_source"] : [])],
+			...(version === 4 ? ["git_base_head", "review_round_budget_extension", "residual_risk_acceptance", "confirmation_source", "authority_source"] : [])],
 		"record",
 		violations,
 	);
@@ -752,6 +752,13 @@ export function parseTaskRecordAtVersion(raw: unknown, version: 3 | 4): TaskReco
 			violations.push(`record.confirmation_source must be one of ${RECORDED_ENROLLMENT_CONFIRMATION_SOURCES.join(", ")}`);
 		else confirmationSource = value.confirmation_source as TaskRecordV4["confirmation_source"];
 	}
+	let authoritySource: TaskRecordV4["authority_source"];
+	if (value.authority_source !== undefined) {
+		if (version !== 4) violations.push("record.authority_source is only valid on a v4 record");
+		else if (!(RECORDED_ENROLLMENT_CONFIRMATION_SOURCES as readonly unknown[]).includes(value.authority_source))
+			violations.push(`record.authority_source must be one of ${RECORDED_ENROLLMENT_CONFIRMATION_SOURCES.join(", ")}`);
+		else authoritySource = value.authority_source as TaskRecordV4["authority_source"];
+	}
 	if (findings.some((finding) => finding.status === "accepted_risk") && residualRiskAcceptance === undefined)
 		violations.push("record.residual_risk_acceptance is required while a finding is accepted_risk");
 	if (residualRiskAcceptance) {
@@ -825,6 +832,7 @@ export function parseTaskRecordAtVersion(raw: unknown, version: 3 | 4): TaskReco
 		...(version === 4 && budgetExtension !== undefined ? { review_round_budget_extension: budgetExtension } : {}),
 		...(version === 4 && residualRiskAcceptance !== undefined ? { residual_risk_acceptance: residualRiskAcceptance } : {}),
 		...(version === 4 && confirmationSource !== undefined ? { confirmation_source: confirmationSource } : {}),
+		...(version === 4 && authoritySource !== undefined ? { authority_source: authoritySource } : {}),
 		attestations,
 		findings,
 		history,

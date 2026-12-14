@@ -396,4 +396,6 @@ export interface ToolMeta {
 	workspace?: string;
 	/** The admission the Host correlated with this exact call, when it is not the display call id. */
 	admissionId?: string;
+	/** Optional inline TaskIntent payload for single-round `/drive` without docs/specs. */
+	inlineIntent?: unknown;
 }

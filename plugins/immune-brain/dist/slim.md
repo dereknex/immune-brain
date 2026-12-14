@@ -185,3 +185,24 @@ not stash, reset, checkout, or revert user work.
 - No 200-line, Token, or success-rate target.
 - `prune-docs` remains able to remove evidence-proven stale
   agent-instruction content; the two Skills never invoke each other.
+
+## Unattended Sandbox Single-Round Mode
+
+When `imm-kernel inspect --json` reports an active `delegation.unattended: true`
+worktree lease — or when the caller's instruction explicitly declares
+isolated-branch Draft-PR unattended mode on a non-default branch (never on
+`main` or `master`) — run one uninterrupted round without halting for a
+manifest approval hash:
+
+1. Run the read-only inventory and compute high-confidence, reversible
+   deduplication / reference-extraction candidates inside the Mutation Envelope.
+2. Apply only those high-confidence edits (never modifying user-level/external
+   files, installing project contracts, or altering Managed authority artifacts).
+3. Run focused repository verification (`git diff --check` and affected checks).
+4. Create a single clean local commit on the isolated branch so the resulting
+   Draft PR diff serves as the hash-bound human review manifest; honor
+   `delegation.no_push` (never `git push`) and `delegation.no_tracker` (never
+   write to remote GitHub Issues or PRs).
+5. When neither an active lease nor explicit isolated-branch Draft-PR
+   unattended mode is declared, keep the default two-step hash-bound manifest
+   approval gate with no commit.
