@@ -4,6 +4,7 @@ import { stagePlanningArtifactTransition } from "../assurance/verdict_authority"
 import { readAuditExportMode, resolveConfig } from "../config/layered_config";
 import { appendJournalEntry, readSecureProjectFile, readTaskRecordRaw } from "../kernel";
 import { LITERAL_USER_ACTOR_ID, canonicalActorId } from "../kernel/actor_identity";
+import { WorktreeDelegationFenceError, writeWorktreeDelegation } from "../kernel/worktree_delegation";
 import { projectAssurance } from "../kernel/assurance_projection";
 import { createMutationAuthorityRegistry, digestOfAction } from "../kernel/authority_port";
 import type { CapabilityBindingV2 } from "../kernel/authority_port";
@@ -350,18 +351,27 @@ export function parseInspectFlags(flags: string[]): InspectTarget | null {
 	let json = false;
 	let task: string | null = null;
 	let run: string | null = null;
+	let baseRef: string | null = null;
 	for (let i = 0; i < flags.length; i++) {
 		const flag = flags[i];
 		if (flag === "--json" && !json) json = true;
 		else if (flag === "--task" && task === null && flags[i + 1] !== undefined) task = flags[++i];
 		else if (flag === "--run" && run === null && flags[i + 1] !== undefined) run = flags[++i];
-		else return null;
+		else if (
+			flag === "--base" &&
+			baseRef === null &&
+			flags[i + 1] !== undefined &&
+			!flags[i + 1].startsWith("-") &&
+			flags[i + 1].length > 0
+		) {
+			baseRef = flags[++i];
+		} else return null;
 	}
 	if (!json) return null;
 	if (run !== null && task === null) return null;
 	if (task !== null && !TASK_ID_PATTERN.test(task)) return null;
 	if (run !== null && !RUN_ID_PATTERN.test(run)) return null;
-	return { task_id: task, run_id: run };
+	return { task_id: task, run_id: run, base_ref: baseRef };
 }
 
 export function executeKernelCommand(args: string[], root: string): KernelExecution {
@@ -407,7 +417,7 @@ export function executeKernelCommand(args: string[], root: string): KernelExecut
 		const target = parseInspectFlags(flags);
 		if (!target)
 			return {
-				result: errorResult("invalid_command", "inspect accepts only [--task <task-id> [--run <run-id>]] --json", 2),
+				result: errorResult("invalid_command", "inspect accepts only [--task <task-id> [--run <run-id>]] [--base <ref>] --json", 2),
 				journal: journalFor(
 					command,
 					null,
@@ -881,4 +891,74 @@ export async function runKernelApproveCommand(args: string[], root = process.cwd
 	const confirmationRef = parsed.actor !== null ? `external_approval:${actorId}` : "external_approval";
 	if (parsed.mode === "enroll") return approveEnroll(root, parsed, actorId, confirmationRef);
 	return approveRunOperation(root, parsed, actorId, confirmationRef);
+}
+
+// ---------------------------------------------------------------------------
+// `imm-kernel grant-worktree`: host-only worktree-level unattended sandbox
+// delegation lease written into git-ignored `.imm/state/kernel.sqlite`.
+// ---------------------------------------------------------------------------
+
+export const GRANT_WORKTREE_USAGE =
+	"usage: imm-kernel grant-worktree --unattended [--no-push] [--no-tracker] [--force] [--actor <id>] --json";
+
+export interface GrantWorktreeArgs {
+	unattended: boolean;
+	no_push: boolean;
+	no_tracker: boolean;
+	force: boolean;
+	actor: string | null;
+}
+
+export function parseGrantWorktreeArgs(args: string[]): GrantWorktreeArgs | string {
+	let unattended = false;
+	let noPush = false;
+	let noTracker = false;
+	let force = false;
+	let json = false;
+	let actor: string | null = null;
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i];
+		if (arg === "--unattended" && !unattended) unattended = true;
+		else if (arg === "--no-push" && !noPush) noPush = true;
+		else if (arg === "--no-tracker" && !noTracker) noTracker = true;
+		else if (arg === "--force" && !force) force = true;
+		else if (arg === "--json" && !json) json = true;
+		else if (arg === "--actor" && actor === null && args[i + 1] !== undefined) {
+			actor = args[++i];
+			if (!actor.trim()) return GRANT_WORKTREE_USAGE;
+		} else {
+			return GRANT_WORKTREE_USAGE;
+		}
+	}
+	if (!unattended || !json) return GRANT_WORKTREE_USAGE;
+	return { unattended, no_push: noPush, no_tracker: noTracker, force, actor };
+}
+
+export function runKernelGrantWorktreeCommand(
+	args: string[],
+	root = process.cwd(),
+	env: Record<string, string | undefined> = process.env,
+): KernelCommandResult {
+	const parsed = parseGrantWorktreeArgs(args);
+	if (typeof parsed === "string") return errorResult("invalid_command", parsed, 2);
+	try {
+		const layout = inspectStorageLayout(root);
+		if (layout.layout !== "ready") {
+			return errorResult("layout_not_ready", layout.reason ?? `storage layout is ${layout.layout}`, 1);
+		}
+		const lease = writeWorktreeDelegation(root, {
+			unattended: parsed.unattended,
+			no_push: parsed.no_push,
+			no_tracker: parsed.no_tracker,
+			force: parsed.force,
+			actor: parsed.actor,
+			env,
+		});
+		return jsonResult(lease);
+	} catch (error) {
+		if (error instanceof WorktreeDelegationFenceError) {
+			return errorResult(error.code, error.message, 1);
+		}
+		return errorResult("grant_worktree_failed", errorMessage(error), 1);
+	}
 }

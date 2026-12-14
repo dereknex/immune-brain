@@ -293,6 +293,9 @@ function buildTaskRecordV4(
 		history: [],
 		// A `user_session` record omits the source, byte-identical to earlier records.
 		...(input.confirmation?.source === "external_approval" ? { confirmation_source: "external_approval" as const } : {}),
+		...(input.confirmation?.source === "delegated_worktree"
+			? { confirmation_source: "delegated_worktree" as const, authority_source: "delegated_worktree" as const }
+			: {}),
 	};
 }
 

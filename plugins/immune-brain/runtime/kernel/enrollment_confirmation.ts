@@ -14,10 +14,13 @@
  * surface: enrollment code and tests read the confirmation contract there.
  */
 
+import { hasActiveWorktreeDelegation } from "./worktree_delegation";
+
 /** One Enrollment confirmation request, as the caller states it. */
 export type EnrollmentConfirmationInput =
 	| { source: "user_session" }
-	| { source: "external_approval"; external_approval_enabled?: boolean };
+	| { source: "external_approval"; external_approval_enabled?: boolean }
+	| { source: "delegated_worktree" };
 
 export type EnrollmentConfirmationVerdict = { ok: true } | { ok: false; reason: string };
 
@@ -29,7 +32,7 @@ export type EnrollmentConfirmationVerdict = { ok: true } | { ok: false; reason: 
  * critical intents alike.
  */
 export function verifyEnrollmentConfirmation(
-	_root: string,
+	root: string,
 	input: EnrollmentConfirmationInput,
 	_intent: { risk: string; scope_hint: readonly string[] },
 ): EnrollmentConfirmationVerdict {
@@ -39,6 +42,11 @@ export function verifyEnrollmentConfirmation(
 		return (input as { external_approval_enabled?: unknown }).external_approval_enabled === true
 			? { ok: true }
 			: { ok: false, reason: "external_approval_disabled" };
+	}
+	if (source === "delegated_worktree") {
+		return hasActiveWorktreeDelegation(root)
+			? { ok: true }
+			: { ok: false, reason: "delegated_worktree_inactive" };
 	}
 	return { ok: false, reason: `unknown_confirmation_source: ${String(source)}` };
 }
