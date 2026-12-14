@@ -1,5 +1,16 @@
 # Changelog
 
+## 13.0.0
+
+### Major Changes
+
+- [#632](https://github.com/dereknex/immune-brain/pull/632) [`23a79d1`](https://github.com/dereknex/immune-brain/commit/23a79d121f84ccc14f0b20e6018a26d5c18a566f) Thanks [@dereknex](https://github.com/dereknex)! - **Breaking:** the `pr-review` Skill is renamed to `review-changes` and now reviews three target shapes: a GitHub pull request, local uncommitted changes, or a revision range (a single commit is `<sha>^..<sha>`). There is no alias; `pr-review` is no longer recognized.
+
+  - Use `/review-changes` (Claude Code: `/immune-brain:review-changes`). Update any user alias or command that names `pr-review` by hand, then refresh the Claude Code plugin cache or run Pi `/reload`.
+  - Only the PR target posts `gh pr review` feedback; local-changes and revision-range reviews end at the local report.
+  - With no target named, a dirty worktree plus a PR for the current branch is ambiguous and the Skill asks instead of defaulting to the PR.
+  - Registry output artifact `pr_review_report` is now `review_report`.
+
 ## 12.3.3
 
 ### Patch Changes
