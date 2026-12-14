@@ -6,7 +6,7 @@ learning capture, backed by a deterministic TypeScript workflow runtime.
 Each of the ten packaged Skills is a compact `skills/<name>/SKILL.md`
 trigger shim that loads its full instructions from `dist/<name>.md` only on
 invocation. Execution, review, QA, and learning capabilities remain internal
-runtime roles or tools, while `clarify`, `fix-pr`, `pr-review`, `prune-docs`,
+runtime roles or tools, while `clarify`, `fix-pr`, `review-changes`, `prune-docs`,
 `slim`, `prune-tests`, `design-review`, and `propose-issue` are standalone host-native entries;
 Loop's internal repair and review roles stay private. The Immune-Brain
 workflow-health guide (`revisit`) lives separately under
@@ -22,7 +22,7 @@ and repair roles; it is not a QA or style-only gate.
 
 The package exposes ten Skills: two Managed Path entries (`draw-up` and
 `drive`) and eight standalone host-native tools (`clarify`, `fix-pr`,
-`pr-review`, `prune-docs`, `slim`, `prune-tests`, `design-review`, and
+`review-changes`, `prune-docs`, `slim`, `prune-tests`, `design-review`, and
 `propose-issue`).
 Standalone tools never create or mutate Managed authority and preserve any
 active `drive` owner. Internal roles are dispatched by the runtime through
@@ -127,7 +127,7 @@ in the next major release.
 | `draw-up` | plan; authority; canonical | Owns plan creation and revision; no executor edits. |
 | `drive` | coordinate; coordinator; canonical | Coordinate the validated plan through execution, review, and settlement; no planning bypass. |
 | `fix-pr` | execute; repair; canonical | Repair one GitHub PR directly; no Managed authority mutation or scope expansion. |
-| `pr-review` | reviewer; discovery; canonical | Read-only review of one GitHub PR with verified blocking findings and automatic GitHub review feedback posting unless local-only is requested; no branch edits or Managed authority mutation. |
+| `review-changes` | reviewer; discovery; canonical | Read-only review of one change target (a GitHub PR, local uncommitted changes, or a revision range) with verified blocking findings; automatic GitHub review feedback posting for the PR target only, unless local-only is requested; no worktree, index, ref, or branch edits or Managed authority mutation. |
 | `prune-docs` | execute; repair; canonical | Prune stale current documentation after explicit manifest approval; no Managed authority mutation or authority-artifact deletion. |
 | `slim` | execute; repair; canonical | Minimize tracked agent-instruction context after explicit manifest approval; no Managed authority mutation, contract installation, or reference-document creation. |
 | `prune-tests` | execute; repair; canonical | Audit and prune redundant tests after explicit manifest approval; no Managed authority mutation, production-source change, or assertion weakening. |

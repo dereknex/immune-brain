@@ -70,10 +70,10 @@ describe("Pi-only release contract", () => {
       "draw-up",
       "drive",
       "fix-pr",
-      "pr-review",
       "propose-issue",
       "prune-docs",
       "prune-tests",
+      "review-changes",
       "slim",
     ];
     expect(skillDirs("plugins/immune-brain/skills")).toEqual(expectedSkills);

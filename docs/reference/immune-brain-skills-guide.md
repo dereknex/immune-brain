@@ -8,7 +8,7 @@ Immune-Brain 的 shipped public Skill surface 固定为十个入口：两个 Man
 | `draw-up` | 创建或修订 Spec、Plan 和候选 TaskIntent（含内联轻量澄清）；不自动 Enrollment | `drive` |
 | `drive` | 消费 validated Plan，协调执行、QA、Review、repair、learning 和恢复 | Kernel Tool / Planner / terminal |
 | `fix-pr` | 独立 host-native PR repair；不进入 Managed Path | GitHub PR / host-native |
-| `pr-review` | 独立 host-native GitHub PR 评审、三门阻塞核验与自动发送 `gh pr review` 反馈；不修改分支，不进入 Managed Path | GitHub PR / host-native |
+| `review-changes` | 独立 host-native 改动评审（GitHub PR、本地未提交改动或修订区间）、三门阻塞核验；仅 PR 目标自动发送 `gh pr review` 反馈；不修改工作区或分支，不进入 Managed Path | GitHub PR / 本地 Git / host-native |
 | `prune-docs` | 独立 host-native 文档清理；显式 manifest 批准后执行；不进入 Managed Path | host-native |
 | `slim` | 独立 host-native agent instruction 整理；显式 manifest 批准后执行；不进入 Managed Path | host-native |
 | `prune-tests` | 独立 host-native 测试套件瘦身；显式 manifest 批准后执行；不进入 Managed Path | host-native |
@@ -83,7 +83,7 @@ the artifacts and parent directories needed for the current request; runtime doe
 not install or validate project-wide instruction files.
 
 Pi runtime 的 public loader 应发现十个 Skill，其中两个 Managed Path 入口（`draw-up`、`drive`）与八个
-host-native 独立 Skill（`clarify`、`fix-pr`、`pr-review`、`prune-docs`、`slim`、`prune-tests`、`design-review` 和 `propose-issue`）。Canary Enrollment、Kernel evidence、
+host-native 独立 Skill（`clarify`、`fix-pr`、`review-changes`、`prune-docs`、`slim`、`prune-tests`、`design-review` 和 `propose-issue`）。Canary Enrollment、Kernel evidence、
 Review authorization 和 terminal settlement 通过当前 Host 的 foreground Tools/native gates 完成：
 
 - `imm_canary_enrollment`：准备、rehearsal、literal-user confirmation、revalidation、commit。

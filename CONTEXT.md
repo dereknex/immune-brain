@@ -218,11 +218,12 @@ The packaged workflow skills were renamed to bare verbs on 2026-10-28 (#318). Da
 | `imm-doc-prune` | `prune-docs` |
 | `imm-test-prune` | `prune-tests` |
 | `imm-pr-fix` | `fix-pr` |
+| `pr-review` | `review-changes` (#630) |
 <!-- skill-rename-map:end -->
 
 ## Architecture Map
 
-- Public entries: `plugins/immune-brain/skills/draw-up/` and `drive/` enter or continue the Managed Path; eight packaged standalone host-native tools (`clarify/`, `fix-pr/`, `pr-review/`, `prune-docs/`, `slim/`, `prune-tests/`, `design-review/`, `propose-issue/`) run without Managed authority; `revisit` lives as a standalone guide under `examples/standalone-skills/`; committed audit metrics are read via `imm-kernel stats` backed by `plugins/immune-brain/runtime/audit_stats.ts` ([ADR 0032](docs/adr/0032-revisit-reads-committed-audit.md)).
+- Public entries: `plugins/immune-brain/skills/draw-up/` and `drive/` enter or continue the Managed Path; eight packaged standalone host-native tools (`clarify/`, `fix-pr/`, `review-changes/`, `prune-docs/`, `slim/`, `prune-tests/`, `design-review/`, `propose-issue/`) run without Managed authority; `revisit` lives as a standalone guide under `examples/standalone-skills/`; committed audit metrics are read via `imm-kernel stats` backed by `plugins/immune-brain/runtime/audit_stats.ts` ([ADR 0032](docs/adr/0032-revisit-reads-committed-audit.md)).
 - Planning artifacts: `docs/specs/` stores active Specs; `docs/plans/*.intent.json` stores active TaskIntents despite the historical directory name. Frozen artifacts move under the corresponding `archive/` directories.
 - Kernel authority: `plugins/immune-brain/runtime/kernel/` owns TaskIntent parsing, Enrollment, TaskRecord reduction/storage, claims, projections, and completion.
 - Worktree state: `.imm/state/kernel.sqlite` holds current authority — each run's TaskRecord, workspace ownership, claim state, run identity and terminal proof, written in one transaction per mutation. `.imm/audit/<task-id>/` stores settled terminal evidence (tracked); the database, its WAL/SHM siblings and backups are Git-ignored runtime state, and `.imm/state/tasks/*.json` survives only as retired layout that the explicit migration diagnoses.

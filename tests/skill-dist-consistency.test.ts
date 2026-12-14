@@ -65,7 +65,7 @@ function routeLine(loader: string, prefix: string): string {
 }
 
 // The Planner starts on the user's request, by slash command or in natural language (ADR 0020);
-// every other public packaged Skill (drive, fix-pr, pr-review, clarify, prune-docs, slim,
+// every other public packaged Skill (drive, fix-pr, review-changes, clarify, prune-docs, slim,
 // prune-tests, design-review, propose-issue) requires an explicit entry.
 const REQUEST_TRIGGERED: Record<string, string> = {
 	"draw-up": "Use when the user asks for an Immune-Brain Spec, Plan, or TaskIntent for a repository change.",
@@ -78,7 +78,7 @@ const TRIGGER_CASES: Array<[name: string, explicit: string, ordinary: string, sc
 	["draw-up", "plan a Spec with Immune-Brain", "fix this bug", "Spec, Plan, or TaskIntent"],
 	["drive", "resume my Immune-Brain task", "continue explaining", "execution or resumption"],
 	["fix-pr", "repair PR feedback with Immune-Brain", "review this function", "GitHub PR review feedback"],
-	["pr-review", "review PR #123 with Immune-Brain", "summarize this file", "GitHub pull request"],
+	["review-changes", "review my uncommitted changes with Immune-Brain", "summarize this file", "local uncommitted changes"],
 	["prune-docs", "prune stale docs with Immune-Brain", "is this doc stale?", "stale current documentation"],
 	["slim", "slim AGENTS.md with Immune-Brain", "is AGENTS.md too long?", "tracked AGENTS.md"],
 	["prune-tests", "prune redundant tests with Immune-Brain", "is this test redundant?", "redundant, bloated, or orphaned tests"],
@@ -88,7 +88,7 @@ const TRIGGER_CASES: Array<[name: string, explicit: string, ordinary: string, sc
 
 
 // The current surface names no retired Skill. Dated history and tests keep them.
-const RETIRED_SKILL_NAME = /(?<![A-Za-z0-9_-])imm-(?:brainstorm|planner|run|retro|doc-slim|doc-prune|test-prune|pr-fix)(?![A-Za-z0-9_])/g;
+const RETIRED_SKILL_NAME = /(?<![A-Za-z0-9_-])(?:imm-(?:brainstorm|planner|run|retro|doc-slim|doc-prune|test-prune|pr-fix)|pr-review)(?![A-Za-z0-9_])/g;
 const CURRENT_SURFACE = [
 	"plugins/immune-brain",
 	":!plugins/immune-brain/tests",
@@ -124,6 +124,7 @@ describe("skill dist consistency", () => {
 		expect(retiredSkillNames("bin/imm-plan, bin/imm-kernel, imm-canary-work.ts, imm-runtime, my-imm-run-helper")).toEqual([]);
 		expect(retiredSkillNames("plugins/immune-brain/bin/imm-loop")).toEqual([]);
 		expect(retiredSkillNames("`imm-loop` or `imm-run`")).toEqual(["imm-run"]);
+		expect(retiredSkillNames("`/pr-review` or skills/pr-review/SKILL.md, not `review-changes`")).toEqual(["pr-review", "pr-review"]);
 		const files = execFileSync("git", ["ls-files", "-z", "--", ...CURRENT_SURFACE], { cwd: ROOT, encoding: "utf8" })
 			.split("\0")
 			.filter((path) => path && existsSync(join(ROOT, path)));

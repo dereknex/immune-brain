@@ -143,7 +143,7 @@ describe("host runtime cutover", () => {
 			expect(content).toContain("one child at a time");
 			expect(content).toContain("has no `readonly` parameter");
 			expect(content).toContain("structured verdict");
-			expect(content).toContain('standalone code review (`pr-review`) uses `subagent_type: "Review"`');
+			expect(content).toContain('standalone code review (`review-changes`) uses `subagent_type: "Review"`');
 			expect(content).toContain("`PI_VERIFIER_AGENT`");
 			expect(content).not.toContain('Kernel findings verification uses `subagent_type: "Review"`');
 		}

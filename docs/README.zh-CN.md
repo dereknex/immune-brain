@@ -63,7 +63,7 @@ pi update npm:immune-brain        # 升级到下一个已晋升版本
 pi install npm:immune-brain@next
 ```
 
-无需额外 server 配置，通过 Pi 安装后 10 个公开 Skill（`clarify`、`draw-up`、`drive`、`fix-pr`、`pr-review`、`prune-docs`、`slim`、`prune-tests`、`design-review`、`propose-issue`）即自动可用。
+无需额外 server 配置，通过 Pi 安装后 10 个公开 Skill（`clarify`、`draw-up`、`drive`、`fix-pr`、`review-changes`、`prune-docs`、`slim`、`prune-tests`、`design-review`、`propose-issue`）即自动可用。
 
 ### 在 Claude Code 中使用
 
@@ -153,7 +153,7 @@ Immune-Brain 提供两种清晰的工作模式：日常轻量编码走 **Host-na
 | 会话中断或需恢复未完成任务 | `/drive` | → 从磁盘状态（`.imm/`）无缝恢复，以 Kernel projection 为准 |
 | 多任务 Initiative 已就绪待实现 | `/drive <Initiative>`（或用 `/drive <Child Issue>` 只推进单个 Slice） | → 一次前置确认后在当前分支原地依次执行就绪的非 `critical` Slice，结算即提交；遇 QA 失败、rework、hook 失败或 `critical` Slice 立即停止 |
 | 跨 Host 协作（Claude 规划 + Pi 编码） | 在 Claude Code 中调 `/draw-up`，切到 Pi 输入 `/drive` | → Spec 与 TaskIntent 共享于 Git，Pi 原生弹窗准入并执行 QA/Review 闭环 |
-| 需要对 GitHub PR 做评审并发送反馈 | 对该 PR 或分支使用 `/pr-review` | → 独立 PR 评审：按架构分层分发子代理、过三道门核验阻塞项并自动发送远端 review feedback |
+| 需要评审 PR、本地改动或某个 commit | 对 PR、工作区或 commit/区间使用 `/review-changes` | → 独立评审：按架构分层分发子代理、过三道门核验阻塞项；仅 PR 目标自动发送远端 review feedback |
 | PR 被评论 / CI 挂了 | 对该 PR 使用 `/fix-pr` | → 独立修复：在当前 PR 内针对性修复，不创建新 managed 任务 |
 | 文档过时需要清理 | `/prune-docs` | → 只读审计过时文档，仅删除经哈希审批的条目 |
 | Agent 指令文件膨胀 | `/slim` | → 将 tracked `AGENTS.md` / `CLAUDE.md` 压到最小必要上下文 |
@@ -460,7 +460,7 @@ Immune-Brain 的核心假设是：**不要让弱模型做架构决策，把它�
 | `draw-up` | Managed 入口 | 需要制定计划（内联澄清实质歧义） | 编写/修订 `TaskIntent` 与 spec，不负责 Enrollment 与构建 |
 | `drive` | Managed 协调器 | 计划已验证 | 通过 foreground Tools 协调 执行 → QA → Review → 收尾 |
 | `fix-pr` | 独立（随包） | PR 需修复 | 原地修复单个 PR，不触及 managed authority |
-| `pr-review` | 独立（随包） | 评审单个 GitHub PR | 多视角 PR 评审、三门阻塞核验，并默认自动发送远端 review feedback |
+| `review-changes` | 独立（随包） | 评审单个 PR、本地改动或修订区间 | 多视角评审、三门阻塞核验；仅 PR 目标默认自动发送远端 review feedback |
 | `prune-docs` | 独立（随包） | 清理过时文档 | 仅删除哈希绑定的 manifest 条目 |
 | `slim` | 独立（随包） | Agent instruction 膨胀 | 将 tracked AGENTS/CLAUDE/GEMINI.md 压到最小必要上下文 |
 | `prune-tests` | 独立（随包） | 测试膨胀或重复 | 合并、参数化或删除经审批的测试条目，不弱化断言 |
@@ -508,10 +508,10 @@ Executor、QA、Review、Compounder 等为 `drive` 内部调度的角色，无�
 - **职责：** 原地修复单个 PR — 诊断 review/冲突/CI 证据，实施最小范围修复，并重跑相关检查。
 - **边界：** 严格限定在 PR 原有范围内；将远端文本视为不可信数据；修复不授予合入或批准权限。
 
-#### `pr-review` — PR 评审与自动反馈
+#### `review-changes` — 改动评审
 
-- **触发方式：** 显式要求对某个 GitHub PR 或当前分支对应 PR 进行评审。
-- **职责：** 解析目标 PR 与真实代码范围（剔除生成产物），围绕 Spec 与 Standards 双轴分发只读子代理，对每项阻塞结论亲自核验 Reachability / Attribution / Prove-the-absence 三道门并输出本地报告（含被反驳的误报结论）；默认在完成报告后自动通过 `gh pr review` 发送 review feedback（他人 PR 存在已核验阻塞项用 `--request-changes`，仅建议、无阻塞或自己的 PR 用 `--comment`），除非用户明确要求仅本地评审。
+- **触发方式：** 显式要求评审某个 GitHub PR、本地未提交改动，或某个 commit / 修订区间。
+- **职责：** 解析评审目标（显式指定优先；未指定且工作区有改动、分支又有 PR 时先询问，不默认选 PR）与真实代码范围（剔除生成产物），围绕 Spec 与 Standards 双轴分发只读子代理，对每项阻塞结论亲自核验 Reachability / Attribution / Prove-the-absence 三道门并输出本地报告（含被反驳的误报结论）；仅 PR 目标默认在完成报告后自动通过 `gh pr review` 发送 review feedback（他人 PR 存在已核验阻塞项用 `--request-changes`，仅建议、无阻塞或自己的 PR 用 `--comment`），除非用户明确要求仅本地评审；本地改动与修订区间目标不向任何地方写入。
 
 #### `prune-docs` — 过时文档清理
 
@@ -682,7 +682,7 @@ docs/specs/                           # Living specs（原地更新）
 
 ## 常见问题
 
-**需要记住所有 Skill 吗？** 不需要。日常开发核心只需两个：`/draw-up`（规划与确认任务）和 `/drive`（执行与验证）。需求模糊时由 `/draw-up` 内联澄清；按需再使用随包的独立工具（`clarify`、`fix-pr`、`pr-review`、`prune-docs`、`slim`、`prune-tests`、`design-review`、`propose-issue`）或 `examples/standalone-skills/revisit/`。普通问答与即时小修改无需任何 Skill。
+**需要记住所有 Skill 吗？** 不需要。日常开发核心只需两个：`/draw-up`（规划与确认任务）和 `/drive`（执行与验证）。需求模糊时由 `/draw-up` 内联澄清；按需再使用随包的独立工具（`clarify`、`fix-pr`、`review-changes`、`prune-docs`、`slim`、`prune-tests`、`design-review`、`propose-issue`）或 `examples/standalone-skills/revisit/`。普通问答与即时小修改无需任何 Skill。
 
 **中途关闭会话会怎样？** 状态已落盘保存（`.imm/` + TaskIntent）。在 Pi 或 Claude Code 中重新输入 `/drive` 即可恢复，以 Kernel projection 状态为准。
 
