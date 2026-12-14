@@ -35,8 +35,15 @@ import { kernelStoreDbForTest, seedWorktreeDelegationForTest } from "./fixtures/
 const BIN = resolve(import.meta.dir, "../plugins/immune-brain/bin/imm-kernel");
 const FAKE_HERDR_DIR = resolve(import.meta.dir, "fixtures/fake-herdr");
 const roots: string[] = [];
+let savedPath: string | undefined;
+let pathOverridden = false;
 
 afterEach(() => {
+	if (pathOverridden) {
+		if (savedPath === undefined) delete process.env.PATH;
+		else process.env.PATH = savedPath;
+		pathOverridden = false;
+	}
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -48,12 +55,18 @@ function fakeReviewEnv(): Record<string, string | undefined> {
 	chmodSync(piBin, 0o755);
 	const herdrState = join(binDir, "herdr-state.json");
 	writeFileSync(herdrState, JSON.stringify({ protocol: 22, panes: {}, after_prompt: "idle" }));
+	if (!pathOverridden) {
+		savedPath = process.env.PATH;
+		pathOverridden = true;
+	}
+	const nextPath = [binDir, FAKE_HERDR_DIR, process.env.PATH].filter(Boolean).join(":");
+	process.env.PATH = nextPath;
 	return {
 		...cleanHostEnv(),
 		HERDR_ENV: "1",
 		HERDR_WORKSPACE_ID: "w-test",
 		FAKE_HERDR_STATE: herdrState,
-		PATH: `${binDir}:${FAKE_HERDR_DIR}:${process.env.PATH ?? ""}`,
+		PATH: nextPath,
 	};
 }
 
@@ -829,13 +842,13 @@ describe("delegated worktree runtime & fences", () => {
 		const store = globalThis as Record<symbol, unknown>;
 		const prevOwner = store[COPY_CLAIM_KEY];
 		delete store[COPY_CLAIM_KEY];
-		const reviewEnv = fakeReviewEnv();
 		const prevEnv = {
 			HERDR_ENV: process.env.HERDR_ENV,
 			HERDR_WORKSPACE_ID: process.env.HERDR_WORKSPACE_ID,
 			FAKE_HERDR_STATE: process.env.FAKE_HERDR_STATE,
 			PATH: process.env.PATH,
 		};
+		const reviewEnv = fakeReviewEnv();
 		process.env.HERDR_ENV = reviewEnv.HERDR_ENV;
 		process.env.HERDR_WORKSPACE_ID = reviewEnv.HERDR_WORKSPACE_ID;
 		process.env.FAKE_HERDR_STATE = reviewEnv.FAKE_HERDR_STATE;
