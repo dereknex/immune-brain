@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { readGitIntegrationPreference } from "../git_integration_preference";
 import { readSettledTaskEvidence, type SettledTaskEvidence } from "../kernel/storage";
 import { auditEvidencePaths, auditRunRecordPath, auditRunTerminalProofPath } from "../kernel/storage_paths";
+import { readWorktreeDelegation } from "../kernel/worktree_delegation";
 import { taskStatusIdentity, type TaskDeliveryRecord } from "../workspace_scope";
 
 export type WorkflowCommitResult =
@@ -231,9 +232,11 @@ export interface SettleCommitOptions {
 	sequentialInitiativeAuthorized?: boolean;
 }
 
+export type SettleCommitMode = "auto" | "serial_initiative" | "delegated_worktree";
+
 export type SettleCommitResult =
-	| { mode: "auto" | "serial_initiative"; committed: true; commit: string; paths: string[] }
-	| { mode: "auto" | "serial_initiative"; committed: false; reason: string };
+	| { mode: SettleCommitMode; committed: true; commit: string; paths: string[]; no_push?: boolean }
+	| { mode: SettleCommitMode; committed: false; reason: string; no_push?: boolean };
 
 function resolveSettleCommitOptions(signalOrOptions?: AbortSignal | SettleCommitOptions): {
 	signal?: AbortSignal;
@@ -342,16 +345,25 @@ export function commitSettledDelivery(
 ): SettleCommitResult | null {
 	const { signal, sequentialInitiativeAuthorized } = resolveSettleCommitOptions(signalOrOptions);
 	let root: string;
-	let commitMode: "auto" | "serial_initiative";
+	let commitMode: SettleCommitMode;
+	let delegationNoPush = false;
 	try {
 		root = realpathSync(resolve(projectRoot));
+		const delegation = readWorktreeDelegation(root);
+		const delegated = delegation?.unattended === true;
+		delegationNoPush = delegated && delegation.no_push === true;
 		const prefMode = readGitIntegrationPreference(root).mode;
-		if (prefMode !== "auto" && !sequentialInitiativeAuthorized) return null;
-		commitMode = prefMode === "auto" ? "auto" : "serial_initiative";
+		if (prefMode !== "auto" && !sequentialInitiativeAuthorized && !delegated) return null;
+		commitMode = delegated ? "delegated_worktree" : prefMode === "auto" ? "auto" : "serial_initiative";
 	} catch {
 		return null;
 	}
-	const skipped = (reason: string): SettleCommitResult => ({ mode: commitMode, committed: false, reason });
+	const skipped = (reason: string): SettleCommitResult => ({
+		mode: commitMode,
+		committed: false,
+		reason,
+		...(delegationNoPush ? { no_push: true } : {}),
+	});
 	try {
 		const evidence = readSettledTaskEvidence(root, taskId);
 		const record = evidence?.record as (TaskDeliveryRecord & { lifecycle?: unknown; attestations?: Array<{ diff_hash?: unknown }> }) | undefined;
@@ -364,7 +376,7 @@ export function commitSettledDelivery(
 		if (candidatePaths.length === 0) return skipped("the settled delivery changed no scoped path");
 		const result = commitWorkflowPaths(root, { paths: candidatePaths, subject: settleCommitSubject(taskId), signal });
 		return result.committed
-			? { mode: commitMode, ...result }
+			? { mode: commitMode, ...result, ...(delegationNoPush ? { no_push: true } : {}) }
 			: skipped("the settled delivery is already committed");
 	} catch (error) {
 		return skipped(error instanceof Error ? error.message : String(error));

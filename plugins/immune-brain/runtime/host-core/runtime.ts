@@ -22,17 +22,20 @@ import type { ReworkChoice, ReworkExitsReadiness } from "../kernel/assurance_pro
 import { readBackendClaim, readTaskTombstone } from "../kernel/backend_claim";
 import { classifySingleTaskEnrollmentDirt, EnrollmentRehearsalError, enrollTask, formatEnrollmentDirtMessage } from "../kernel/enrollment";
 import type { EnrollmentCapabilityBinding } from "../kernel/enrollment_authority";
+import type { EnrollmentConfirmationInput } from "../kernel/enrollment_confirmation";
 import { canonicalIntentHash, classifyIntentRevision, isLocalIntentPath, localIntentSidecarPath, parseProjectTaskIntent, readTaskIntent } from "../kernel/intent";
 import { applyScopeRiskFloor, readRiskFloor } from "../kernel/risk_floor";
 import { inspectSpecBinding } from "../kernel/spec_binding";
 import { readTaskRecordRaw, readWorkspaceStateRaw, reconcileKernelAuthority, repairKernelAuthority } from "../kernel/storage";
+import { readWorktreeDelegation } from "../kernel/worktree_delegation";
+import { canonicalDescriptorBytes, expandVerificationShorthand } from "../verification_descriptor";
 import { normalizeInitiativeSlug, observeInitiative, planSerialInitiativeQueue, type SerialInitiativePlan } from "../local_initiative";
 import { currentReviewContractHash } from "../role_prompt_bridge";
 import { captureStagedIntent, restoreStagedIntent as restoreStagedIntentShared } from "../staged_intent";
 import { enrollmentNonce, entryTokenRequestId, isPrivilegedOperation, NativeAuthorityError, type NativeConfirmationInput, type NativeConfirmationResult, type PrivilegedOperation } from "./interaction";
 import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { HostRuntimeBase } from "./runtime_base";
 import { assertProjectionBinding, classifyDirtyDiagnostic, classifySerialHaltFromResult, diffSnapshotOf, mintCapability, nextScopeDiffProvider, readTaskIntentForRecord, settledKernelResult, stopReason, submitHostReview, throwIfCancelled, type SerialInitiativeCallbacks, type SerialInitiativeHaltReason, type SerialInitiativeRunResult, type SerialInitiativeSession, type ToolMeta } from "./runtime_support";
 export { extractVerdictJson } from "../assurance/review_mediation";
@@ -90,12 +93,53 @@ export class HostRuntime extends HostRuntimeBase {
 		return { preparation, intent, projectedRisk };
 	}
 
+	private materializeInlineLocalIntent(taskId: string, inlineIntent: unknown): void {
+		if (this.previewing || inlineIntent === undefined || inlineIntent === null) return;
+		const projectIntentPath = resolve(this.cwd, "docs", "plans", `${taskId}.intent.json`);
+		const localPathRelative = localIntentSidecarPath(taskId);
+		const localIntentPath = resolve(this.cwd, localPathRelative);
+		if (existsSync(projectIntentPath) || existsSync(localIntentPath)) return;
+		if (typeof inlineIntent !== "object" || Array.isArray(inlineIntent)) {
+			throw new EnrollmentRehearsalError(["inline intent must be an object"]);
+		}
+		const raw = inlineIntent as Record<string, unknown>;
+		const acceptance = Array.isArray(raw.acceptance)
+			? raw.acceptance.map((entry) => {
+					if (typeof entry === "object" && entry !== null && !Array.isArray(entry)) {
+						const item = entry as Record<string, unknown>;
+						return {
+							...item,
+							...(Object.hasOwn(item, "verification")
+								? { verification: canonicalDescriptorBytes(expandVerificationShorthand(item.verification)) }
+								: {}),
+						};
+					}
+					return entry;
+				})
+			: raw.acceptance;
+		const candidate = {
+			...raw,
+			contract: "assurance_kernel/task_intent/v1",
+			task_id: taskId,
+			revision: typeof raw.revision === "number" ? raw.revision : 1,
+			owner: "user",
+			acceptance,
+		};
+		const parsed = parseProjectTaskIntent(this.cwd, candidate);
+		mkdirSync(dirname(localIntentPath), { recursive: true });
+		writeFileSync(localIntentPath, `${JSON.stringify(parsed, null, 2)}\n`, {
+			encoding: "utf8",
+			flag: "wx",
+		});
+	}
+
 	private async commitSliceEnrollment(
 		taskId: string,
 		preflight: ReturnType<HostRuntime["preflightSliceEnrollment"]>,
 		confirmationRef: string,
 		now: string,
 		signal?: AbortSignal,
+		confirmation: EnrollmentConfirmationInput = { source: "user_session" },
 	) {
 		const { preparation } = preflight;
 		const capabilityBinding: EnrollmentCapabilityBinding = {
@@ -110,7 +154,7 @@ export class HostRuntime extends HostRuntimeBase {
 		};
 		const outcome = await enrollTask(this.cwd, this.enrollmentRegistry, {
 			binding: capabilityBinding,
-			confirmation: { source: "user_session" },
+			confirmation,
 			now,
 			checkpoint: () => !signal?.aborted,
 		});
@@ -137,6 +181,11 @@ export class HostRuntime extends HostRuntimeBase {
 	 */
 	async enroll(taskId: string, meta: ToolMeta) {
 		const now = new Date().toISOString();
+		const delegation = readWorktreeDelegation(this.cwd);
+		const delegated = delegation?.unattended === true;
+		if (meta.inlineIntent !== undefined) {
+			this.materializeInlineLocalIntent(taskId, meta.inlineIntent);
+		}
 		if (meta.initiativeSlug) {
 			const slug = normalizeInitiativeSlug(meta.initiativeSlug);
 			const workspace = realpathSync(this.cwd);
@@ -161,7 +210,7 @@ export class HostRuntime extends HostRuntimeBase {
 					]);
 				}
 				const preflight = this.preflightSliceEnrollment(taskId, now);
-				if (preflight.projectedRisk === "critical") {
+				if (preflight.projectedRisk === "critical" && !delegated) {
 					existing.halted = {
 						reason: "critical_slice",
 						task_id: taskId,
@@ -180,19 +229,28 @@ export class HostRuntime extends HostRuntimeBase {
 					throw new EnrollmentRehearsalError([existing.halted.detail]);
 				}
 				if (this.previewing) return null as never;
-				const confirmationRef = this.profile.confirmationRef({
-					connectionId: meta.sessionId,
-					toolCallId: meta.toolCallId,
-					requestId: existing.request_id,
-					operation: "enroll",
+				const confirmationRef = delegated && delegation
+					? `delegated_worktree:${delegation.lease_id}`
+					: this.profile.confirmationRef({
+							connectionId: meta.sessionId,
+							toolCallId: meta.toolCallId,
+							requestId: existing.request_id,
+							operation: "enroll",
+							taskId,
+							initiativeSlug: existing.initiative_id,
+							intentRevision: preflight.preparation.intent!.revision,
+							intentContentHash: preflight.preparation.intent!.content_hash,
+							bindingDigest: preflight.preparation.digest,
+							planDigest: existing.plan_digest,
+						});
+				await this.commitSliceEnrollment(
 					taskId,
-					initiativeSlug: existing.initiative_id,
-					intentRevision: preflight.preparation.intent!.revision,
-					intentContentHash: preflight.preparation.intent!.content_hash,
-					bindingDigest: preflight.preparation.digest,
-					planDigest: existing.plan_digest,
-				});
-				await this.commitSliceEnrollment(taskId, preflight, confirmationRef, now, meta.signal);
+					preflight,
+					confirmationRef,
+					now,
+					meta.signal,
+					delegated ? { source: "delegated_worktree" } : { source: "user_session" },
+				);
 				return {
 					...(await this.status(taskId)),
 					state: "enrolled" as const,
@@ -218,29 +276,39 @@ export class HostRuntime extends HostRuntimeBase {
 				throw new EnrollmentRehearsalError([`serial_initiative_order_mismatch: expected ${first.task_id}, got ${taskId}`]);
 			}
 			const preflight = this.preflightSliceEnrollment(taskId, now);
-			if (preflight.projectedRisk === "critical") {
+			if (preflight.projectedRisk === "critical" && !delegated) {
 				throw new EnrollmentRehearsalError([
 					`critical_slice_requires_human: critical Slice ${first.slice_id} (${taskId}) requires explicit single-task human confirmation`,
 				]);
 			}
-			this.emitGateWaitNotice("enroll", taskId);
-			const gate = await this.gate("enroll", { ...meta, taskId, initiativeSlug: plan.initiative_id }, {
-				risk: preflight.projectedRisk,
-				intentRevision: preflight.preparation.intent!.revision,
-				intentContentHash: preflight.preparation.intent!.content_hash,
-				bindingDigest: preflight.preparation.digest,
-				gitBaseNotice: this.buildEnrollmentGitBaseNotice(
-					preflight.intent.goal,
-					preflight.preparation.git_base_head,
-					`serial Initiative ${plan.initiative_id}: ${plan.queue.length} slice(s)`,
-				),
-				initiativeSerial: this.buildSerialConfirmationPayload(plan),
-			});
+			let gateRequestId: string;
+			let gateConfirmationRef: string;
+			if (delegated && delegation) {
+				if (this.previewing) return null as never;
+				gateRequestId = `delegated_worktree:${delegation.lease_id}`;
+				gateConfirmationRef = `delegated_worktree:${delegation.lease_id}`;
+			} else {
+				this.emitGateWaitNotice("enroll", taskId);
+				const gate = await this.gate("enroll", { ...meta, taskId, initiativeSlug: plan.initiative_id }, {
+					risk: preflight.projectedRisk,
+					intentRevision: preflight.preparation.intent!.revision,
+					intentContentHash: preflight.preparation.intent!.content_hash,
+					bindingDigest: preflight.preparation.digest,
+					gitBaseNotice: this.buildEnrollmentGitBaseNotice(
+						preflight.intent.goal,
+						preflight.preparation.git_base_head,
+						`serial Initiative ${plan.initiative_id}: ${plan.queue.length} slice(s)`,
+					),
+					initiativeSerial: this.buildSerialConfirmationPayload(plan),
+				});
+				gateRequestId = gate.requestId;
+				gateConfirmationRef = gate.confirmation_ref;
+			}
 			this.serialInitiative = {
 				initiative_id: plan.initiative_id,
 				carrier: plan.carrier,
 				workspace,
-				request_id: gate.requestId,
+				request_id: gateRequestId,
 				plan_digest: plan.plan_digest,
 				queue: plan.queue,
 				ordered: plan.ordered,
@@ -250,7 +318,14 @@ export class HostRuntime extends HostRuntimeBase {
 				halted: null,
 			};
 			try {
-				await this.commitSliceEnrollment(taskId, preflight, gate.confirmation_ref, now, meta.signal);
+				await this.commitSliceEnrollment(
+					taskId,
+					preflight,
+					gateConfirmationRef,
+					now,
+					meta.signal,
+					delegated ? { source: "delegated_worktree" } : { source: "user_session" },
+				);
 				this.persistSerialInitiative();
 			} catch (error) {
 				this.serialInitiative = null;
@@ -268,7 +343,12 @@ export class HostRuntime extends HostRuntimeBase {
 		const preflight = this.preflightSliceEnrollment(taskId, now);
 		const { preparation, intent, projectedRisk } = preflight;
 		let confirmationRef: string;
-		if (projectedRisk === "routine" && meta.entryToken) {
+		let confirmation: EnrollmentConfirmationInput = { source: "user_session" };
+		if (delegated && delegation) {
+			if (this.previewing) return null as never;
+			confirmationRef = `delegated_worktree:${delegation.lease_id}`;
+			confirmation = { source: "delegated_worktree" };
+		} else if (projectedRisk === "routine" && meta.entryToken) {
 			if (this.previewing) return null as never;
 			confirmationRef = this.profile.confirmationRef({
 				connectionId: meta.sessionId,
@@ -295,7 +375,7 @@ export class HostRuntime extends HostRuntimeBase {
 			});
 			confirmationRef = gate.confirmation_ref;
 		}
-		await this.commitSliceEnrollment(taskId, preflight, confirmationRef, now, meta.signal);
+		await this.commitSliceEnrollment(taskId, preflight, confirmationRef, now, meta.signal, confirmation);
 		return { ...(await this.status(taskId)), state: "enrolled" as const, task_id: taskId };
 	}
 
@@ -430,20 +510,31 @@ export class HostRuntime extends HostRuntimeBase {
 			};
 		}
 
-		const gate = await this.gate("enroll", { ...meta, taskId: firstSlice.task_id, initiativeSlug: plan.initiative_id }, {
-			risk: firstPreflight.projectedRisk,
-			intentRevision: firstPreflight.preparation.intent!.revision,
-			intentContentHash: firstPreflight.preparation.intent!.content_hash,
-			bindingDigest: firstPreflight.preparation.digest,
-			gitBaseNotice: `Goal: ${firstPreflight.intent.goal}\nGit base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.initiative_id}: ${plan.queue.length} slice(s))`,
-			initiativeSerial: this.buildSerialConfirmationPayload(plan),
-		});
+		const delegation = readWorktreeDelegation(this.cwd);
+		const delegated = delegation?.unattended === true;
+		let serialRequestId: string;
+		let serialConfirmationRef: string;
+		if (delegated && delegation) {
+			serialRequestId = `delegated_worktree:${delegation.lease_id}`;
+			serialConfirmationRef = `delegated_worktree:${delegation.lease_id}`;
+		} else {
+			const gate = await this.gate("enroll", { ...meta, taskId: firstSlice.task_id, initiativeSlug: plan.initiative_id }, {
+				risk: firstPreflight.projectedRisk,
+				intentRevision: firstPreflight.preparation.intent!.revision,
+				intentContentHash: firstPreflight.preparation.intent!.content_hash,
+				bindingDigest: firstPreflight.preparation.digest,
+				gitBaseNotice: `Goal: ${firstPreflight.intent.goal}\nGit base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.initiative_id}: ${plan.queue.length} slice(s))`,
+				initiativeSerial: this.buildSerialConfirmationPayload(plan),
+			});
+			serialRequestId = gate.requestId;
+			serialConfirmationRef = gate.confirmation_ref;
+		}
 
 		const session: SerialInitiativeSession = {
 			initiative_id: plan.initiative_id,
 			carrier: plan.carrier,
 			workspace,
-			request_id: gate.requestId,
+			request_id: serialRequestId,
 			plan_digest: plan.plan_digest,
 			queue: plan.queue,
 			ordered: plan.ordered,
@@ -464,7 +555,14 @@ export class HostRuntime extends HostRuntimeBase {
 				}
 				try {
 					if (index === 0) {
-						await this.commitSliceEnrollment(slice.task_id, firstPreflight, gate.confirmation_ref, firstNow, meta.signal);
+						await this.commitSliceEnrollment(
+							slice.task_id,
+							firstPreflight,
+							serialConfirmationRef,
+							firstNow,
+							meta.signal,
+							delegated ? { source: "delegated_worktree" } : { source: "user_session" },
+						);
 					} else {
 						await this.enroll(slice.task_id, { ...meta, taskId: slice.task_id, initiativeSlug: plan.initiative_id });
 					}
@@ -595,6 +693,10 @@ export class HostRuntime extends HostRuntimeBase {
 		if (result === null || typeof result !== "object") return result;
 		if (!settledKernelResult(result)) return result;
 		this.reconcileWorkspaceReviewRefs();
+		const delegation = readWorktreeDelegation(this.cwd);
+		if (delegation?.unattended && delegation.no_tracker) {
+			return { ...(result as object), tracker: { skipped: true, reason: "delegation_no_tracker" } } as T;
+		}
 		try {
 			// An observation after the commit, not an authority binding: it reads
 			// through the same status the Tool returns.
@@ -916,6 +1018,7 @@ export class HostRuntime extends HostRuntimeBase {
 	}
 
 	async previewEnrollment(taskId: string, meta: ToolMeta) {
+		if (readWorktreeDelegation(this.cwd)?.unattended === true) return null;
 		return this.previewConfirmation(() => this.enroll(taskId, meta));
 	}
 }

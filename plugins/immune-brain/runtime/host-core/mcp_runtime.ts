@@ -219,7 +219,7 @@ export function listMcpTools() {
 			type: "object",
 			properties: {
 				...(tool.name === "submit_session_result" ? {} : { task_id: { type: "string" } }),
-				...(tool.name === "enroll" ? { initiative_slug: { type: "string" } } : {}),
+				...(tool.name === "enroll" ? { initiative_slug: { type: "string" }, intent: { type: "object" } } : {}),
 				...(tool.name === "submit_session_result" ? { slot_id: { type: "string" }, result: { type: "string" } } : {}),
 				...(tool.name === "approve_breaking_intent_revision" || tool.name === "revise_intent" ? { next_intent: NEXT_INTENT_SCHEMA } : {}),
 				...(tool.name === "stop" || tool.name === "request_authorization" ? { reason: { type: "string" } } : {}),
@@ -598,7 +598,14 @@ export function createMcpRuntime(profile: McpHostProfile, options: McpRuntimeOpt
 				const rawTaskId = typeof args.task_id === "string" ? args.task_id.trim() : "";
 				const taskId = rawTaskId || (initiativeSlug ? await runtime.resolveInitiativeFirstTaskId(initiativeSlug) : "");
 				if (!taskId) throw new Error("task_id or initiative_slug is required");
-				return runtime.enroll(taskId, gatedToolMeta(name, taskId, workspace, { ...meta, ...(initiativeSlug ? { initiativeSlug } : {}) }));
+				return runtime.enroll(
+					taskId,
+					gatedToolMeta(name, taskId, workspace, {
+						...meta,
+						...(initiativeSlug ? { initiativeSlug } : {}),
+						...(args.intent !== undefined ? { inlineIntent: args.intent } : {}),
+					}),
+				);
 			}
 			const taskId = String(args.task_id ?? "");
 			if (!taskId) throw new Error("task_id is required");

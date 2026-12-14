@@ -15,6 +15,7 @@ import { NativeAuthorityError } from "../runtime/host-core/interaction";
 import { readBackendClaim } from "../runtime/kernel/backend_claim";
 import { RISK_FLOOR_DECLARATION_PATH } from "../runtime/kernel/risk_floor";
 import { readTaskRecordRaw, withKernelStoreLockForTask } from "../runtime/kernel/storage";
+import { hasActiveWorktreeDelegation } from "../runtime/kernel/worktree_delegation";
 import { migrateLegacyLayout } from "../runtime/kernel/storage_layout_migration";
 import { inspectStorageLayout, listLocalCandidateIntents, statusLayoutPreflight } from "../runtime/kernel/storage_paths";
 import { pluginSourceSkewWarning, watchBundleIdentity, type BundleIdentityWatch } from "../runtime/plugin_source_skew";
@@ -295,7 +296,11 @@ export default function (
 			task_id: Type.Optional(Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" })),
 			action: Type.Union([
 				Type.Object({ op: Type.Literal("status") }),
-				Type.Object({ op: Type.Literal("enroll"), initiative_slug: Type.Optional(Type.String()) }),
+				Type.Object({
+					op: Type.Literal("enroll"),
+					initiative_slug: Type.Optional(Type.String()),
+					intent: Type.Optional(Type.Unknown()),
+				}),
 				Type.Object({ op: Type.Literal("advance_assurance") }),
 				Type.Object({ op: Type.Literal("submit_review"), verdict: Type.Optional(Type.Unknown()) }),
 				Type.Object({ op: Type.Literal("submit_verification"), result: Type.Optional(Type.String()) }),
@@ -332,7 +337,7 @@ export default function (
 			]),
 		}),
 		prepareArguments: prepareActionArgs,
-		execute: async (toolCallId: string, params: { task_id?: string; action: { op: string; initiative_slug?: string; verdict?: unknown; result?: string } }, signal: AbortSignal | undefined, onUpdate: ((update: ReturnType<typeof toolResult>) => void) | undefined, ctx: ExtensionContext) => {
+		execute: async (toolCallId: string, params: { task_id?: string; action: { op: string; initiative_slug?: string; intent?: unknown; verdict?: unknown; result?: string } }, signal: AbortSignal | undefined, onUpdate: ((update: ReturnType<typeof toolResult>) => void) | undefined, ctx: ExtensionContext) => {
 			const { action } = params;
 			const rawTaskId = typeof params.task_id === "string" ? params.task_id.trim() : "";
 			railContext = ctx;
@@ -528,8 +533,10 @@ export default function (
 					PI_STALE_BUNDLE_RECOVERY,
 				);
 			}
-			// Enforce TUI boundary before any slug resolution or Kernel mutation.
-			if (ctx.mode !== "tui")
+			// Enforce TUI boundary before any slug resolution or Kernel mutation,
+			// except when worktree unattended delegation explicitly authorizes enroll.
+			const delegatedWorktree = action.op === "enroll" && hasActiveWorktreeDelegation(ctx.cwd);
+			if (ctx.mode !== "tui" && !delegatedWorktree)
 				return failCanaryTool(rawTaskId || (action.initiative_slug?.trim() ?? ""), action.op, "blocked", "tui_required", "Kernel mutation is TUI-only", "invoke the TUI Tool");
 			let taskId = rawTaskId;
 			if (!taskId && action.op === "enroll" && typeof action.initiative_slug === "string" && action.initiative_slug.trim()) {
@@ -633,8 +640,9 @@ export default function (
 				});
 			}
 			if (action.op === "enroll") {
-				if (ctx.mode !== "tui") return failCanaryTool(taskId, action.op, "blocked", "tui_required", "literal-user authorization is TUI-only", "invoke the TUI Tool");
-				const entryRefusal = piRunEntryRefusal("enroll", ctx);
+				const delegated = hasActiveWorktreeDelegation(ctx.cwd);
+				if (ctx.mode !== "tui" && !delegated) return failCanaryTool(taskId, action.op, "blocked", "tui_required", "literal-user authorization is TUI-only", "invoke the TUI Tool");
+				const entryRefusal = delegated ? null : piRunEntryRefusal("enroll", ctx);
 				if (entryRefusal)
 					return failCanaryTool(taskId, action.op, "blocked", entryRefusal.reason_code, entryRefusal.detail, entryRefusal.recovery_action);
 				const effectiveSignal = signal && ctx.signal ? AbortSignal.any([signal, ctx.signal]) : signal ?? ctx.signal;
@@ -644,8 +652,14 @@ export default function (
 				try {
 					onUpdate?.(
 						toolResult(
-							`Awaiting native Enrollment confirmation for ${taskId}...`,
-							{ state: "awaiting_native_confirmation", operation: action.op, task_id: taskId },
+							delegated
+								? `Enrolling ${taskId} under active worktree delegation...`
+								: `Awaiting native Enrollment confirmation for ${taskId}...`,
+							{
+								state: delegated ? "enrolling_delegated_worktree" : "awaiting_native_confirmation",
+								operation: action.op,
+								task_id: taskId,
+							},
 						),
 					);
 					enrolled = await runtime.enroll(taskId, {
@@ -654,7 +668,8 @@ export default function (
 						workspace: ctx.cwd,
 						taskId,
 						...(action.initiative_slug ? { initiativeSlug: action.initiative_slug } : {}),
-						interactive: true,
+						...(action.intent !== undefined ? { inlineIntent: action.intent } : {}),
+						interactive: !delegated,
 						signal: effectiveSignal,
 						...(piEntryToken(ctx) ? { entryToken: piEntryToken(ctx)! } : {}),
 					});
