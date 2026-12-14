@@ -81,4 +81,12 @@ describe("prune-tests contract", () => {
     expect(verify).toContain("This Skill does not commit.");
     expect(section("## Recovery")).toContain("`Recovery: git log -- <path>`");
   });
+
+  test("supports unattended sandbox single-round mode under worktree lease or explicit Draft-PR declaration", () => {
+    expect(contract).toContain("## Unattended Sandbox Single-Round Mode");
+    expect(contract).toContain("delegation.unattended: true");
+    expect(contract).toContain("isolated-branch Draft-PR unattended mode");
+    expect(read("plugins/immune-brain/skills/prune-tests/SKILL.md")).toContain("#unattended-sandbox-single-round-mode");
+    expect(read("plugins/immune-brain-antigravity/skills/prune-tests/SKILL.md")).toContain("#unattended-sandbox-single-round-mode");
+  });
 });

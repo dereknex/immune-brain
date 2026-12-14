@@ -257,4 +257,14 @@ describe("slim contract", () => {
     expect(contract).toContain("Verification");
     expect(contract).toContain("before/after line and byte counts");
   });
+
+  test("supports unattended sandbox single-round mode under worktree lease or explicit Draft-PR declaration", () => {
+    expect(contract).toContain("## Unattended Sandbox Single-Round Mode");
+    expect(contract).toContain("delegation.unattended: true");
+    expect(contract).toContain("isolated-branch Draft-PR unattended mode");
+    const skillLoader = readFileSync(resolve(ROOT, "plugins/immune-brain/skills/slim/SKILL.md"), "utf8");
+    expect(skillLoader).toContain("#unattended-sandbox-single-round-mode");
+    const agMirror = readFileSync(resolve(ROOT, "plugins/immune-brain-antigravity/skills/slim/SKILL.md"), "utf8");
+    expect(agMirror).toContain("#unattended-sandbox-single-round-mode");
+  });
 });

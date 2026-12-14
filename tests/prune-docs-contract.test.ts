@@ -166,4 +166,14 @@ describe("prune-docs contract", () => {
     expect(contract).toContain("Historical Git-only references");
     expect(contract).toContain("Recovery: git log");
   });
+
+  test("supports unattended sandbox single-round mode under worktree lease or explicit Draft-PR declaration", () => {
+    expect(contract).toContain("## Unattended Sandbox Single-Round Mode");
+    expect(contract).toContain("delegation.unattended: true");
+    expect(contract).toContain("isolated-branch Draft-PR unattended mode");
+    const skillLoader = readFileSync(resolve(ROOT, "plugins/immune-brain/skills/prune-docs/SKILL.md"), "utf8");
+    expect(skillLoader).toContain("#unattended-sandbox-single-round-mode");
+    const agMirror = readFileSync(resolve(ROOT, "plugins/immune-brain-antigravity/skills/prune-docs/SKILL.md"), "utf8");
+    expect(agMirror).toContain("#unattended-sandbox-single-round-mode");
+  });
 });
