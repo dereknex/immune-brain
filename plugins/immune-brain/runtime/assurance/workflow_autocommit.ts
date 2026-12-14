@@ -6,14 +6,21 @@
 // every other index entry and worktree file byte-identical, runs Git hooks
 // normally, and never pushes, amends, switches branch or writes Git config.
 import { execFileSync, spawnSync } from "node:child_process";
-import { accessSync, chmodSync, constants, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { readAuditExportMode } from "../config/layered_config";
 import { readGitIntegrationPreference } from "../git_integration_preference";
-import { readSettledTaskEvidence, type SettledTaskEvidence } from "../kernel/storage";
+import { readSettledTaskEvidence, readTaskRecordRaw, type SettledTaskEvidence } from "../kernel/storage";
 import { auditEvidencePaths, auditRunRecordPath, auditRunTerminalProofPath } from "../kernel/storage_paths";
 import { readWorktreeDelegation } from "../kernel/worktree_delegation";
-import { taskStatusIdentity, type TaskDeliveryRecord } from "../workspace_scope";
+import { isLiveTaskRecordContract, type TaskRecord } from "../kernel/types";
+import { taskCommitRevisionIdentity, taskStatusIdentity, type TaskDeliveryRecord } from "../workspace_scope";
+
+export interface ExpectedBlobEntry {
+	mode: string;
+	oid: string;
+}
 
 export type WorkflowCommitResult =
 	| { committed: false }
@@ -24,6 +31,14 @@ export interface WorkflowCommitInput {
 	paths: readonly string[];
 	subject: string;
 	signal?: AbortSignal;
+	/**
+	 * Disable repository-configured hooks during commit while still running Immune-Brain's
+	 * reference-transaction path/byte guard. Used on delegated local commits so repo hooks
+	 * cannot push or mutate GitHub outside `--no-push` / `--no-tracker` fences.
+	 */
+	disableRepoHooks?: boolean;
+	/** Expected tree entries for listed paths to block concurrent byte modifications. */
+	expectedBlobs?: Record<string, ExpectedBlobEntry | null>;
 }
 
 /**
@@ -84,22 +99,77 @@ function assertListedPath(root: string, path: string): void {
 	}
 }
 
-/** Guard the final commit tree at Git's prepared ref transaction, after all commit hooks. */
-function commitWithPathGuard(root: string, dirty: string[], before: string, subject: string): void {
+function snapshotWorktreeBlobs(root: string, paths: readonly string[]): Record<string, ExpectedBlobEntry | null> {
+	const result: Record<string, ExpectedBlobEntry | null> = Object.create(null);
+	for (const path of paths) {
+		const full = join(root, path);
+		const stat = lstatSync(full, { throwIfNoEntry: false });
+		if (!stat) {
+			result[path] = null;
+			continue;
+		}
+		if (stat.isSymbolicLink()) {
+			const target = readlinkSync(full, "utf8");
+			const oid = execFileSync("git", ["hash-object", "--stdin"], {
+				cwd: root,
+				input: target,
+				encoding: "utf8",
+				stdio: ["pipe", "pipe", "pipe"],
+			}).trim();
+			result[path] = { mode: "120000", oid };
+			continue;
+		}
+		const oid = git(root, ["hash-object", "--", path]).trim();
+		const mode = (stat.mode & 0o111) !== 0 ? "100755" : "100644";
+		result[path] = { mode, oid };
+	}
+	return result;
+}
+
+function snapshotIndexBlobs(root: string, paths: readonly string[]): Record<string, ExpectedBlobEntry | null> {
+	const result: Record<string, ExpectedBlobEntry | null> = Object.create(null);
+	for (const path of paths) result[path] = null;
+	if (paths.length === 0) return result;
+	const staged = splitNull(git(root, ["ls-files", "--stage", "-z", "--", ...paths]));
+	for (const row of staged) {
+		const tab = row.indexOf("\t");
+		if (tab < 0) continue;
+		const meta = row.slice(0, tab).split(/\s+/);
+		const path = row.slice(tab + 1);
+		if (meta.length >= 2) {
+			result[path] = { mode: meta[0], oid: meta[1] };
+		}
+	}
+	return result;
+}
+
+/**
+ * Guard the final commit tree at Git's prepared ref transaction, verifying parent,
+ * exact path set, subject, and committed blob modes/OIDs. Repository hooks are
+ * suppressed when `disableRepoHooks` is true (delegated unattended commits).
+ */
+function commitWithPathGuard(
+	root: string,
+	dirty: string[],
+	before: string,
+	subject: string,
+	options: { disableRepoHooks?: boolean; expectedBlobs?: Record<string, ExpectedBlobEntry | null> } = {},
+): void {
 	// reference-transaction was introduced in Git 2.29; an older Git cannot enforce this boundary.
 	const version = git(root, ["--version"]).match(/git version (\d+)\.(\d+)/);
 	if (!version || Number(version[1]) < 2 || (Number(version[1]) === 2 && Number(version[2]) < 29))
 		throw new Error("automatic commit requires Git 2.29 or newer for its ref transaction guard");
 	const targetRef = git(root, ["rev-parse", "--symbolic-full-name", "HEAD"]).trim();
 	const originalHooks = resolve(root, git(root, ["rev-parse", "--git-path", "hooks"]).trim());
+	const disableRepoHooks = options.disableRepoHooks === true;
+	const expectedBlobs: Record<string, ExpectedBlobEntry | null> = {
+		...snapshotWorktreeBlobs(root, dirty),
+		...(options.expectedBlobs ?? {}),
+	};
 	const temporary = mkdtempSync(join(tmpdir(), "imm-commit-hooks-"));
 	const hooks = join(temporary, "hooks");
 	try {
 		mkdirSync(hooks);
-		let entries: string[] = [];
-		try { entries = readdirSync(originalHooks); } catch (error) {
-			if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
-		}
 		const quote = (path: string) => `'${path.replaceAll("'", "'\\''")}'`;
 		// Restore the caller's hook environment, excluding our command-local pathspec/config overrides.
 		const hookEnvironment = Object.fromEntries([
@@ -108,21 +178,27 @@ function commitWithPathGuard(root: string, dirty: string[], before: string, subj
 		const restoreEnvironment = Object.entries(hookEnvironment).map(([key, value]) =>
 			value === null ? `unset ${key}` : `export ${key}=${quote(value)}`,
 		).join("\n");
-		for (const name of entries) {
-			if (name === "reference-transaction") continue;
-			const original = join(originalHooks, name);
-			try { accessSync(original, constants.X_OK); } catch (error) {
-				if (["ENOENT", "ENOTDIR", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
-				throw error;
-			}
-			const forwarding = join(hooks, name);
-			writeFileSync(forwarding, `#!/bin/sh\n${restoreEnvironment}\nexec ${quote(original)} "$@"\n`);
-			chmodSync(forwarding, 0o755);
-		}
-		const originalRefHook = join(originalHooks, "reference-transaction");
 		let executableRefHook: string | null = null;
-		try { accessSync(originalRefHook, constants.X_OK); executableRefHook = originalRefHook; } catch (error) {
-			if (!["ENOENT", "ENOTDIR", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+		if (!disableRepoHooks) {
+			let entries: string[] = [];
+			try { entries = readdirSync(originalHooks); } catch (error) {
+				if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+			}
+			for (const name of entries) {
+				if (name === "reference-transaction") continue;
+				const original = join(originalHooks, name);
+				try { accessSync(original, constants.X_OK); } catch (error) {
+					if (["ENOENT", "ENOTDIR", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
+					throw error;
+				}
+				const forwarding = join(hooks, name);
+				writeFileSync(forwarding, `#!/bin/sh\n${restoreEnvironment}\nexec ${quote(original)} "$@"\n`);
+				chmodSync(forwarding, 0o755);
+			}
+			const originalRefHook = join(originalHooks, "reference-transaction");
+			try { accessSync(originalRefHook, constants.X_OK); executableRefHook = originalRefHook; } catch (error) {
+				if (!["ENOENT", "ENOTDIR", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+			}
 		}
 		const guard = join(temporary, "guard.cjs");
 		writeFileSync(guard, `const {execFileSync, spawnSync} = require("node:child_process");
@@ -140,17 +216,37 @@ if (original) {
 }
 if (process.argv[2] === "prepared") {
   const git = (...args) => execFileSync("git", args, {cwd: ${JSON.stringify(root)}, encoding: "utf8"});
+  const dirty = ${JSON.stringify(dirty)};
+  const allowed = new Set(dirty);
+  const expectedBlobs = ${JSON.stringify(expectedBlobs)};
   for (const line of input.toString("utf8").trim().split("\\n")) {
     const [old, next, ref] = line.split(" ");
     if (ref !== ${JSON.stringify(targetRef)} && ref !== "HEAD") continue;
     const parents = git("rev-list", "--parents", "-n", "1", next).trim().split(" ");
     const paths = git("diff", "--no-renames", "--name-only", "-z", old, next).split("\\0").filter(Boolean);
-    const allowed = new Set(${JSON.stringify(dirty)});
     if (old !== ${JSON.stringify(before)} || parents.length !== 2 || parents[1] !== old
         || paths.length !== allowed.size || paths.some(path => !allowed.has(path))
         || git("show", "-s", "--format=%s", next).trimEnd() !== ${JSON.stringify(subject)}) {
       console.error("automatic commit refuses hook changes to the listed paths, parent or subject");
       process.exit(1);
+    }
+    const treeOut = dirty.length > 0 ? git("ls-tree", "-z", next, "--", ...dirty) : "";
+    const actualBlobs = Object.create(null);
+    for (const row of treeOut.split("\\0").filter(Boolean)) {
+      const tab = row.indexOf("\\t");
+      if (tab < 0) continue;
+      const meta = row.slice(0, tab).split(/\\s+/);
+      const filePath = row.slice(tab + 1);
+      actualBlobs[filePath] = { mode: meta[0], oid: meta[2] };
+    }
+    for (const filePath of dirty) {
+      if (!Object.prototype.hasOwnProperty.call(expectedBlobs, filePath)) continue;
+      const exp = expectedBlobs[filePath];
+      const act = actualBlobs[filePath] ?? null;
+      if ((exp === null) !== (act === null) || (exp && act && (exp.mode !== act.mode || exp.oid !== act.oid))) {
+        console.error("automatic commit refuses byte or mode drift in settled path: " + filePath);
+        process.exit(1);
+      }
     }
   }
 }
@@ -158,7 +254,7 @@ if (process.argv[2] === "prepared") {
 		const hook = join(hooks, "reference-transaction");
 		writeFileSync(hook, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(guard)} "$@"\n`);
 		chmodSync(hook, 0o755);
-		// Command-local configuration leaves repository/global config unchanged; all original hooks still run.
+		// Command-local configuration leaves repository/global config unchanged.
 		git(root, ["-c", `core.hooksPath=${hooks}`, "commit", "--quiet", "--only", "-m", subject, "--", ...dirty], identityEnv(root));
 	} finally {
 		rmSync(temporary, { recursive: true, force: true });
@@ -215,7 +311,10 @@ export function commitWorkflowPaths(projectRoot: string, input: WorkflowCommitIn
 	const before = git(root, ["rev-parse", "HEAD"]).trim();
 	if (untracked.length > 0) git(root, ["add", "--", ...untracked]);
 	try {
-		commitWithPathGuard(root, dirty, before, input.subject);
+		commitWithPathGuard(root, dirty, before, input.subject, {
+			disableRepoHooks: input.disableRepoHooks,
+			expectedBlobs: input.expectedBlobs,
+		});
 	} catch (error) {
 		// Put the paths this call staged back to untracked; a failed commit leaves
 		// no trace in the index.
@@ -338,6 +437,98 @@ export function stageSettledAuditPaths(projectRoot: string, taskId: string, sign
  * a refused commit is reported as the reason, and the settlement itself is
  * unaffected.
  */
+/**
+ * Commit the approved scoped delivery BEFORE the Kernel marks the run `done`,
+ * verifying both pre-commit byte expectations and the post-commit diff hash
+ * against the latest settled attestation. Under `--unattended` worktree
+ * delegation, repository hooks are disabled so hooks cannot push or write to
+ * GitHub outside the `--no-push` / `--no-tracker` fences.
+ *
+ * Returns null when no pre-complete commit applies (e.g. `manual` without a
+ * lease, interactive `auto` with `audit_export: "git"` where `.imm/audit/`
+ * exports commit right after `complete`, or nothing dirty to commit). On a
+ * commit failure (hook error or concurrent byte drift), returns
+ * `{ committed: false, reason }` so the caller aborts completion and leaves
+ * the run `active` and recoverable.
+ */
+export function commitPendingDeliveryBeforeComplete(
+	projectRoot: string,
+	taskId: string,
+	signalOrOptions?: AbortSignal | SettleCommitOptions,
+): SettleCommitResult | null {
+	const { signal, sequentialInitiativeAuthorized } = resolveSettleCommitOptions(signalOrOptions);
+	let root: string;
+	let commitMode: SettleCommitMode;
+	let delegated = false;
+	let delegationNoPush = false;
+	try {
+		root = realpathSync(resolve(projectRoot));
+		const delegation = readWorktreeDelegation(root);
+		delegated = delegation?.unattended === true;
+		delegationNoPush = delegation !== null && delegated && delegation.no_push === true;
+		const prefMode = readGitIntegrationPreference(root).mode;
+		if (prefMode !== "auto" && !sequentialInitiativeAuthorized && !delegated) return null;
+		// When interactive auto-mode exports terminal audit evidence to Git, commit once after complete.
+		if (!delegated && !sequentialInitiativeAuthorized && prefMode === "auto" && readAuditExportMode(root) === "git") {
+			return null;
+		}
+		commitMode = delegated ? "delegated_worktree" : prefMode === "auto" ? "auto" : "serial_initiative";
+	} catch {
+		return null;
+	}
+	const skipped = (reason: string): SettleCommitResult => ({
+		mode: commitMode,
+		committed: false,
+		reason,
+		...(delegationNoPush ? { no_push: true } : {}),
+	});
+	try {
+		const stored = readTaskRecordRaw(root, taskId);
+		const record = stored.record as (TaskRecord & TaskDeliveryRecord) | null;
+		if (!record || record.lifecycle !== "active") return null;
+		const settledDiffHash = record.attestations?.at(-1)?.diff_hash;
+		if (typeof settledDiffHash !== "string" || !settledDiffHash) {
+			return skipped("the task has no settled attestation diff_hash");
+		}
+		const identity = taskStatusIdentity(root, record);
+		if (identity.unstaged_scope_paths.length > 0 || identity.diff_hash !== settledDiffHash) {
+			return skipped("the task's scoped content changed after settlement; nothing was committed");
+		}
+		if (identity.changed_paths.length === 0) return null;
+		const dirtyCheck = splitNull(
+			git(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", ...identity.changed_paths]),
+		);
+		if (dirtyCheck.length === 0) return null;
+		const expectedBlobs = snapshotIndexBlobs(root, identity.changed_paths);
+		const result = commitWorkflowPaths(root, {
+			paths: identity.changed_paths,
+			subject: settleCommitSubject(taskId),
+			signal,
+			disableRepoHooks: delegated,
+			expectedBlobs,
+		});
+		if (!result.committed) return null;
+		if (isLiveTaskRecordContract(record.contract) && record.git_base_head) {
+			const committedIdentity = taskCommitRevisionIdentity(
+				root,
+				record.intent_snapshot.scope_hint,
+				record.git_base_head,
+				result.commit,
+			);
+			if (committedIdentity.diff_hash !== settledDiffHash) {
+				return skipped("committed bytes do not match settled diff_hash");
+			}
+		}
+		return {
+			mode: commitMode,
+			...result,
+			...(delegationNoPush ? { no_push: true } : {}),
+		};
+	} catch (error) {
+		return skipped(error instanceof Error ? error.message : String(error));
+	}
+}
+
 export function commitSettledDelivery(
 	projectRoot: string,
 	taskId: string,
@@ -346,12 +537,13 @@ export function commitSettledDelivery(
 	const { signal, sequentialInitiativeAuthorized } = resolveSettleCommitOptions(signalOrOptions);
 	let root: string;
 	let commitMode: SettleCommitMode;
+	let delegated = false;
 	let delegationNoPush = false;
 	try {
 		root = realpathSync(resolve(projectRoot));
 		const delegation = readWorktreeDelegation(root);
-		const delegated = delegation?.unattended === true;
-		delegationNoPush = delegated && delegation.no_push === true;
+		delegated = delegation?.unattended === true;
+		delegationNoPush = delegation !== null && delegated && delegation.no_push === true;
 		const prefMode = readGitIntegrationPreference(root).mode;
 		if (prefMode !== "auto" && !sequentialInitiativeAuthorized && !delegated) return null;
 		commitMode = delegated ? "delegated_worktree" : prefMode === "auto" ? "auto" : "serial_initiative";
@@ -366,7 +558,7 @@ export function commitSettledDelivery(
 	});
 	try {
 		const evidence = readSettledTaskEvidence(root, taskId);
-		const record = evidence?.record as (TaskDeliveryRecord & { lifecycle?: unknown; attestations?: Array<{ diff_hash?: unknown }> }) | undefined;
+		const record = evidence?.record as (TaskDeliveryRecord & { contract?: unknown; git_base_head?: string; intent_snapshot: { scope_hint: unknown }; lifecycle?: unknown; attestations?: Array<{ diff_hash?: unknown }> }) | undefined;
 		if (!evidence || !record || record.lifecycle !== "done") return skipped("the task has no settled done evidence");
 		const settled = record.attestations?.at(-1)?.diff_hash;
 		const identity = taskStatusIdentity(root, record);
@@ -374,7 +566,28 @@ export function commitSettledDelivery(
 			return skipped("the task's scoped content changed after settlement; nothing was committed");
 		const candidatePaths = [...new Set([...identity.changed_paths, ...settledRunAuditPaths(root, taskId, evidence)])].sort();
 		if (candidatePaths.length === 0) return skipped("the settled delivery changed no scoped path");
-		const result = commitWorkflowPaths(root, { paths: candidatePaths, subject: settleCommitSubject(taskId), signal });
+		const expectedBlobs: Record<string, ExpectedBlobEntry | null> = {
+			...snapshotWorktreeBlobs(root, candidatePaths),
+			...snapshotIndexBlobs(root, identity.changed_paths),
+		};
+		const result = commitWorkflowPaths(root, {
+			paths: candidatePaths,
+			subject: settleCommitSubject(taskId),
+			signal,
+			disableRepoHooks: delegated,
+			expectedBlobs,
+		});
+		if (result.committed && isLiveTaskRecordContract(record.contract) && record.git_base_head && typeof settled === "string") {
+			const committedIdentity = taskCommitRevisionIdentity(
+				root,
+				record.intent_snapshot.scope_hint,
+				record.git_base_head,
+				result.commit,
+			);
+			if (committedIdentity.diff_hash !== settled) {
+				return skipped("committed bytes do not match settled diff_hash");
+			}
+		}
 		return result.committed
 			? { mode: commitMode, ...result, ...(delegationNoPush ? { no_push: true } : {}) }
 			: skipped("the settled delivery is already committed");

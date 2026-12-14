@@ -1,14 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { taskStatusIdentity } from "../workspace_scope";
+import { taskCommitRevisionIdentity } from "../workspace_scope";
 import { projectTask } from "./completion";
 import type { RiskFloor } from "./risk_floor";
 import { changedPathRiskFloor, floorScopePrefixes } from "./risk_floor";
 import { listTerminalRunRows, readLatestRunRow, readRunRowById, readRunRowByTask, withKernelRead } from "./sqlite_store";
 import { readSettledRunEvidence } from "./storage_core";
 import { auditRunTerminalProofPath } from "./storage_paths";
-import type { TaskRecordV3, TaskRecordV4, TaskRisk } from "./types";
+import { isLiveTaskRecordContract, type TaskRecord, type TaskRecordV3, type TaskRecordV4, type TaskRisk } from "./types";
 import { summarizeWorktreeDelegation, type WorktreeDelegationSummary } from "./worktree_delegation";
 
 export interface InspectRunSummary {
@@ -50,7 +50,7 @@ export interface InspectFeedback {
 
 function gitRun(root: string, args: string[]): { ok: boolean; stdout: string; stderr: string } {
 	try {
-		const stdout = execFileSync("git", args, {
+		const stdout = execFileSync("git", ["--no-optional-locks", "-c", "diff.autoRefreshIndex=false", ...args], {
 			cwd: root,
 			encoding: "utf8",
 			stdio: ["ignore", "pipe", "pipe"],
@@ -75,18 +75,22 @@ export function readHeadSha(root: string): string | null {
 }
 
 function isIgnoredInspectPath(path: string): boolean {
-	return (
-		path === ".imm/state" ||
-		path.startsWith(".imm/state/") ||
-		path === ".imm/config.json" ||
-		path === ".imm/audit" ||
-		path.startsWith(".imm/audit/")
-	);
+	return path === ".imm/state" || path.startsWith(".imm/state/");
 }
 
-export function inspectDirtyWorktreePaths(root: string): { dirty: boolean; dirty_paths: string[] } {
+export function inspectDirtyWorktreePaths(root: string): {
+	dirty: boolean;
+	dirty_paths: string[];
+	status_error?: string;
+} {
 	const res = gitRun(root, ["status", "--porcelain", "-z", "--untracked-files=all"]);
-	if (!res.ok) return { dirty: false, dirty_paths: [] };
+	if (!res.ok) {
+		return {
+			dirty: true,
+			dirty_paths: [],
+			status_error: res.stderr || "git status failed",
+		};
+	}
 	const entries = res.stdout.split("\0").filter((entry) => entry.length > 0);
 	const dirtyPaths: string[] = [];
 	for (const entry of entries) {
@@ -157,7 +161,7 @@ export function readWorktreeRunMetadata(
 	intent_content_hash: string;
 	terminal_proof_json: string | null;
 	audit_exported_at: string | null;
-	record: TaskRecordV3 | TaskRecordV4 | null;
+	record: TaskRecordV3 | TaskRecord | null;
 } | null {
 	try {
 		const row = withKernelRead(root, (db) => {
@@ -166,9 +170,9 @@ export function readWorktreeRunMetadata(
 			return readLatestRunRow(db);
 		});
 		if (!row) return null;
-		let parsed: TaskRecordV3 | TaskRecordV4 | null = null;
+		let parsed: TaskRecordV3 | TaskRecord | null = null;
 		try {
-			parsed = JSON.parse(row.record_json) as TaskRecordV3 | TaskRecordV4;
+			parsed = JSON.parse(row.record_json) as TaskRecordV3 | TaskRecord;
 		} catch {
 			parsed = null;
 		}
@@ -210,97 +214,116 @@ export function formatProofRef(
 	return `sqlite:runs/${taskId}/${runId}`;
 }
 
-function resolveSettledCoveredPaths(root: string, floor: RiskFloor): {
+function resolveSettledCoveredPaths(
+	root: string,
+	floor: RiskFloor,
+	baseSha: string,
+	headSha: string,
+	baseChangedPaths: readonly string[],
+): {
 	settledCount: number;
 	coveredPaths: Set<string>;
+	coverageError: string | null;
 } {
 	let terminalRows: ReturnType<typeof listTerminalRunRows> = [];
 	try {
 		terminalRows = withKernelRead(root, (db) => listTerminalRunRows(db)) ?? [];
 	} catch {
-		return { settledCount: 0, coveredPaths: new Set<string>() };
+		return { settledCount: 0, coveredPaths: new Set<string>(), coverageError: null };
 	}
-	const validSettled: Array<{
-		record: TaskRecordV4;
-	}> = [];
+	const validSettled: Array<{ record: TaskRecord }> = [];
 	for (const row of terminalRows) {
 		if (row.state !== "done") continue;
 		try {
 			const settled = readSettledRunEvidence(root, row.task_id, row.run_id);
 			if (!settled || settled.lifecycle !== "done") continue;
-			if (settled.record.contract !== "assurance_kernel/task_record/v4") continue;
-			validSettled.push({ record: settled.record });
+			if (!isLiveTaskRecordContract(settled.record.contract)) continue;
+			validSettled.push({ record: settled.record as TaskRecord });
 		} catch {
 			// Invalid or corrupted settled run cannot prove coverage.
 		}
 	}
 
-	const coveredPaths = new Set<string>();
-	let settledCount = 0;
+	const verifiedIntervals: Array<{
+		baseHead: string;
+		endCommit: string;
+		paths: Set<string>;
+		commits: Set<string>;
+	}> = [];
+	let coverageError: string | null = null;
+
 	for (let i = 0; i < validSettled.length; i += 1) {
 		const current = validSettled[i]!;
 		const record = current.record;
-		const isLatest = i === validSettled.length - 1;
+		const endCommit = i === validSettled.length - 1
+			? headSha
+			: validSettled[i + 1]!.record.git_base_head;
+		const baseHead = record.git_base_head;
+		const settledDiffHash = record.attestations.at(-1)?.diff_hash;
+		if (!settledDiffHash || !baseHead || !endCommit) continue;
 		try {
-			if (isLatest) {
-				const identity = taskStatusIdentity(root, record);
-				const decision = projectTask(
-					record.intent_snapshot,
-					record,
-					identity.diff_hash,
-					record.intent_ref.content_hash,
-					identity.changed_paths,
-					floor,
-				);
-				if (!decision.complete) continue;
-				settledCount += 1;
-				for (const path of identity.changed_paths) coveredPaths.add(path);
-			} else {
-				const nextBase = validSettled[i + 1]!.record.git_base_head;
-				const baseHead = record.git_base_head;
-				const settledDiffHash = record.attestations.at(-1)?.diff_hash;
-				if (!settledDiffHash || !baseHead || !nextBase) continue;
-				const intervalDiff = gitRun(root, [
-					"diff",
-					"--no-renames",
-					"--name-only",
-					"-z",
-					`${baseHead}..${nextBase}`,
-					"--",
-				]);
-				if (!intervalDiff.ok) continue;
-				const intervalPaths = [...new Set(intervalDiff.stdout.split("\0").filter((p) => p.length > 0))].sort();
-				const decision = projectTask(
-					record.intent_snapshot,
-					record,
-					settledDiffHash,
-					record.intent_ref.content_hash,
-					intervalPaths,
-					floor,
-				);
-				if (!decision.complete) continue;
-				// Re-verify the latest HEAD has not altered any file covered by this earlier settled slice unless re-attested later.
-				const laterDiff = gitRun(root, [
-					"diff",
-					"--no-renames",
-					"--name-only",
-					"-z",
-					`${nextBase}..HEAD`,
-					"--",
-				]);
-				const laterPaths = laterDiff.ok
-					? new Set(laterDiff.stdout.split("\0").filter((p) => p.length > 0))
-					: new Set<string>();
-				settledCount += 1;
-				for (const path of intervalPaths) {
-					if (!laterPaths.has(path)) coveredPaths.add(path);
-				}
+			const realIdentity = taskCommitRevisionIdentity(
+				root,
+				record.intent_snapshot.scope_hint,
+				baseHead,
+				endCommit,
+			);
+			if (realIdentity.diff_hash !== settledDiffHash) {
+				// Actual commits between baseHead and endCommit do not match the settled attestation.
+				continue;
 			}
+			const decision = projectTask(
+				record.intent_snapshot,
+				record,
+				realIdentity.diff_hash,
+				record.intent_ref.content_hash,
+				realIdentity.changed_paths,
+				floor,
+			);
+			if (!decision.complete) continue;
+			const revList = gitRun(root, ["rev-list", `${baseHead}..${endCommit}`]);
+			if (!revList.ok) {
+				coverageError = revList.stderr || `git rev-list ${baseHead}..${endCommit} failed`;
+				break;
+			}
+			const commits = new Set(revList.stdout.split(/\r?\n/).filter((sha) => sha.length > 0));
+			verifiedIntervals.push({
+				baseHead,
+				endCommit,
+				paths: new Set(realIdentity.changed_paths),
+				commits,
+			});
 		} catch {
-			// Invalid, corrupted, or drifted settled run cannot prove coverage.
+			// Invalid, drifted, or non-ancestor settled run cannot prove coverage.
 		}
 	}
-	return { settledCount, coveredPaths };
+
+	if (coverageError) {
+		return {
+			settledCount: verifiedIntervals.length,
+			coveredPaths: new Set<string>(),
+			coverageError,
+		};
+	}
+
+	const coveredPaths = new Set<string>();
+	for (const path of baseChangedPaths) {
+		const touchingRes = gitRun(root, ["rev-list", `${baseSha}..${headSha}`, "--", path]);
+		if (!touchingRes.ok) {
+			return {
+				settledCount: verifiedIntervals.length,
+				coveredPaths: new Set<string>(),
+				coverageError: touchingRes.stderr || `git rev-list ${baseSha}..${headSha} -- ${path} failed`,
+			};
+		}
+		const touchingCommits = touchingRes.stdout.split(/\r?\n/).filter((sha) => sha.length > 0);
+		if (touchingCommits.length === 0) continue;
+		const allCommitsCovered = touchingCommits.every((commitSha) =>
+			verifiedIntervals.some((iv) => iv.paths.has(path) && iv.commits.has(commitSha)),
+		);
+		if (allCommitsCovered) coveredPaths.add(path);
+	}
+	return { settledCount: verifiedIntervals.length, coveredPaths, coverageError: null };
 }
 
 export function evaluateBaseRiskFloorCoverage(
@@ -325,7 +348,7 @@ export function evaluateBaseRiskFloorCoverage(
 	}
 
 	const diff = resolveBaseDiff(root, baseRef);
-	if (!diff.valid) {
+	if (!diff.valid || !diff.base_sha || !diff.head_sha) {
 		return {
 			base_ref: baseRef,
 			base_valid: false,
@@ -353,12 +376,33 @@ export function evaluateBaseRiskFloorCoverage(
 			floor_prefixes: prefixes,
 			changed_paths: diff.changed_paths,
 			covered_by_settled_proof: false,
-			uncovered_paths: dirty.dirty_paths,
-			coverage_reason: "dirty_working_tree",
+			uncovered_paths: dirty.dirty_paths.length > 0 ? dirty.dirty_paths : diff.changed_paths,
+			coverage_reason: dirty.status_error ? "worktree_status_unreadable" : "dirty_working_tree",
+			...(dirty.status_error ? { error: dirty.status_error } : {}),
 		};
 	}
 
-	const { settledCount, coveredPaths } = resolveSettledCoveredPaths(root, floor);
+	const { settledCount, coveredPaths, coverageError } = resolveSettledCoveredPaths(
+		root,
+		floor,
+		diff.base_sha,
+		diff.head_sha,
+		diff.changed_paths,
+	);
+	if (coverageError) {
+		return {
+			base_ref: baseRef,
+			base_valid: true,
+			highest_risk: highestRisk,
+			floor_invalid: floorInvalid,
+			floor_prefixes: prefixes,
+			changed_paths: diff.changed_paths,
+			covered_by_settled_proof: false,
+			uncovered_paths: diff.changed_paths,
+			coverage_reason: "base_coverage_diff_failed",
+			error: coverageError,
+		};
+	}
 	if (diff.changed_paths.length === 0) {
 		const covered = settledCount > 0;
 		return {
@@ -393,15 +437,18 @@ export function evaluateBaseRiskFloorCoverage(
 	};
 }
 
-export function extractAuthoritySource(record: TaskRecordV3 | TaskRecordV4 | null): string | null {
-	if (!record || record.contract !== "assurance_kernel/task_record/v4") return null;
-	return record.authority_source ?? record.confirmation_source ?? null;
+export function extractAuthoritySource(record: TaskRecordV3 | TaskRecord | null): string | null {
+	if (!record || !isLiveTaskRecordContract(record.contract)) return null;
+	if (record.contract === "assurance_kernel/task_record/v5") {
+		return record.authority_source ?? record.confirmation_source ?? null;
+	}
+	return (record as TaskRecordV4).confirmation_source ?? null;
 }
 
 export interface DiagnosticsInput {
 	delegation: WorktreeDelegationSummary;
 	run: InspectRunSummary | null;
-	record: TaskRecordV3 | TaskRecordV4 | null;
+	record: TaskRecordV3 | TaskRecord | null;
 	riskFloor: InspectRiskFloorProjection;
 	nextObligation?: string | null;
 	missingAcceptanceIds?: readonly string[];
@@ -442,6 +489,9 @@ export function buildInspectDiagnostics(input: DiagnosticsInput): {
 	if (outOfScope.length > 0) pushReason("scope_drift");
 	if (unstaged.length > 0 || input.riskFloor.coverage_reason === "dirty_working_tree") {
 		pushReason("dirty_working_tree");
+	}
+	if (input.riskFloor.coverage_reason === "worktree_status_unreadable") {
+		pushReason("worktree_status_unreadable");
 	}
 
 	if (input.record) {
@@ -526,9 +576,13 @@ export function buildInspectDiagnostics(input: DiagnosticsInput): {
 	) {
 		if (
 			input.riskFloor.coverage_reason === "uncovered_base_changes" ||
-			input.riskFloor.coverage_reason === "no_settled_run"
+			input.riskFloor.coverage_reason === "no_settled_run" ||
+			input.riskFloor.coverage_reason === "base_coverage_diff_failed"
 		) {
 			pushReason("uncovered_base_changes");
+			if (input.riskFloor.coverage_reason === "base_coverage_diff_failed") {
+				pushReason("base_coverage_diff_failed");
+			}
 		}
 	}
 

@@ -10,7 +10,7 @@ import { capabilityActionFor, createCanaryApplication } from "../kernel/canary_a
 import { createMutationAuthorityRegistry, digestOfAction } from "../kernel/authority_port";
 import { findingsDigestV2 } from "../kernel/reducer";
 import { GIT_OBJECT_ID } from "../kernel/validation";
-import type { TaskRecord, TaskApprovalV2, ReviewObservationFacts, ReviewVerificationHistoryV1, ReviewVerifierDisputeV1, TaskFinding } from "../kernel/types";
+import { isLiveTaskRecordContract, type TaskRecord, type TaskApprovalV2, type ReviewObservationFacts, type ReviewVerificationHistoryV1, type ReviewVerifierDisputeV1, type TaskFinding } from "../kernel/types";
 import { captureGitTaskSnapshot } from "../workspace_scope";
 import { parseVerificationDescriptor } from "../verification_descriptor";
 import type { VerificationDescriptor } from "./verification";
@@ -125,8 +125,8 @@ export async function ensureReviewRevision(
 	if (!record) throw new Error(`task ${taskId} has no TaskRecord before Review preparation`);
 	if (current.revision !== projection.projection.record_revision)
 		throw new Error("TaskRecord changed before Review preparation");
-	if (record.contract !== "assurance_kernel/task_record/v4" || !record.git_base_head)
-		throw new Error("Review requires a TaskRecord v4 git_base_head; re-enroll the task");
+	if (!isLiveTaskRecordContract(record.contract) || !record.git_base_head)
+		throw new Error("Review requires a live TaskRecord git_base_head; re-enroll the task");
 	return reviewFactsFor(root, taskId, record, record.git_base_head, projection.projection.diff_hash).revision;
 }
 
@@ -160,11 +160,11 @@ export async function buildAssuranceSnapshot(
 	}
 	// `git_base_head` is optional on the read shape because v3 records carry
 	// none, so the contract test alone does not prove it is present.
-	const baseHead = record.record.contract === "assurance_kernel/task_record/v4"
+	const baseHead = isLiveTaskRecordContract(record.record.contract)
 		? record.record.git_base_head
 		: undefined;
-	if (record.record.contract === "assurance_kernel/task_record/v4" && !baseHead)
-		throw new Error("TaskRecord v4 is missing its Enrollment git_base_head");
+	if (isLiveTaskRecordContract(record.record.contract) && !baseHead)
+		throw new Error("TaskRecord is missing its Enrollment git_base_head");
 	if (role === "review" && !baseHead)
 		throw new Error("Review requires a TaskRecord v4 git_base_head; re-enroll the task");
 	const reviewFacts = role === "review"

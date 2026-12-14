@@ -10,9 +10,14 @@ contract index, not a whole-document read. This is a
 standalone host-native maintenance entry, not a Managed Path continuation
 and not an `drive` internal-role dispatch.
 
-Mandatory constraints: audit is read-only. Mutation requires exact hash-bound
-manifest approval and immediate revalidation. Preserve active Managed ownership;
-never delete authority artifacts or commit. Interruption requires a fresh scan.
+Mandatory constraints: audit is read-only. In interactive mode, mutation
+requires exact hash-bound manifest approval and immediate revalidation, and
+never commits; in unattended sandbox mode (active `delegation.unattended: true`
+lease via `imm-kernel inspect --json` or explicit isolated-branch Draft-PR mode),
+execute one single round (audit -> apply -> verify -> local commit) without
+manifest wait while honoring `--no-push` and `--no-tracker`. Preserve active
+Managed ownership and never delete authority artifacts. Interruption requires a
+fresh scan.
 
 Section routes - load a section's instructions only when its branch applies.
 Read each linked heading body up to the next heading; nested sections and

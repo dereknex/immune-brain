@@ -206,7 +206,7 @@ const SUBCOMMAND_HELP: Record<string, string> = {
 		"  Opt-in external approval seam (requires external_approval: true).",
 	].join("\n"),
 	"grant-worktree": [
-		"imm-kernel grant-worktree --unattended [--no-push] [--no-tracker] [--force] [--actor <id>] --json",
+		"imm-kernel grant-worktree --unattended [--no-push] [--no-tracker] [--force] [--allow-downgrade] [--actor <id>] --json",
 		"  Host-only worktree-level unattended sandbox delegation stored in .imm/state/kernel.sqlite.",
 	].join("\n"),
 	audit: [

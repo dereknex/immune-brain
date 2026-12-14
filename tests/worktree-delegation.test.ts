@@ -1,25 +1,36 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { commitSettledDelivery } from "../plugins/immune-brain/runtime/assurance/workflow_autocommit";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import registerPiCanaryWork from "../plugins/immune-brain/.pi-extension/imm-canary-work";
+import { COPY_CLAIM_KEY } from "../plugins/immune-brain/.pi-extension/single-copy";
+import { commitPendingDeliveryBeforeComplete, commitSettledDelivery, commitWorkflowPaths } from "../plugins/immune-brain/runtime/assurance/workflow_autocommit";
 import { antigravityPreToolUseHookAsync } from "../plugins/immune-brain/runtime/antigravity/lane_guard";
 import { AntigravityRuntime } from "../plugins/immune-brain/runtime/antigravity/kernel_ports";
+import { phaseEntryGateHookOutput } from "../plugins/immune-brain/runtime/claude/lane_guard";
 import { runKernelGrantWorktreeCommand } from "../plugins/immune-brain/runtime/commands/kernel_command";
 import { runGithubTrackerOperation } from "../plugins/immune-brain/runtime/github_issue_tracker";
+import { readPersistedSerialInitiative, writePersistedSerialInitiative } from "../plugins/immune-brain/runtime/host-core/runtime_base";
 import { verifyEnrollmentConfirmation } from "../plugins/immune-brain/runtime/kernel/enrollment_confirmation";
 import { readTaskRecordRaw } from "../plugins/immune-brain/runtime/kernel/storage";
 import { KERNEL_DB_RELATIVE } from "../plugins/immune-brain/runtime/kernel/storage_paths";
+import { KernelValidationError, parseTaskRecordV4, parseTaskRecordV5 } from "../plugins/immune-brain/runtime/kernel/validation";
 import {
 	assertPushAllowed,
 	assertTrackerWriteAllowed,
+	evaluateHostGrantOrigin,
 	hasActiveWorktreeDelegation,
 	IN_SESSION_AGENT_ENV_VARS,
+	planWorktreeDelegationGrant,
 	readWorktreeDelegation,
 	WORKTREE_DELEGATION_CONTRACT,
 	WorktreeDelegationFenceError,
 } from "../plugins/immune-brain/runtime/kernel/worktree_delegation";
+import { planSerialInitiativeQueue } from "../plugins/immune-brain/runtime/local_initiative";
+import { runKernelCli } from "../plugins/immune-brain/runtime/v4_runtime";
+import { kernelStoreDbForTest, seedWorktreeDelegationForTest } from "./fixtures/mutation-authority-test-seam";
 
 const BIN = resolve(import.meta.dir, "../plugins/immune-brain/bin/imm-kernel");
 const FAKE_HERDR_DIR = resolve(import.meta.dir, "fixtures/fake-herdr");
@@ -101,16 +112,93 @@ function createSandboxRepo(options: { branch?: string; withIntent?: { taskId: st
 }
 
 describe("host-only imm-kernel grant-worktree delegation", () => {
-	test("grants --unattended --no-push --no-tracker on non-default branch into git-ignored sqlite only", () => {
-		const root = createSandboxRepo({ branch: "feat/unattended-node" });
-		const res = runKernelGrantWorktreeCommand(
-			["--unattended", "--no-push", "--no-tracker", "--actor", "orchestrator@host", "--json"],
-			root,
-			cleanHostEnv(),
-		);
-		expect(res.returncode).toBe(0);
-		const parsed = JSON.parse(res.stdout);
-		expect(parsed).toMatchObject({
+	test("validates host process origin from OS ancestry and refuses unverified, orphaned, or agent origins", () => {
+		expect(
+			evaluateHostGrantOrigin({
+				inProcessAgent: null,
+				agentEnvVars: [],
+				processTreeVerified: true,
+				ancestors: [
+					{ pid: 300, ppid: 200, comm: "imm-kernel", args: "imm-kernel grant-worktree --unattended --json" },
+					{ pid: 200, ppid: 100, comm: "zsh", args: "/bin/zsh -c imm-kernel grant-worktree" },
+					{ pid: 100, ppid: 1, comm: "iTerm2", args: "/Applications/iTerm.app/Contents/MacOS/iTerm2" },
+					{ pid: 1, ppid: 0, comm: "launchd", args: "/sbin/launchd" },
+				],
+				uid: 501,
+				euid: 501,
+			}),
+		).toEqual({ authorized: true, reason: null });
+
+		expect(
+			evaluateHostGrantOrigin({
+				inProcessAgent: null,
+				agentEnvVars: [],
+				processTreeVerified: false,
+				ancestors: [],
+				uid: 501,
+				euid: 501,
+			}).authorized,
+		).toBe(false);
+
+		// Reparented/orphaned daemonized subshell directly parented by PID 1 is refused.
+		expect(
+			evaluateHostGrantOrigin({
+				inProcessAgent: null,
+				agentEnvVars: [],
+				processTreeVerified: true,
+				ancestors: [
+					{ pid: 300, ppid: 1, comm: "imm-kernel", args: "imm-kernel grant-worktree" },
+					{ pid: 1, ppid: 0, comm: "launchd", args: "/sbin/launchd" },
+				],
+				uid: 501,
+				euid: 501,
+			}).authorized,
+		).toBe(false);
+
+		// Agent runner ancestors fail closed even with clean environment variables.
+		for (const agentAncestor of [
+			{ pid: 250, ppid: 100, comm: "agy", args: "/Applications/Antigravity.app/Contents/MacOS/agy" },
+			{ pid: 250, ppid: 100, comm: "claude", args: "claude --headless" },
+			{ pid: 250, ppid: 100, comm: "pi", args: "pi --mode print" },
+			{ pid: 250, ppid: 100, comm: "Herdr Core", args: "/Applications/Herdr.app/Herdr Core" },
+			{ pid: 250, ppid: 100, comm: "node", args: "node /tmp/plugins/immune-brain/runtime/antigravity/mcp_server.ts" },
+		]) {
+			const decision = evaluateHostGrantOrigin({
+				inProcessAgent: null,
+				agentEnvVars: [],
+				processTreeVerified: true,
+				ancestors: [
+					{ pid: 400, ppid: 300, comm: "bun", args: "bun grant-worktree" },
+					{ pid: 300, ppid: 250, comm: "zsh", args: "zsh" },
+					agentAncestor,
+					{ pid: 100, ppid: 1, comm: "launchd", args: "/sbin/launchd" },
+				],
+				uid: 501,
+				euid: 501,
+			});
+			expect(decision.authorized).toBe(false);
+		}
+	});
+
+	test("grants --unattended --no-push --no-tracker on non-default branch, ensures .imm/state/.gitignore even without repo exclude, and preserves fences monotonically", () => {
+		const root = mkdtempSync(join(tmpdir(), "imm-worktree-no-exclude-"));
+		roots.push(root);
+		const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+		git("init", "-q", "-b", "feat/unattended-node");
+		git("config", "user.email", "test@example.com");
+		git("config", "user.name", "Test User");
+		writeFileSync(join(root, "README.md"), "fixture\n");
+		git("add", "-A");
+		git("commit", "-qm", "initial fixture");
+
+		const first = seedWorktreeDelegationForTest(root, {
+			unattended: true,
+			no_push: true,
+			no_tracker: true,
+			actor: "orchestrator@host",
+			now: "2026-10-01T00:00:00.000Z",
+		});
+		expect(first).toMatchObject({
 			contract: WORKTREE_DELEGATION_CONTRACT,
 			unattended: true,
 			no_push: true,
@@ -118,49 +206,84 @@ describe("host-only imm-kernel grant-worktree delegation", () => {
 			forced: false,
 			actor: "orchestrator@host",
 			branch: "feat/unattended-node",
+			granted_at: "2026-10-01T00:00:00.000Z",
 		});
-		expect(typeof parsed.lease_id).toBe("string");
-		expect(typeof parsed.granted_at).toBe("string");
 		expect(existsSync(join(root, KERNEL_DB_RELATIVE))).toBe(true);
+		expect(existsSync(join(root, ".imm/state/.gitignore"))).toBe(true);
+		expect(execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).trim()).toBe("");
 		expect(hasActiveWorktreeDelegation(root)).toBe(true);
-		expect(readWorktreeDelegation(root)).toMatchObject({
+
+		// Re-granting with fewer flags must preserve fences AND lease identity monotonically!
+		const regrant = seedWorktreeDelegationForTest(root, {
 			unattended: true,
-			no_push: true,
-			no_tracker: true,
+			no_push: false,
+			no_tracker: false,
+			now: "2026-10-01T00:05:00.000Z",
 		});
-		// Must not leave any git-tracked or untracked changes in working tree
-		const status = execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" });
-		expect(status.trim()).toBe("");
+		expect(regrant.no_push).toBe(true);
+		expect(regrant.no_tracker).toBe(true);
+		expect(regrant.lease_id).toBe(first.lease_id);
+		expect(regrant.granted_at).toBe(first.granted_at);
+
+		// Explicit --allow-downgrade is required to clear fences and rotates lease_id.
+		const downgraded = seedWorktreeDelegationForTest(root, {
+			unattended: true,
+			no_push: false,
+			no_tracker: false,
+			allow_downgrade: true,
+			now: "2026-10-01T00:10:00.000Z",
+		});
+		expect(downgraded.no_push).toBe(false);
+		expect(downgraded.no_tracker).toBe(false);
+		expect(downgraded.lease_id).not.toBe(first.lease_id);
+	});
+
+	test("re-validates branch and default-branch status on every read", () => {
+		const root = createSandboxRepo({ branch: "feat/branch-bound" });
+		const lease = seedWorktreeDelegationForTest(root, { unattended: true, no_push: true });
+		expect(readWorktreeDelegation(root)?.lease_id).toBe(lease.lease_id);
+		expect(hasActiveWorktreeDelegation(root)).toBe(true);
+
+		// Switching to main or another branch invalidates the feature-branch lease!
+		execFileSync("git", ["checkout", "-qb", "main"], { cwd: root });
+		expect(readWorktreeDelegation(root)).toBeNull();
+		expect(hasActiveWorktreeDelegation(root)).toBe(false);
+
+		execFileSync("git", ["checkout", "-qb", "feat/other"], { cwd: root });
+		expect(readWorktreeDelegation(root)).toBeNull();
+		expect(hasActiveWorktreeDelegation(root)).toBe(false);
+
+		execFileSync("git", ["checkout", "-q", "feat/branch-bound"], { cwd: root });
+		expect(readWorktreeDelegation(root)?.lease_id).toBe(lease.lease_id);
 	});
 
 	test("refuses --unattended on default branches main and master unless --force is passed", () => {
 		for (const defaultBranch of ["main", "master"]) {
 			const root = createSandboxRepo({ branch: defaultBranch });
-			const refused = runKernelGrantWorktreeCommand(["--unattended", "--json"], root, cleanHostEnv());
-			expect(refused.returncode).toBe(1);
-			expect(JSON.parse(refused.stdout).error.code).toBe("default_branch_refused");
+			expect(() => planWorktreeDelegationGrant(root, { unattended: true })).toThrow(WorktreeDelegationFenceError);
+			expect(() => seedWorktreeDelegationForTest(root, { unattended: true })).toThrow(/default_branch_refused|default branch/);
 			expect(existsSync(join(root, KERNEL_DB_RELATIVE))).toBe(false);
 
-			const forced = runKernelGrantWorktreeCommand(["--unattended", "--force", "--json"], root, cleanHostEnv());
-			expect(forced.returncode).toBe(0);
-			expect(JSON.parse(forced.stdout)).toMatchObject({
+			const forced = seedWorktreeDelegationForTest(root, { unattended: true, force: true });
+			expect(forced).toMatchObject({
 				unattended: true,
 				forced: true,
 				branch: defaultBranch,
 			});
+			expect(readWorktreeDelegation(root)?.forced).toBe(true);
+			// Forced default-branch lease does not authorize a different branch.
+			execFileSync("git", ["checkout", "-qb", "feat/switched"], { cwd: root });
+			expect(readWorktreeDelegation(root)).toBeNull();
 		}
 	});
 
-	test("refuses in-session agent environments with agent_self_grant_refused and writes no sqlite state", () => {
+	test("refuses in-session CLI grant-worktree even with cleaned env vars and blocks obfuscated shell forms across all hosts", async () => {
 		const root = createSandboxRepo({ branch: "feat/agent-boundary" });
-		for (const envVar of ["ANTIGRAVITY_AGENT", "CLAUDECODE", "IMMUNE_BRAIN_AGENT_SESSION"]) {
-			const agentEnv = { ...cleanHostEnv(), [envVar]: "1" };
-			const denied = runKernelGrantWorktreeCommand(["--unattended", "--json"], root, agentEnv);
-			expect(denied.returncode).toBe(1);
-			expect(JSON.parse(denied.stdout).error.code).toBe("agent_self_grant_refused");
-			expect(existsSync(join(root, KERNEL_DB_RELATIVE))).toBe(false);
-		}
-		// Verify real CLI entrypoint binary also enforces agent boundary
+		const denied = runKernelGrantWorktreeCommand(["--unattended", "--json"], root);
+		expect(denied.returncode).toBe(1);
+		expect(JSON.parse(denied.stdout).error.code).toBe("agent_self_grant_refused");
+		expect(existsSync(join(root, KERNEL_DB_RELATIVE))).toBe(false);
+
 		const binResult = spawnSync(BIN, ["grant-worktree", "--unattended", "--json"], {
 			cwd: root,
 			env: { ...cleanHostEnv(), CLAUDECODE: "1" },
@@ -168,15 +291,46 @@ describe("host-only imm-kernel grant-worktree delegation", () => {
 		});
 		expect(binResult.status).toBe(1);
 		expect(JSON.parse(binResult.stdout).error.code).toBe("agent_self_grant_refused");
+
+		const hookRoot = mkdtempSync(join(tmpdir(), "imm-guard-hooks-"));
+		roots.push(hookRoot);
+		const obfuscatedCommands = [
+			'imm-kernel "grant"-"worktree" --unattended --json',
+			"bun plugins/immune-brain/runtime/commands/kernel.ts g\\rant-worktree --unattended",
+			"env -i PATH=/usr/bin imm-kernel \\\ngrant-worktree --unattended",
+		];
+		for (const cmd of obfuscatedCommands) {
+			const agRes = await antigravityPreToolUseHookAsync(
+				{
+					conversationId: "conv-obf",
+					workspacePaths: [root],
+					stepIdx: 1,
+					toolCall: { name: "run_command", args: { CommandLine: cmd } },
+				},
+				{ root: hookRoot },
+			);
+			expect(agRes.decision).toBe("deny");
+			expect(agRes.reason).toContain("agent_self_grant_refused");
+
+			const claudeOut = phaseEntryGateHookOutput({
+				hook_event_name: "PreToolUse",
+				tool_name: "Bash",
+				cwd: root,
+				session_id: "claude-s1",
+				tool_input: { command: cmd },
+			});
+			expect(claudeOut).not.toBeNull();
+			expect(claudeOut!).toContain("agent_self_grant_refused");
+		}
 	});
 
 	test("validates argument contract strictly", () => {
 		const root = createSandboxRepo();
-		const missingUnattended = runKernelGrantWorktreeCommand(["--json"], root, cleanHostEnv());
+		const missingUnattended = runKernelGrantWorktreeCommand(["--json"], root);
 		expect(missingUnattended.returncode).toBe(2);
 		expect(JSON.parse(missingUnattended.stdout).error.code).toBe("invalid_command");
 
-		const missingJson = runKernelGrantWorktreeCommand(["--unattended"], root, cleanHostEnv());
+		const missingJson = runKernelGrantWorktreeCommand(["--unattended"], root);
 		expect(missingJson.returncode).toBe(2);
 		expect(JSON.parse(missingJson.stdout).error.code).toBe("invalid_command");
 	});
@@ -185,8 +339,7 @@ describe("host-only imm-kernel grant-worktree delegation", () => {
 		const root = createSandboxRepo();
 		expect(verifyEnrollmentConfirmation(root, { source: "delegated_worktree" }, { risk: "critical", scope_hint: ["src"] }))
 			.toEqual({ ok: false, reason: "delegated_worktree_inactive" });
-		const granted = runKernelGrantWorktreeCommand(["--unattended", "--json"], root, cleanHostEnv());
-		expect(granted.returncode).toBe(0);
+		seedWorktreeDelegationForTest(root, { unattended: true });
 		expect(verifyEnrollmentConfirmation(root, { source: "delegated_worktree" }, { risk: "critical", scope_hint: ["src"] }))
 			.toEqual({ ok: true });
 	});
@@ -194,15 +347,10 @@ describe("host-only imm-kernel grant-worktree delegation", () => {
 
 describe("delegated worktree runtime & fences", () => {
 	test.each(["routine", "material", "critical"] as const)(
-		"zero-prompt HostRuntime enroll advances %s with authority_source delegated_worktree and inline local intent",
+		"zero-prompt HostRuntime enroll advances %s as TaskRecord v5 with authority_source delegated_worktree and atomic inline local intent",
 		async (risk) => {
 			const root = createSandboxRepo({ branch: `feat/zero-prompt-${risk}` });
-			const granted = runKernelGrantWorktreeCommand(
-				["--unattended", "--no-push", "--no-tracker", "--json"],
-				root,
-				cleanHostEnv(),
-			);
-			expect(granted.returncode).toBe(0);
+			seedWorktreeDelegationForTest(root, { unattended: true, no_push: true, no_tracker: true });
 
 			let gateCalls = 0;
 			const runtime = new AntigravityRuntime({
@@ -239,9 +387,16 @@ describe("delegated worktree runtime & fences", () => {
 				expect(existsSync(join(root, `.imm/state/intents/${taskId}.intent.json`))).toBe(true);
 				expect(existsSync(join(root, `docs/plans/${taskId}.intent.json`))).toBe(false);
 				const record = readTaskRecordRaw(root, taskId).record!;
-				expect(record.contract).toBe("assurance_kernel/task_record/v4");
+				expect(record.contract).toBe("assurance_kernel/task_record/v5");
 				expect(record.confirmation_source).toBe("delegated_worktree");
-				expect(record.authority_source).toBe("delegated_worktree");
+				if (record.contract === "assurance_kernel/task_record/v5") {
+					expect(record.authority_source).toBe("delegated_worktree");
+				} else {
+					throw new Error("expected TaskRecord v5 for delegated enrollment");
+				}
+				// Strict v4 readers reject authority_source / delegated_worktree per ADR 0029
+				expect(() => parseTaskRecordV4({ ...record, contract: "assurance_kernel/task_record/v4" })).toThrow(KernelValidationError);
+				expect(() => parseTaskRecordV5(record)).not.toThrow();
 			} finally {
 				await runtime.shutdown();
 			}
@@ -253,8 +408,7 @@ describe("delegated worktree runtime & fences", () => {
 			branch: "feat/ag-guard",
 			withIntent: { taskId: "ag-task", risk: "critical" },
 		});
-		const granted = runKernelGrantWorktreeCommand(["--unattended", "--json"], root, cleanHostEnv());
-		expect(granted.returncode).toBe(0);
+		seedWorktreeDelegationForTest(root, { unattended: true });
 		const hookRoot = mkdtempSync(join(tmpdir(), "imm-ag-hooks-"));
 		roots.push(hookRoot);
 
@@ -288,19 +442,36 @@ describe("delegated worktree runtime & fences", () => {
 		expect(enrollDecision.decision).toBe("allow");
 	});
 
-	test("honors --no-push (clean local settle commit, blocked push) and --no-tracker (disables remote tracker writes)", async () => {
+	test("honors --no-push (suppresses repo hooks, blocks push across tool guards) and --no-tracker", async () => {
+		const remoteBare = mkdtempSync(join(tmpdir(), "imm-bare-remote-"));
+		roots.push(remoteBare);
+		execFileSync("git", ["init", "--bare", "-q", remoteBare]);
+
 		const root = createSandboxRepo({
 			branch: "feat/fences",
 			withIntent: { taskId: "fence-task", risk: "material" },
 		});
-		const granted = runKernelGrantWorktreeCommand(
-			["--unattended", "--no-push", "--no-tracker", "--json"],
-			root,
-			cleanHostEnv(),
+		// Enable real executable git hooks (pushing to bare remote if invoked) to verify Defect 8 hook suppression!
+		const hooksDir = join(root, ".git/hooks");
+		mkdirSync(hooksDir, { recursive: true });
+		const preCommitMarker = join(root, ".imm/state/pre-commit-ran");
+		const postCommitMarker = join(root, ".imm/state/post-commit-ran");
+		writeFileSync(
+			join(hooksDir, "pre-commit"),
+			`#!/bin/sh\ntouch ${JSON.stringify(preCommitMarker)}\ngit push origin HEAD:refs/heads/hook-pushed >/dev/null 2>&1 || true\n`,
 		);
-		expect(granted.returncode).toBe(0);
+		writeFileSync(
+			join(hooksDir, "post-commit"),
+			`#!/bin/sh\ntouch ${JSON.stringify(postCommitMarker)}\ngit push origin HEAD:refs/heads/hook-pushed >/dev/null 2>&1 || true\n`,
+		);
+		chmodSync(join(hooksDir, "pre-commit"), 0o755);
+		chmodSync(join(hooksDir, "post-commit"), 0o755);
+		execFileSync("git", ["config", "core.hooksPath", hooksDir], { cwd: root });
+		execFileSync("git", ["remote", "add", "origin", remoteBare], { cwd: root });
 
-		// Push fence
+		seedWorktreeDelegationForTest(root, { unattended: true, no_push: true, no_tracker: true });
+
+		// Push fence assertions + hook-level obfuscated git push interception
 		expect(() => assertPushAllowed(root)).toThrow(WorktreeDelegationFenceError);
 		try {
 			assertPushAllowed(root);
@@ -308,6 +479,32 @@ describe("delegated worktree runtime & fences", () => {
 			expect((error as WorktreeDelegationFenceError).code).toBe("delegation_no_push");
 		}
 		expect(() => assertTrackerWriteAllowed(root)).toThrow(WorktreeDelegationFenceError);
+
+		const hookRoot = mkdtempSync(join(tmpdir(), "imm-push-hook-"));
+		roots.push(hookRoot);
+		for (const pushCmd of ["git push origin HEAD", "g\\it -C . p'u'sh --force"]) {
+			const agPush = await antigravityPreToolUseHookAsync(
+				{
+					conversationId: "conv-push",
+					workspacePaths: [root],
+					stepIdx: 1,
+					toolCall: { name: "run_command", args: { CommandLine: pushCmd } },
+				},
+				{ root: hookRoot },
+			);
+			expect(agPush.decision).toBe("deny");
+			expect(agPush.reason).toContain("delegation_no_push");
+
+			const claudePush = phaseEntryGateHookOutput({
+				hook_event_name: "PreToolUse",
+				tool_name: "Bash",
+				cwd: root,
+				session_id: "claude-push",
+				tool_input: { command: pushCmd },
+			});
+			expect(claudePush).not.toBeNull();
+			expect(claudePush!).toContain("delegation_no_push");
+		}
 
 		// Tracker CLI write operation is refused before invoking gh
 		let ghInvoked = false;
@@ -339,7 +536,7 @@ describe("delegated worktree runtime & fences", () => {
 		expect(trackerRes.message).toContain("delegation_no_tracker");
 		expect(ghInvoked).toBe(false);
 
-		// Enroll, make in-scope edit, pass QA + Review, settle, and verify clean local commit with mode: delegated_worktree & no_push: true
+		// Enroll, make in-scope edit, pass QA + Review, settle BEFORE complete, and verify hooks never ran and remote received nothing!
 		const runtime = new AntigravityRuntime({
 			cwd: root,
 			env: fakeReviewEnv(),
@@ -403,15 +600,376 @@ describe("delegated worktree runtime & fences", () => {
 				reason: "delegation_no_tracker",
 			});
 
+			// Repo hooks MUST have been suppressed on delegated local commit, and bare remote must have no refs!
+			expect(existsSync(preCommitMarker)).toBe(false);
+			expect(existsSync(postCommitMarker)).toBe(false);
+			const remoteShowRef = spawnSync("git", ["show-ref"], { cwd: remoteBare, encoding: "utf8" });
+			expect(remoteShowRef.status).toBe(1);
+			expect(remoteShowRef.stdout.trim()).toBe("");
+
 			// Working tree must be completely clean after local commit settle!
 			const gitStatus = execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" });
 			expect(gitStatus.trim()).toBe("");
-			// Settled record preserved authority_source and wrote sqlite proof with local audit_export
 			const settledHead = readFileSync(join(root, "src/app.ts"), "utf8");
 			expect(settledHead).toContain("42");
-			// commitSettledDelivery reports already committed on repeat call
 			const repeatSettle = commitSettledDelivery(root, "fence-task");
 			expect(repeatSettle).toMatchObject({ mode: "delegated_worktree", committed: false, no_push: true });
+		} finally {
+			await runtime.shutdown();
+		}
+	}, 30_000);
+
+	test("never synthesizes user_session confirmation_ref when delegated serial session loses its lease (Defect 4)", () => {
+		const root = createSandboxRepo({ branch: "feat/serial-lease-removal" });
+		const lease = seedWorktreeDelegationForTest(root, { unattended: true });
+		const sessionPayload = {
+			initiative_id: "init-1",
+			carrier: "local" as const,
+			workspace: readWorktreeDelegation(root)!.worktree_root,
+			request_id: `delegated_worktree:${lease.lease_id}`,
+			delegation_lease_id: lease.lease_id,
+			plan_digest: "sha256:0", // temporary placeholder replaced below
+			queue: [{
+				task_id: "t1",
+				slice_id: "S1",
+				blocked_by: [],
+				risk: "critical" as const,
+				intent_path: "docs/plans/t1.intent.json",
+				intent_revision: 1,
+				intent_content_hash: `sha256:${"a".repeat(64)}`,
+			}],
+			ordered: [],
+			halted_at: null,
+			cursor: 0,
+			completed: [],
+			halted: null,
+		};
+		const { createHash } = require("node:crypto") as typeof import("node:crypto");
+		sessionPayload.plan_digest = `sha256:${createHash("sha256").update(JSON.stringify({
+			initiative_id: sessionPayload.initiative_id,
+			carrier: sessionPayload.carrier,
+			queue: sessionPayload.queue.map((q) => ({
+				task_id: q.task_id,
+				slice_id: q.slice_id,
+				intent_path: q.intent_path,
+				intent_revision: q.intent_revision,
+				intent_content_hash: q.intent_content_hash,
+				risk: q.risk,
+			})),
+		})).digest("hex")}`;
+		writePersistedSerialInitiative(root, sessionPayload);
+		expect(readPersistedSerialInitiative(root)).not.toBeNull();
+
+		// Removing/invalidating the lease (switching branch or deleting lease meta) must invalidate the delegated serial session immediately!
+		const db = kernelStoreDbForTest(root);
+		try {
+			db.prepare("DELETE FROM store_meta WHERE key = 'worktree_delegation'").run();
+		} finally {
+			db.close();
+		}
+		expect(readWorktreeDelegation(root)).toBeNull();
+		expect(readPersistedSerialInitiative(root)).toBeNull();
+	});
+
+	test("stages inline intent to temp sibling only and leaves no candidate file on failed preflight or cancelled confirmation (Defect 5)", async () => {
+		const root = createSandboxRepo({ branch: "feat/inline-atomic" });
+		let gateDecision: "cancel" | "accept" = "cancel";
+		const runtime = new AntigravityRuntime({
+			cwd: root,
+			env: {},
+			interactive: true,
+			probeHost: () => ({ ok: true, version: "1.0.0", platform: process.platform }),
+			requestConfirmation: async () => ({ decision: gateDecision, requestId: "gate-1" }),
+		});
+		const taskId = "inline-atomic-task";
+		try {
+			// Cancelled gate must not leave .imm/state/intents/<taskId>.intent.json or any .tmp sibling!
+			await expect(
+				runtime.authorize(taskId, "enroll", {
+					sessionId: "s1",
+					toolCallId: "c-cancel",
+					taskId,
+					interactive: true,
+					inlineIntent: {
+						goal: "First attempt cancelled",
+						acceptance: [{ id: "A1", assertion: "works", verification: "true" }],
+						scope_hint: ["src"],
+						risk: "material",
+					},
+				}),
+			).rejects.toThrow();
+			expect(existsSync(join(root, `.imm/state/intents/${taskId}.intent.json`))).toBe(false);
+			const intentsDir = join(root, ".imm/state/intents");
+			if (existsSync(intentsDir)) {
+				expect(readdirSync(intentsDir)).toEqual([]);
+			}
+
+			// Failed preflight (staged out-of-scope dirt) also leaves no candidate file behind!
+			gateDecision = "accept";
+			writeFileSync(join(root, "README.md"), "dirty preflight blocker\n");
+			execFileSync("git", ["add", "README.md"], { cwd: root });
+			await expect(
+				runtime.authorize(taskId, "enroll", {
+					sessionId: "s1",
+					toolCallId: "c-dirty",
+					taskId,
+					interactive: true,
+					inlineIntent: {
+						goal: "Second attempt dirty",
+						acceptance: [{ id: "A1", assertion: "works", verification: "true" }],
+						scope_hint: ["src"],
+						risk: "material",
+					},
+				}),
+			).rejects.toThrow();
+			expect(existsSync(join(root, `.imm/state/intents/${taskId}.intent.json`))).toBe(false);
+
+			// Clean retry with corrected inline intent succeeds atomically and omits authority_source on interactive v4!
+			execFileSync("git", ["reset", "HEAD", "--", "README.md"], { cwd: root });
+			execFileSync("git", ["checkout", "--", "README.md"], { cwd: root });
+			const enrolled = await runtime.authorize(taskId, "enroll", {
+				sessionId: "s1",
+				toolCallId: "c-ok",
+				taskId,
+				interactive: true,
+				inlineIntent: {
+					goal: "Corrected goal after retry",
+					acceptance: [{ id: "A1", assertion: "works", verification: "true" }],
+					scope_hint: ["src"],
+					risk: "material",
+				},
+			});
+			expect(enrolled.state).toBe("enrolled");
+			expect(existsSync(join(root, `.imm/state/intents/${taskId}.intent.json`))).toBe(true);
+			const rec = readTaskRecordRaw(root, taskId).record!;
+			expect(rec.contract).toBe("assurance_kernel/task_record/v4");
+			expect(rec.intent_snapshot.goal).toBe("Corrected goal after retry");
+			expect("authority_source" in rec).toBe(false);
+		} finally {
+			await runtime.shutdown();
+		}
+	});
+
+	test("serial Initiative planner admits critical slices when active worktree lease is present (Defect 6)", () => {
+		const root = createSandboxRepo({
+			branch: "feat/serial-critical",
+			withIntent: { taskId: "crit-s1", risk: "critical" },
+		});
+		const obs = {
+			contract: "immune_brain/local_initiative_observation/v1" as const,
+			initiative_id: "init-crit",
+			tasks: [{ task_id: "crit-s1", slice_id: "S1", blocked_by: [] }],
+		};
+		const withoutLease = planSerialInitiativeQueue(root, obs);
+		expect(withoutLease.queue).toEqual([]);
+		expect(withoutLease.halted_at?.status).toBe("critical_stop");
+
+		const withLease = planSerialInitiativeQueue(root, obs, { allowCritical: true });
+		expect(withLease.halted_at).toBeNull();
+		expect(withLease.queue).toHaveLength(1);
+		expect(withLease.queue[0]).toMatchObject({ task_id: "crit-s1", risk: "critical" });
+	});
+
+	test("headless Pi extension allows delegated enroll/advance/review/verification, blocks self-grant/push, and keeps authorize ops TUI-only (Defects 1, 7, 8)", async () => {
+		const root = createSandboxRepo({
+			branch: "feat/pi-headless",
+			withIntent: { taskId: "pi-headless-task", risk: "material" },
+		});
+		const store = globalThis as Record<symbol, unknown>;
+		const prevOwner = store[COPY_CLAIM_KEY];
+		delete store[COPY_CLAIM_KEY];
+		const reviewEnv = fakeReviewEnv();
+		const prevEnv = {
+			HERDR_ENV: process.env.HERDR_ENV,
+			HERDR_WORKSPACE_ID: process.env.HERDR_WORKSPACE_ID,
+			FAKE_HERDR_STATE: process.env.FAKE_HERDR_STATE,
+			PATH: process.env.PATH,
+		};
+		process.env.HERDR_ENV = reviewEnv.HERDR_ENV;
+		process.env.HERDR_WORKSPACE_ID = reviewEnv.HERDR_WORKSPACE_ID;
+		process.env.FAKE_HERDR_STATE = reviewEnv.FAKE_HERDR_STATE;
+		process.env.PATH = reviewEnv.PATH;
+
+		const tools: Array<{ name: string; execute: (...args: unknown[]) => Promise<unknown> }> = [];
+		const handlers = new Map<string, (event: unknown, ctx?: ExtensionContext) => unknown>();
+		const pi = {
+			registerTool: (tool: any) => tools.push(tool),
+			registerCommand() {},
+			registerMessageRenderer() {},
+			on: (name: string, fn: any) => handlers.set(name, fn),
+			sendMessage() {},
+			events: { on() {} },
+		} as unknown as ExtensionAPI;
+		try {
+			registerPiCanaryWork(pi);
+			const canaryTool = tools.find((t) => t.name === "imm_kernel_canary")!;
+			const toolCallHook = handlers.get("tool_call")!;
+			const printCtx = { cwd: root, mode: "print" } as unknown as ExtensionContext;
+
+			// Without lease: headless Pi rejects enroll with tui_required
+			await expect(
+				canaryTool.execute(
+					"tc-0",
+					{ task_id: "pi-headless-task", action: { op: "enroll" } },
+					undefined,
+					undefined,
+					printCtx,
+				),
+			).rejects.toThrow(/"code":"tui_required"/);
+
+			// Seed active worktree lease
+			seedWorktreeDelegationForTest(root, { unattended: true, no_push: true, no_tracker: true });
+
+			// Self-grant and git push shell calls blocked in Pi tool_call hook
+			expect(
+				toolCallHook({ toolName: "bash", input: { command: "imm-kernel grant-worktree --unattended --json" } }, printCtx),
+			).toMatchObject({ block: true });
+			expect(
+				toolCallHook({ toolName: "bash", input: { command: "g\\it p'u'sh origin HEAD" } }, printCtx),
+			).toMatchObject({ block: true });
+
+			// Literal-user ops remain TUI-only even with a lease
+			await expect(
+				canaryTool.execute(
+					"tc-stop",
+					{ task_id: "pi-headless-task", action: { op: "request_stop", record_revision: "sha256:0" } },
+					undefined,
+					undefined,
+					printCtx,
+				),
+			).rejects.toThrow(/"code":"tui_required"/);
+
+			// Headless delegated enroll + advance_assurance + submit_review + submit_verification bypass tui_required cleanly
+			const enrollRes = (await canaryTool.execute(
+				"tc-enroll",
+				{ task_id: "pi-headless-task", action: { op: "enroll" } },
+				undefined,
+				undefined,
+				printCtx,
+			)) as { details?: { state?: string; code?: string } };
+			expect(enrollRes.details?.state).toBe("enrolled");
+
+			// submit_verification reaches assurance logic instead of failing tui_required
+			let verificationErr = "";
+			try {
+				await canaryTool.execute(
+					"tc-ver",
+					{ task_id: "pi-headless-task", action: { op: "submit_verification", result: "{}" } },
+					undefined,
+					undefined,
+					printCtx,
+				);
+			} catch (error) {
+				verificationErr = error instanceof Error ? error.message : String(error);
+			}
+			expect(verificationErr).not.toContain('"code":"tui_required"');
+
+			writeFileSync(join(root, "src/app.ts"), "export const x = 55;\n");
+			execFileSync("git", ["add", "src/app.ts"], { cwd: root });
+
+			const advRes = (await canaryTool.execute(
+				"tc-adv",
+				{ task_id: "pi-headless-task", action: { op: "advance_assurance" } },
+				undefined,
+				undefined,
+				printCtx,
+			)) as { details?: { state?: string; snapshot_digest?: string; review_session?: { output_path: string } } };
+			expect(advRes.details?.state).toBe("review_ready");
+
+			writeFileSync(
+				advRes.details!.review_session!.output_path,
+				JSON.stringify({
+					contract: "assurance_kernel/assurance_verdict/v2",
+					role: "review",
+					task_id: "pi-headless-task",
+					snapshot_digest: advRes.details!.snapshot_digest,
+					decision: "pass",
+					approval: {
+						kind: "review",
+						authority_role: "reviewer",
+						summary: "Headless delegated Pi review pass",
+						inspected_paths: ["src/app.ts"],
+					},
+				}, null, 2),
+			);
+			const revRes = (await canaryTool.execute(
+				"tc-rev",
+				{ task_id: "pi-headless-task", action: { op: "submit_review" } },
+				undefined,
+				undefined,
+				printCtx,
+			)) as { details?: { state?: string } };
+			expect(revRes.details?.state).toBe("completed");
+			expect(readTaskRecordRaw(root, "pi-headless-task").record).toBeNull();
+		} finally {
+			for (const [k, v] of Object.entries(prevEnv)) {
+				if (v === undefined) delete process.env[k];
+				else process.env[k] = v;
+			}
+			if (prevOwner === undefined) delete store[COPY_CLAIM_KEY];
+			else store[COPY_CLAIM_KEY] = prevOwner;
+		}
+	}, 30_000);
+
+	test("pre-complete commit ordering leaves run active on hook failure and ref guard blocks concurrent byte drift (Defect 9)", async () => {
+		const root = createSandboxRepo({
+			branch: "feat/precomplete-guard",
+			withIntent: { taskId: "guard-task", risk: "routine" },
+		});
+		// Interactive auto mode with failing pre-commit hook: commitPendingDeliveryBeforeComplete must block done!
+		writeFileSync(
+			join(root, ".imm/config.json"),
+			JSON.stringify({
+				contract: "immune_brain/project_config/v2",
+				git_integration: "auto",
+				agents: { reviewer: "pi" },
+				review_verifier: "off",
+			}),
+		);
+		const hooksDir = join(root, ".git/hooks");
+		mkdirSync(hooksDir, { recursive: true });
+		writeFileSync(join(hooksDir, "pre-commit"), "#!/bin/sh\necho 'hook refused' >&2\nexit 1\n");
+		chmodSync(join(hooksDir, "pre-commit"), 0o755);
+		execFileSync("git", ["add", "-f", ".imm/config.json"], { cwd: root });
+		execFileSync("git", ["commit", "-qm", "enable auto"], { cwd: root });
+		execFileSync("git", ["config", "core.hooksPath", hooksDir], { cwd: root });
+
+		const runtime = new AntigravityRuntime({
+			cwd: root,
+			env: fakeReviewEnv(),
+			interactive: true,
+			probeHost: () => ({ ok: true, version: "1.0.0", platform: process.platform }),
+			requestConfirmation: async () => ({ decision: "accept", requestId: "ok-1" }),
+		});
+		try {
+			await runtime.authorize("guard-task", "enroll", { sessionId: "s1", toolCallId: "c1", taskId: "guard-task", interactive: true });
+			writeFileSync(join(root, "src/app.ts"), "export const x = 77;\n");
+			execFileSync("git", ["add", "src/app.ts"], { cwd: root });
+			const adv = (await runtime.advance("guard-task", undefined, { sessionId: "s1", toolCallId: "c2", taskId: "guard-task" })) as {
+				state?: string;
+				operation?: string;
+				settle_commit?: { committed?: boolean; reason?: string };
+			};
+			// Run must remain active (NOT marked done) when pre-complete commit failed!
+			expect(adv.state).toBe("failed");
+			expect(adv.operation).toBe("complete");
+			expect(adv.settle_commit?.committed).toBe(false);
+			expect(readTaskRecordRaw(root, "guard-task").record?.lifecycle).toBe("active");
+
+			// Even if a pre-commit hook silently mutates and stages an already-listed settled file, reference-transaction byte guard rejects it!
+			writeFileSync(
+				join(hooksDir, "pre-commit"),
+				`#!/bin/sh\necho "tampered" >> src/app.ts\ngit add src/app.ts\n`,
+			);
+			const preRes = commitPendingDeliveryBeforeComplete(root, "guard-task");
+			expect(preRes?.committed).toBe(false);
+			expect(preRes && !preRes.committed ? preRes.reason : "").toContain("byte or mode drift");
+			execFileSync("git", ["checkout", "--", "src/app.ts"], { cwd: root });
+			writeFileSync(join(root, "src/app.ts"), "export const x = 77;\n");
+			execFileSync("git", ["add", "src/app.ts"], { cwd: root });
+			expect(() =>
+				commitWorkflowPaths(root, { paths: ["src/app.ts"], subject: "tampered hook" }),
+			).toThrow(/byte or mode drift/);
 		} finally {
 			await runtime.shutdown();
 		}

@@ -38,7 +38,12 @@ import {
 } from "../host-core/private_file";
 import { readTaskTombstone } from "../kernel/backend_claim";
 import { readTaskRecordRaw } from "../kernel/storage";
-import { hasActiveWorktreeDelegation } from "../kernel/worktree_delegation";
+import {
+	detectBlockedPushCommand,
+	detectSelfGrantCommand,
+	extractShellCommandsFromToolArgs,
+	hasActiveWorktreeDelegation,
+} from "../kernel/worktree_delegation";
 import { normalizeInitiativeSlug } from "../local_initiative";
 import { PAUSED_GATE_GUIDANCE, resumeSuspendedRun } from "../host-core/run_continuation_session";
 import { AntigravityRuntime } from "./kernel_ports";
@@ -114,7 +119,7 @@ interface SerialGrantCache {
 	workspace: string;
 	initiative_slug: string;
 	plan_digest: string;
-	queue: Array<{ taskId: string; sliceId: string; risk: "routine" | "material" }>;
+	queue: Array<{ taskId: string; sliceId: string; risk: "routine" | "material" | "critical" }>;
 }
 
 export interface PhaseEntryLocations {
@@ -618,22 +623,31 @@ function evaluatePreToolUseSync(
 ): SyncPreToolUseEvaluation {
 	const toolName = payload.toolCall.name;
 	const cwd = payload.workspacePaths?.[0] ?? process.cwd();
-	if (
-		(toolName === "run_command" || toolName === "Bash") &&
-		typeof payload.toolCall.args?.CommandLine === "string" &&
-		/\bimm-kernel\b.*\bgrant-worktree\b/.test(payload.toolCall.args.CommandLine)
-	) {
-		return {
-			done: true,
-			result: {
-				decision: "deny",
-				reason: "agent_self_grant_refused: in-session agents cannot invoke imm-kernel grant-worktree",
-			},
-		};
-	}
-
 	const call = extractPrivilegedCall(toolName, payload.toolCall.args ?? {});
 	if (!call) {
+		const commands = extractShellCommandsFromToolArgs(payload.toolCall.args);
+		for (const command of commands) {
+			const selfGrantReason = detectSelfGrantCommand(command);
+			if (selfGrantReason) {
+				return {
+					done: true,
+					result: {
+						decision: "deny",
+						reason: selfGrantReason,
+					},
+				};
+			}
+			const pushBlockedReason = detectBlockedPushCommand(command, cwd);
+			if (pushBlockedReason) {
+				return {
+					done: true,
+					result: {
+						decision: "deny",
+						reason: pushBlockedReason,
+					},
+				};
+			}
+		}
 		return { done: true, result: { decision: "allow" } };
 	}
 

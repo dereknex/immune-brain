@@ -30,6 +30,7 @@ import { ClaudeReviewHost, claudeHookEventLog, parseHookStdin } from "./review_h
 import { activeTaskHookOutput, consumePhaseAdmission, phaseEntryGateHookOutput, recordPhaseEntryPrompt } from "./lane_guard";
 import { readRunToolSession, runContinuationHookOutput } from "./run_continuation";
 import { ClaudeRuntime } from "./kernel_ports";
+import { markInSessionAgentHostProcess } from "../kernel/worktree_delegation";
 
 export {
 	MCP_PROTOCOL_VERSION,
@@ -70,6 +71,7 @@ export const handleJsonRpc = (message: JsonRpc, mcp: McpRuntime = createMcpRunti
 export const serveStdio = (options: ServeStdioOptions = {}): Promise<void> => serveHostStdio(CLAUDE_MCP_PROFILE, options);
 
 async function runHook(): Promise<void> {
+	markInSessionAgentHostProcess("claude_hook");
 	const lines: string[] = [];
 	const rl = createInterface({ input: stdin });
 	for await (const line of rl) lines.push(line);

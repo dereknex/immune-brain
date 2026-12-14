@@ -43,7 +43,7 @@ export interface SerialInitiativeQueueItem {
 	task_id: string;
 	slice_id: string;
 	blocked_by: string[];
-	risk: "routine" | "material";
+	risk: "routine" | "material" | "critical";
 	intent_path: string;
 	intent_revision: number;
 	intent_content_hash: string;
@@ -262,8 +262,16 @@ export async function observeInitiative(
 	return observeGithubInitiative(root, slug, options?.gh);
 }
 
-/** Plan the executable non-critical serial Slice queue in topological order with a deterministic plan digest. */
-export function planSerialInitiativeQueue(root: string, observation: InitiativeCarrierObservation): SerialInitiativePlan {
+export interface PlanSerialInitiativeOptions {
+	allowCritical?: boolean;
+}
+
+/** Plan the executable non-critical (or all ready under active delegation) serial Slice queue in topological order with a deterministic plan digest. */
+export function planSerialInitiativeQueue(
+	root: string,
+	observation: InitiativeCarrierObservation,
+	options: PlanSerialInitiativeOptions = {},
+): SerialInitiativePlan {
 	const orderedTasks = resolveInitiativeTopologicalOrder(observation);
 	const carrier: SerialInitiativePlan["carrier"] =
 		observation.contract === "immune_brain/local_initiative_observation/v1" ? "local" : "github";
@@ -356,7 +364,7 @@ export function planSerialInitiativeQueue(root: string, observation: InitiativeC
 						intent_revision: read.intent.revision,
 						intent_content_hash: read.content_hash,
 					};
-				} else if (effectiveRisk === "critical") {
+				} else if (effectiveRisk === "critical" && !options.allowCritical) {
 					entry = {
 						task_id: task.task_id,
 						slice_id: task.slice_id,

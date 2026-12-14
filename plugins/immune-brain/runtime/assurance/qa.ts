@@ -7,11 +7,12 @@ import { runFixedVerification, resolveVerificationCommand, assertCommandIdentity
 import { qaFindingId, qaBaselineFindingId, PRE_EXISTING_BASELINE_PREFIX } from "./qa_findings";
 import { captureGitTaskRevisionSnapshot, inScopeTrackedDrift, usesBranchDelivery } from "../workspace_scope";
 import { readTaskRecordRaw } from "../kernel/storage";
+import { isLiveTaskRecordContract } from "../kernel/types";
 
 function recordForSnapshot(snapshot: SnapshotDescriptor) {
 	const record = readTaskRecordRaw(snapshot.root, snapshot.task_id).record;
-	if (!record || record.contract !== "assurance_kernel/task_record/v4" || !record.git_base_head)
-		throw new Error("QA delivery requires a TaskRecord v4 git_base_head");
+	if (!record || !isLiveTaskRecordContract(record.contract) || !record.git_base_head)
+		throw new Error("QA delivery requires a live TaskRecord git_base_head");
 	return record;
 }
 

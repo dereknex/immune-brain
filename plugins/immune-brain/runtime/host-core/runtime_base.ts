@@ -6,7 +6,7 @@ import { AssuranceCoordinator, type AssuranceCoordinatorPorts, type HostContext,
 import type { AssuranceHostPort } from "../assurance/host_port";
 import { runDeterministicQa } from "../assurance/qa";
 import { reconcileReviewRefs } from "../assurance/review_evidence";
-import type { SettleCommitResult } from "../assurance/workflow_autocommit";
+import { commitPendingDeliveryBeforeComplete, type SettleCommitResult } from "../assurance/workflow_autocommit";
 import { projectAssurance, type ReworkChoice, type ReworkExitsReadiness } from "../kernel/assurance_projection";
 import { createMutationAuthorityRegistry, type MutationAuthorityRegistry } from "../kernel/authority_port";
 import { readBackendClaim } from "../kernel/backend_claim";
@@ -14,6 +14,7 @@ import { createCanaryApplication } from "../kernel/canary_application";
 import { createEnrollmentAuthorityRegistry } from "../kernel/enrollment_authority";
 import { readTaskRecordRaw } from "../kernel/storage";
 import { inspectStorageLayout, SERIAL_INITIATIVE_STATE_RELATIVE } from "../kernel/storage_paths";
+import { readWorktreeDelegation } from "../kernel/worktree_delegation";
 import type { SerialInitiativePlan, SerialInitiativeQueueItem, SerialInitiativeSliceStatus } from "../local_initiative";
 import { evaluateNativeGate, isPrivilegedOperation, NativeAuthorityError, type NativeConfirmationInput, type NativeConfirmationPort, type NativeConfirmationResult } from "./interaction";
 import { ConfirmationPreviewSignal, classifySerialHaltFromResult, diffSnapshotOf, executeOrdinaryKernelOperation, nextScopeDiffProvider, readTaskIntentForRecord, throwIfCancelled, type HostKind, type HostProbe, type HostRuntimeOptions, type HostRuntimeProfile, type SerialInitiativeCompletedSlice, type SerialInitiativeHaltReason, type SerialInitiativeSession, type SerialInitiativeSessionSummary, type ToolMeta } from "./runtime_support";
@@ -64,14 +65,14 @@ function computeSerialPlanDigest(session: Pick<SerialInitiativeSession, "initiat
 		.digest("hex")}`;
 }
 
-function isValidQueueItem(value: unknown): value is SerialInitiativeQueueItem {
+function isValidQueueItem(value: unknown, allowCritical = false): value is SerialInitiativeQueueItem {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
 	const item = value as Record<string, unknown>;
 	return (
 		typeof item.task_id === "string" && item.task_id.length > 0
 		&& typeof item.slice_id === "string" && item.slice_id.length > 0
 		&& Array.isArray(item.blocked_by) && item.blocked_by.every((b) => typeof b === "string")
-		&& (item.risk === "routine" || item.risk === "material")
+		&& (item.risk === "routine" || item.risk === "material" || (allowCritical && item.risk === "critical"))
 		&& typeof item.intent_path === "string" && item.intent_path.length > 0
 		&& typeof item.intent_revision === "number" && Number.isInteger(item.intent_revision) && item.intent_revision >= 1
 		&& typeof item.intent_content_hash === "string" && item.intent_content_hash.length > 0
@@ -131,8 +132,23 @@ export function readPersistedSerialInitiative(root: string): SerialInitiativeSes
 	const carrier: "local" | "github" = raw.carrier;
 	if (typeof raw.workspace !== "string" || raw.workspace !== expectedWorkspace) return null;
 	if (typeof raw.request_id !== "string" || !raw.request_id) return null;
+	if (
+		raw.delegation_lease_id !== undefined &&
+		raw.delegation_lease_id !== null &&
+		(typeof raw.delegation_lease_id !== "string" || raw.delegation_lease_id.length === 0)
+	) {
+		return null;
+	}
+	const delegationLeaseId = typeof raw.delegation_lease_id === "string" ? raw.delegation_lease_id : null;
+	const isDelegatedSession = raw.request_id.startsWith("delegated_worktree:") || delegationLeaseId !== null;
+	if (isDelegatedSession) {
+		const activeLease = readWorktreeDelegation(root);
+		if (!activeLease?.unattended) return null;
+		if (delegationLeaseId !== null && activeLease.lease_id !== delegationLeaseId) return null;
+		if (raw.request_id !== `delegated_worktree:${activeLease.lease_id}`) return null;
+	}
 	if (typeof raw.plan_digest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(raw.plan_digest)) return null;
-	if (!Array.isArray(raw.queue) || !raw.queue.every(isValidQueueItem)) return null;
+	if (!Array.isArray(raw.queue) || !raw.queue.every((entry) => isValidQueueItem(entry, isDelegatedSession))) return null;
 	const sessionCandidate = {
 		initiative_id: raw.initiative_id,
 		carrier,
@@ -181,6 +197,7 @@ export function readPersistedSerialInitiative(root: string): SerialInitiativeSes
 		carrier: raw.carrier,
 		workspace: raw.workspace,
 		request_id: raw.request_id,
+		...(delegationLeaseId !== null ? { delegation_lease_id: delegationLeaseId } : {}),
 		plan_digest: raw.plan_digest,
 		queue: raw.queue.map((item) => ({ ...item, blocked_by: [...item.blocked_by] })),
 		ordered: ordered.map((item) => ({ ...item, blocked_by: [...item.blocked_by] })),
@@ -295,7 +312,21 @@ export abstract class HostRuntimeBase {
 		if (!this.serialInitiative || (workspace && this.serialInitiative.workspace !== workspace)) {
 			return this.rehydrateSerialInitiative();
 		}
-		return this.serialInitiative;
+		const session = this.serialInitiative;
+		const isDelegated = Boolean(session.delegation_lease_id) || session.request_id.startsWith("delegated_worktree:");
+		if (isDelegated) {
+			const lease = readWorktreeDelegation(this.cwd);
+			const matchesLease =
+				lease?.unattended === true
+				&& session.request_id === `delegated_worktree:${lease.lease_id}`
+				&& (!session.delegation_lease_id || session.delegation_lease_id === lease.lease_id);
+			if (!matchesLease) {
+				this.serialInitiative = null;
+				this.persistSerialInitiative();
+				return null;
+			}
+		}
+		return session;
 	}
 
 	protected persistSerialInitiative(): void {
@@ -365,6 +396,11 @@ export abstract class HostRuntimeBase {
 			readTaskIntent: async (root, taskId) => readTaskIntentForRecord(root, taskId),
 			runQa: (snapshot, descriptors, options) => runDeterministicQa(snapshot, descriptors, options),
 			applyOrdinaryOperation: (ctx, input) => this.executeOrdinary(ctx, input),
+			beforeComplete: (ctx, taskId, options) =>
+				commitPendingDeliveryBeforeComplete(ctx.cwd, taskId, {
+					signal: options?.signal,
+					sequentialInitiativeAuthorized: this.isSerialAuthorizedSlice(taskId),
+				}),
 		};
 	}
 

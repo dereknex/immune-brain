@@ -22,10 +22,18 @@ import {
 	readWorkspaceRow,
 	updateRunTerminal,
 	withKernelRead,
+	writeStoreMetaKey,
 	writeWorkspaceRow,
 	withKernelTransaction,
 	type KernelRunRow,
 } from "../../plugins/immune-brain/runtime/kernel/sqlite_store";
+import {
+	WORKTREE_DELEGATION_META_KEY,
+	ensureKernelDbGitIgnored,
+	planWorktreeDelegationGrant,
+	type GrantWorktreeOptions,
+	type WorktreeDelegationLeaseV1,
+} from "../../plugins/immune-brain/runtime/kernel/worktree_delegation";
 import { mintRunId } from "../../plugins/immune-brain/runtime/kernel/run_identity";
 import { parseTaskRecord } from "../../plugins/immune-brain/runtime/kernel/validation";
 import type { TaskRecord } from "../../plugins/immune-brain/runtime/kernel/types";
@@ -176,4 +184,26 @@ export function readSeededWorkspaceRevision(root: string): number | null {
 
 export function kernelStoreDbForTest(root: string) {
 	return openKernelStore(root, { create: false });
+}
+
+/**
+ * Test-only seeder for worktree delegation leases inside SQLite.
+ * Executes branch-safety planning and Git-ignore checks while bypassing only
+ * the live process-origin check so test suites running inside agent sessions
+ * can exercise lease-dependent flows cleanly.
+ */
+export function seedWorktreeDelegationForTest(
+	root: string,
+	options: GrantWorktreeOptions,
+): WorktreeDelegationLeaseV1 {
+	const lease = planWorktreeDelegationGrant(root, options);
+	ensureKernelDbGitIgnored(root);
+	withKernelTransaction(
+		root,
+		(db) => {
+			writeStoreMetaKey(db, WORKTREE_DELEGATION_META_KEY, JSON.stringify(lease));
+		},
+		{ now: options.now ?? lease.granted_at },
+	);
+	return lease;
 }

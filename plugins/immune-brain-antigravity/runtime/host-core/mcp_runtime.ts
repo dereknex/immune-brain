@@ -39,6 +39,7 @@ import { inspectStorageLayout, listLocalCandidateIntents, statusLayoutPreflight 
 import { writeSlotResult } from "../session_result_slot";
 import { watchBundleIdentity, type BundleIdentityWatch } from "../plugin_source_skew";
 import { parseReworkChoice, reworkExitLines, type ReworkChoice } from "../kernel/assurance_projection";
+import { markInSessionAgentHostProcess } from "../kernel/worktree_delegation";
 
 export const MCP_PROTOCOL_VERSION = "2025-06-18";
 
@@ -957,6 +958,7 @@ export interface ServeStdioOptions extends McpRuntimeOptions {
 }
 
 export async function serveStdio(profile: McpHostProfile, options: ServeStdioOptions = {}): Promise<void> {
+	markInSessionAgentHostProcess(`mcp_stdio:${profile.serverInfo.name}`);
 	const { input = stdin, output = stdout, runtime, exit = (code: number) => { process.exit(code); }, ...runtimeOptions } = options;
 	const mcp = runtime ?? createMcpRuntime(profile, { cwd: process.cwd(), ...runtimeOptions });
 	let buffer = Buffer.alloc(0);

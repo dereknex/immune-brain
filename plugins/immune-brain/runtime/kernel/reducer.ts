@@ -9,6 +9,7 @@ import { NO_RISK_FLOOR, type RiskFloor } from "./risk_floor";
 import { anchorForEvidence, isFreshPassingQaAttestation, refutationIdentity, refutationIsLive } from "./refutation";
 import {
 	REDUCED_MUTATION_BRAND,
+	isLiveTaskRecordContract,
 	type AuthorityAuditDescriptor,
 	type ReducedTaskMutation,
 	type ReviewRevisionIdentity,
@@ -701,7 +702,7 @@ export function reduceTask(
 						`${authorityAudit.authority_kind} rework cannot carry a review revision`,
 					]);
 				if (
-					record.contract === "assurance_kernel/task_record/v4" &&
+					isLiveTaskRecordContract(record.contract) &&
 					action.review_revision.base_head !== record.git_base_head
 				)
 					throw new KernelInvariantError([

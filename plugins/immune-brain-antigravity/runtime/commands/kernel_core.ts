@@ -7,21 +7,23 @@ import { canonicalIntentHash, parseProjectTaskIntent } from "../kernel/intent";
 import { floorMatchingScopeEntries, floorScopePrefixes, readRiskFloor } from "../kernel/risk_floor";
 import { currentRunId, localRunId, readAuditTaskPair, readSettledRunEvidence } from "../kernel/storage";
 import { auditEvidencePaths, auditRunRecordPath, inspectStorageLayout } from "../kernel/storage_paths";
-import type { TaskIntentV1, TaskRecordV3, TaskRecordV4, TaskRisk } from "../kernel/types";
-import { isNonDeliveryPath, taskDeliveryIdentity, taskPathMatchesScope, taskStatusIdentity } from "../workspace_scope";
+import type { TaskIntentV1, TaskRecord, TaskRecordV3, TaskRisk } from "../kernel/types";
+import { isLiveTaskRecordContract } from "../kernel/types";
+import { isNonDeliveryPath, taskCommitRevisionIdentity, taskDeliveryIdentity, taskPathMatchesScope, taskStatusIdentity } from "../workspace_scope";
 import {
 	buildDelegationProjection,
 	buildInspectDiagnostics,
 	evaluateBaseRiskFloorCoverage,
 	extractAuthoritySource,
 	formatProofRef,
+	inspectDirtyWorktreePaths,
 	readHeadSha,
 	readWorktreeRunMetadata,
 	type InspectRunSummary,
 } from "../kernel/inspect_projection";
 import type { RiskFloor } from "../kernel/risk_floor";
 import type { WorktreeDelegationSummary } from "../kernel/worktree_delegation";
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 export interface KernelCommandResult {
@@ -161,38 +163,79 @@ function summarizeInactiveRun(
 	taskId: string | null,
 	runId: string | null,
 	floor: RiskFloor,
-): { run: InspectRunSummary | null; record: TaskRecordV3 | TaskRecordV4 | null } {
+): { run: InspectRunSummary | null; record: TaskRecordV3 | TaskRecord | null; extraUnmetReasons: string[] } {
 	const meta = readWorktreeRunMetadata(root, taskId, runId);
-	if (!meta) return { run: null, record: null };
+	if (!meta) return { run: null, record: null, extraUnmetReasons: [] };
 	const record = meta.record;
+	const extraUnmetReasons: string[] = [];
+	const proofDiffHash = record?.attestations?.at(-1)?.diff_hash ?? null;
 	let changedPaths: string[] = [];
-	let diffHash: string | null = record?.attestations?.at(-1)?.diff_hash ?? null;
-	if (record && record.contract === "assurance_kernel/task_record/v4") {
+	let proofValid = false;
+	if (meta.state === "done") {
 		try {
-			const identity = taskStatusIdentity(root, record as TaskRecordV4);
-			changedPaths = identity.changed_paths;
-			diffHash = identity.diff_hash;
+			const evidence = readSettledRunEvidence(root, meta.task_id, meta.run_id);
+			proofValid = Boolean(evidence && evidence.lifecycle === "done" && evidence.proof.terminal_lifecycle === "done");
+			if (!proofValid) {
+				extraUnmetReasons.push("terminal_proof_invalid");
+			}
 		} catch {
-			// keep attestation diff_hash when git status cannot inspect
+			extraUnmetReasons.push(meta.terminal_proof_json === null ? "terminal_proof_missing" : "terminal_proof_invalid");
 		}
+	}
+	const headSha = readHeadSha(root);
+	const dirty = inspectDirtyWorktreePaths(root);
+	let matchesCheckout = false;
+	const liveRecord = record && isLiveTaskRecordContract(record.contract) ? (record as TaskRecord) : null;
+	if (
+		proofValid &&
+		liveRecord &&
+		liveRecord.git_base_head &&
+		proofDiffHash !== null
+	) {
+		if (dirty.dirty) {
+			extraUnmetReasons.push(dirty.status_error ? "worktree_status_unreadable" : "dirty_working_tree");
+		} else if (!headSha) {
+			extraUnmetReasons.push("settled_proof_hash_mismatch");
+		} else {
+			try {
+				const commitIdentity = taskCommitRevisionIdentity(
+					root,
+					liveRecord.intent_snapshot.scope_hint,
+					liveRecord.git_base_head,
+					headSha,
+				);
+				changedPaths = commitIdentity.changed_paths;
+				if (commitIdentity.diff_hash === proofDiffHash) {
+					matchesCheckout = true;
+				} else {
+					extraUnmetReasons.push("settled_proof_hash_mismatch");
+				}
+			} catch {
+				extraUnmetReasons.push("settled_proof_hash_mismatch");
+			}
+		}
+	} else if (proofValid && liveRecord && proofDiffHash === null) {
+		extraUnmetReasons.push("settled_proof_hash_mismatch");
 	}
 	const riskClass = record?.intent_snapshot
 		? resolveProjectedRisk(record.intent_snapshot, changedPaths, floor)
 		: null;
+	const settled = meta.state === "done" && proofValid && matchesCheckout;
 	return {
 		run: {
 			task_id: meta.task_id,
 			run_id: meta.run_id,
 			status: meta.state,
-			settled: meta.state === "done",
+			settled,
 			risk_class: riskClass,
 			intent_hash: record?.intent_ref?.content_hash ?? meta.intent_content_hash ?? null,
-			head_sha: readHeadSha(root),
-			diff_hash: diffHash,
+			head_sha: settled ? headSha : null,
+			diff_hash: proofDiffHash,
 			proof_ref: formatProofRef(root, meta.task_id, meta.run_id, meta.terminal_proof_json),
 			authority_source: extractAuthoritySource(record),
 		},
 		record,
+		extraUnmetReasons,
 	};
 }
 
@@ -236,13 +279,30 @@ export function runInspect(root: string, target: InspectTarget = { task_id: null
 				riskFloor,
 			});
 		if (!claim || !ok || layout.layout !== "ready") {
-			const inactive = ok ? summarizeInactiveRun(root, target.task_id, target.run_id, floor) : { run: null, record: null };
+			const inactive = ok
+				? summarizeInactiveRun(root, target.task_id, target.run_id, floor)
+				: { run: null, record: null, extraUnmetReasons: [] };
 			const diagnostics = buildInspectDiagnostics({
 				delegation,
 				run: inactive.run,
 				record: inactive.record,
 				riskFloor,
 			});
+			const unmetReasons = [...new Set([...diagnostics.unmet_reasons, ...inactive.extraUnmetReasons])];
+			const feedback = unmetReasons.length > 0 && diagnostics.feedback
+				? { ...diagnostics.feedback, reasons: unmetReasons }
+				: unmetReasons.length > 0
+					? {
+							status: "rework_required" as const,
+							reasons: unmetReasons,
+							summary: `Unmet obligations: ${unmetReasons.join(", ")}`,
+							next_obligation: null,
+							scope_drift_paths: [],
+							failed_qa: [],
+							blocking_findings: [],
+							uncovered_paths: riskFloor.uncovered_paths,
+						}
+					: null;
 			return {
 				result: jsonResult({
 					contract: "assurance_kernel/inspect/v1",
@@ -251,8 +311,8 @@ export function runInspect(root: string, target: InspectTarget = { task_id: null
 					delegation,
 					run: inactive.run,
 					risk_floor: riskFloor,
-					unmet_reasons: diagnostics.unmet_reasons,
-					feedback: diagnostics.feedback,
+					unmet_reasons: unmetReasons,
+					feedback,
 					assurance: null,
 					risk: idleRisk,
 					unobservable: UNOBSERVABLE,
@@ -495,22 +555,27 @@ export function runInspectAudit(
 		};
 		const resolvedRunId = runId ?? (RUN_ID_PATTERN.test(dirName) ? dirName : null);
 		const lifecycle = record.lifecycle ?? record.phase ?? null;
+		const terminalProofPath = existsSync(resolve(root, `${auditDir}/terminal-proof.json`))
+			? `${auditDir}/terminal-proof.json`
+			: existsSync(resolve(root, `${auditDir}/proof.json`))
+				? `${auditDir}/proof.json`
+				: null;
 		const runSummary: InspectRunSummary = {
 			task_id: taskId,
 			run_id: resolvedRunId ?? taskId,
 			status: lifecycle ?? "unknown",
-			settled: lifecycle === "done",
+			settled: lifecycle === "done" && pair.proof.terminal_lifecycle === "done",
 			risk_class: record.intent_snapshot ? resolveProjectedRisk(record.intent_snapshot, [], floor) : null,
 			intent_hash: record.intent_ref?.content_hash ?? null,
-			head_sha: readHeadSha(root),
+			head_sha: null,
 			diff_hash: record.attestations?.at(-1)?.diff_hash ?? null,
-			proof_ref: `${auditDir}/proof.json`,
+			proof_ref: terminalProofPath,
 			authority_source: record.authority_source ?? record.confirmation_source ?? null,
 		};
 		const diagnostics = buildInspectDiagnostics({
 			delegation,
 			run: runSummary,
-			record: pair.record as TaskRecordV3 | TaskRecordV4,
+			record: pair.record as TaskRecordV3 | TaskRecord,
 			riskFloor,
 		});
 		return {
@@ -561,10 +626,10 @@ export function runInspectAudit(
 		task_id: taskId,
 		run_id: settled.run_id,
 		status: settled.lifecycle,
-		settled: settled.lifecycle === "done",
+		settled: settled.lifecycle === "done" && settled.proof.terminal_lifecycle === "done",
 		risk_class: record.intent_snapshot ? resolveProjectedRisk(record.intent_snapshot, [], floor) : null,
 		intent_hash: record.intent_ref?.content_hash ?? null,
-		head_sha: readHeadSha(root),
+		head_sha: null,
 		diff_hash: record.attestations?.at(-1)?.diff_hash ?? null,
 		proof_ref: formatProofRef(root, taskId, settled.run_id, settled.proof_json),
 		authority_source: record.authority_source ?? record.confirmation_source ?? null,

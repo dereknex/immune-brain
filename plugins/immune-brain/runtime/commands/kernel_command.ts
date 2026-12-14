@@ -899,13 +899,14 @@ export async function runKernelApproveCommand(args: string[], root = process.cwd
 // ---------------------------------------------------------------------------
 
 export const GRANT_WORKTREE_USAGE =
-	"usage: imm-kernel grant-worktree --unattended [--no-push] [--no-tracker] [--force] [--actor <id>] --json";
+	"usage: imm-kernel grant-worktree --unattended [--no-push] [--no-tracker] [--force] [--allow-downgrade] [--actor <id>] --json";
 
 export interface GrantWorktreeArgs {
 	unattended: boolean;
 	no_push: boolean;
 	no_tracker: boolean;
 	force: boolean;
+	allow_downgrade: boolean;
 	actor: string | null;
 }
 
@@ -914,6 +915,7 @@ export function parseGrantWorktreeArgs(args: string[]): GrantWorktreeArgs | stri
 	let noPush = false;
 	let noTracker = false;
 	let force = false;
+	let allowDowngrade = false;
 	let json = false;
 	let actor: string | null = null;
 	for (let i = 0; i < args.length; i++) {
@@ -922,6 +924,7 @@ export function parseGrantWorktreeArgs(args: string[]): GrantWorktreeArgs | stri
 		else if (arg === "--no-push" && !noPush) noPush = true;
 		else if (arg === "--no-tracker" && !noTracker) noTracker = true;
 		else if (arg === "--force" && !force) force = true;
+		else if (arg === "--allow-downgrade" && !allowDowngrade) allowDowngrade = true;
 		else if (arg === "--json" && !json) json = true;
 		else if (arg === "--actor" && actor === null && args[i + 1] !== undefined) {
 			actor = args[++i];
@@ -931,13 +934,19 @@ export function parseGrantWorktreeArgs(args: string[]): GrantWorktreeArgs | stri
 		}
 	}
 	if (!unattended || !json) return GRANT_WORKTREE_USAGE;
-	return { unattended, no_push: noPush, no_tracker: noTracker, force, actor };
+	return {
+		unattended,
+		no_push: noPush,
+		no_tracker: noTracker,
+		force,
+		allow_downgrade: allowDowngrade,
+		actor,
+	};
 }
 
 export function runKernelGrantWorktreeCommand(
 	args: string[],
 	root = process.cwd(),
-	env: Record<string, string | undefined> = process.env,
 ): KernelCommandResult {
 	const parsed = parseGrantWorktreeArgs(args);
 	if (typeof parsed === "string") return errorResult("invalid_command", parsed, 2);
@@ -951,8 +960,8 @@ export function runKernelGrantWorktreeCommand(
 			no_push: parsed.no_push,
 			no_tracker: parsed.no_tracker,
 			force: parsed.force,
+			allow_downgrade: parsed.allow_downgrade,
 			actor: parsed.actor,
-			env,
 		});
 		return jsonResult(lease);
 	} catch (error) {

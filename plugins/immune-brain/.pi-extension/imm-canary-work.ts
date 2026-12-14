@@ -15,7 +15,13 @@ import { NativeAuthorityError } from "../runtime/host-core/interaction";
 import { readBackendClaim } from "../runtime/kernel/backend_claim";
 import { RISK_FLOOR_DECLARATION_PATH } from "../runtime/kernel/risk_floor";
 import { readTaskRecordRaw, withKernelStoreLockForTask } from "../runtime/kernel/storage";
-import { hasActiveWorktreeDelegation } from "../runtime/kernel/worktree_delegation";
+import {
+	detectBlockedPushCommand,
+	detectSelfGrantCommand,
+	extractShellCommandsFromToolArgs,
+	hasActiveWorktreeDelegation,
+	markInSessionAgentHostProcess,
+} from "../runtime/kernel/worktree_delegation";
 import { migrateLegacyLayout } from "../runtime/kernel/storage_layout_migration";
 import { inspectStorageLayout, listLocalCandidateIntents, statusLayoutPreflight } from "../runtime/kernel/storage_paths";
 import { pluginSourceSkewWarning, watchBundleIdentity, type BundleIdentityWatch } from "../runtime/plugin_source_skew";
@@ -129,6 +135,7 @@ export default function (
 	// A second copy of the plugin in this process registers nothing (C-1).
 	const claim = claimProcess(copySource(import.meta.url));
 	if (!claim.active) { announceSkippedCopy(pi as never, claim); return; }
+	markInSessionAgentHostProcess("pi_extension");
 	const bundle = dependencies.bundleIdentity ?? defaultPiBundleIdentity();
 	const kernelCliPath = defaultKernelCliPath();
 	const staleBundleMessage = () =>
@@ -249,6 +256,16 @@ export default function (
 		if (ctx) {
 			railContext = ctx;
 			runtime.bindWorkspace(ctx.cwd);
+		}
+		if (event.toolName !== "imm_kernel_canary") {
+			const commands = extractShellCommandsFromToolArgs(event.input);
+			const cwd = ctx?.cwd ?? process.cwd();
+			for (const command of commands) {
+				const selfGrantReason = detectSelfGrantCommand(command);
+				if (selfGrantReason) return { block: true, reason: selfGrantReason };
+				const pushBlockedReason = detectBlockedPushCommand(command, cwd);
+				if (pushBlockedReason) return { block: true, reason: pushBlockedReason };
+			}
 		}
 		if (event.toolName === "Agent") {
 			// ADR 0017: validate a marker-targeted dispatch before binding the verifier.
@@ -534,8 +551,21 @@ export default function (
 				);
 			}
 			// Enforce TUI boundary before any slug resolution or Kernel mutation,
-			// except when worktree unattended delegation explicitly authorizes enroll.
-			const delegatedWorktree = action.op === "enroll" && hasActiveWorktreeDelegation(ctx.cwd);
+			// except when worktree unattended delegation explicitly authorizes headless
+			// enrollment, QA, review, and local completion operations.
+			const DELEGATED_HEADLESS_OPS = new Set([
+				"enroll",
+				"advance_assurance",
+				"submit_review",
+				"submit_verification",
+				"freeze_artifacts",
+				"record_finding",
+				"resolve_finding",
+				"refute_finding",
+				"revise_intent",
+				"complete",
+			]);
+			const delegatedWorktree = DELEGATED_HEADLESS_OPS.has(action.op) && hasActiveWorktreeDelegation(ctx.cwd);
 			if (ctx.mode !== "tui" && !delegatedWorktree)
 				return failCanaryTool(rawTaskId || (action.initiative_slug?.trim() ?? ""), action.op, "blocked", "tui_required", "Kernel mutation is TUI-only", "invoke the TUI Tool");
 			let taskId = rawTaskId;

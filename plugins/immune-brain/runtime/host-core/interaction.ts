@@ -107,7 +107,7 @@ export interface NativeConfirmationInput {
 		initiativeId: string;
 		carrier: "local" | "github";
 		planDigest: string;
-		queue: Array<{ taskId: string; sliceId: string; risk: "routine" | "material" }>;
+		queue: Array<{ taskId: string; sliceId: string; risk: "routine" | "material" | "critical" }>;
 		haltedAt: { taskId: string; sliceId: string; reason: string } | null;
 	};
 	signal?: AbortSignal;

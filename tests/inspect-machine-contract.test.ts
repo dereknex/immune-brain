@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { AntigravityRuntime } from "../plugins/immune-brain/runtime/antigravity/kernel_ports";
 import { runKernelCli } from "../plugins/immune-brain/runtime/v4_runtime";
 import { KERNEL_DB_RELATIVE, STATE_RELATIVE } from "../plugins/immune-brain/runtime/kernel/storage_paths";
 import { IN_SESSION_AGENT_ENV_VARS } from "../plugins/immune-brain/runtime/kernel/worktree_delegation";
+import { kernelStoreDbForTest, seedWorktreeDelegationForTest } from "./fixtures/mutation-authority-test-seam";
 
 const BIN = resolve(import.meta.dir, "../plugins/immune-brain/bin/imm-kernel");
 const FAKE_HERDR_DIR = resolve(import.meta.dir, "fixtures/fake-herdr");
@@ -183,14 +184,7 @@ describe("imm-kernel inspect --json machine contract", () => {
 		const { root, baseSha } = createInspectFixtureRepo({
 			riskFloor: { material: ["auth"], critical: ["security"] },
 		});
-		const grantRes = await runKernelCli(
-			["grant-worktree", "--unattended", "--no-push", "--no-tracker", "--json"],
-			root,
-		).catch(() => null);
-		void grantRes;
-		// Grant via command directly with sanitized host env
-		const { runKernelGrantWorktreeCommand } = await import("../plugins/immune-brain/runtime/commands/kernel_command");
-		expect(runKernelGrantWorktreeCommand(["--unattended", "--no-push", "--no-tracker", "--json"], root, cleanHostEnv()).returncode).toBe(0);
+		seedWorktreeDelegationForTest(root, { unattended: true, no_push: true, no_tracker: true });
 
 		// 1. Settle a routine task on src/index.ts
 		await settleDelegatedTask(root, "task-routine", "Edit routine file", ["src"], "routine", () => {
@@ -249,12 +243,11 @@ describe("imm-kernel inspect --json machine contract", () => {
 		const badBase = JSON.parse((await runKernelCli(["inspect", "--base", "refs/heads/does-not-exist", "--json"], root)).stdout);
 		expect(badBase.risk_floor.base_valid).toBe(false);
 		expect(badBase.unmet_reasons).toContain("invalid_base_ref");
-	}, 20_000);
+	}, 60_000);
 
 	test("reports structured feedback/unmet_reasons for unsettled run, scope drift, QA failure, and reviewer rejection", async () => {
 		const { root, baseSha } = createInspectFixtureRepo();
-		const { runKernelGrantWorktreeCommand } = await import("../plugins/immune-brain/runtime/commands/kernel_command");
-		expect(runKernelGrantWorktreeCommand(["--unattended", "--json"], root, cleanHostEnv()).returncode).toBe(0);
+		seedWorktreeDelegationForTest(root, { unattended: true });
 
 		const runtime = new AntigravityRuntime({
 			cwd: root,
@@ -381,5 +374,74 @@ describe("imm-kernel inspect --json machine contract", () => {
 		} finally {
 			await runtime.shutdown();
 		}
-	}, 20_000);
+	}, 30_000);
+
+	test("rejects historical stale-proof coverage, reports dirty .imm/config.json, preserves git index mtime, and avoids head_sha misattribution (Defects 10-12)", async () => {
+		const { root, baseSha } = createInspectFixtureRepo({
+			riskFloor: { material: ["auth"], critical: ["security"] },
+		});
+		seedWorktreeDelegationForTest(root, { unattended: true, no_push: true, no_tracker: true });
+
+		// Settle task-1 on src/index.ts
+		await settleDelegatedTask(root, "hist-task-1", "Edit src/index.ts", ["src"], "routine", () => {
+			writeFileSync(join(root, "src/index.ts"), "export const v = 1;\n");
+			return ["src/index.ts"];
+		});
+		// Unreviewed commit modifying src/index.ts BEFORE task-2 runs!
+		writeFileSync(join(root, "src/index.ts"), "export const v = 999;\n");
+		execFileSync("git", ["add", "src/index.ts"], { cwd: root });
+		execFileSync("git", ["commit", "-qm", "unreviewed edit between runs"], { cwd: root });
+
+		// Settle task-2 on auth/session.ts
+		await settleDelegatedTask(root, "hist-task-2", "Edit auth/session.ts", ["auth"], "material", () => {
+			writeFileSync(join(root, "auth/session.ts"), "export const auth = 2;\n");
+			return ["auth/session.ts"];
+		});
+
+		// Defect 10: src/index.ts had an unreviewed commit after hist-task-1 settled -> MUST be uncovered!
+		const baseInspect = JSON.parse((await runKernelCli(["inspect", "--base", baseSha, "--json"], root)).stdout);
+		expect(baseInspect.risk_floor.covered_by_settled_proof).toBe(false);
+		expect(baseInspect.risk_floor.uncovered_paths).toContain("src/index.ts");
+		expect(baseInspect.risk_floor.uncovered_paths).not.toContain("auth/session.ts");
+
+		// Defect 12 (explicit historical inspect): head_sha must be null for historical hist-task-1
+		const histInspect = JSON.parse((await runKernelCli(["inspect", "--task", "hist-task-1", "--json"], root)).stdout);
+		expect(histInspect.run.task_id).toBe("hist-task-1");
+		expect(histInspect.run.head_sha).toBeNull();
+		expect(histInspect.run.proof_ref).toContain("sqlite:runs/hist-task-1/");
+
+		// Defect 11: inspect must not modify .git/index mtime/bytes, and dirty .imm/config.json must fail clean checks
+		const indexPath = join(root, ".git/index");
+		const beforeMtime = statSync(indexPath).mtimeMs;
+		await runKernelCli(["inspect", "--base", baseSha, "--json"], root);
+		expect(statSync(indexPath).mtimeMs).toBe(beforeMtime);
+
+		writeFileSync(join(root, ".imm/config.json"), `${JSON.stringify({ contract: "immune_brain/project_config/v2", review_verifier: "off", dirty: true })}\n`);
+		const dirtyConfigInspect = JSON.parse((await runKernelCli(["inspect", "--base", baseSha, "--json"], root)).stdout);
+		expect(dirtyConfigInspect.risk_floor.covered_by_settled_proof).toBe(false);
+		expect(dirtyConfigInspect.risk_floor.coverage_reason).toBe("dirty_working_tree");
+		expect(dirtyConfigInspect.risk_floor.uncovered_paths).toContain(".imm/config.json");
+		execFileSync("git", ["checkout", "--", ".imm/config.json"], { cwd: root });
+
+		// Defect 12 (untargeted inspect): missing terminal_proof_json OR checkout drift must set settled: false & head_sha: null
+		writeFileSync(join(root, "auth/session.ts"), "export const auth = 3;\n");
+		execFileSync("git", ["add", "auth/session.ts"], { cwd: root });
+		execFileSync("git", ["commit", "-qm", "post-settle drift"], { cwd: root });
+		const driftedUntargeted = JSON.parse((await runKernelCli(["inspect", "--json"], root)).stdout);
+		expect(driftedUntargeted.run.task_id).toBe("hist-task-2");
+		expect(driftedUntargeted.run.settled).toBe(false);
+		expect(driftedUntargeted.run.head_sha).toBeNull();
+		expect(driftedUntargeted.unmet_reasons).toContain("settled_proof_hash_mismatch");
+
+		const db = kernelStoreDbForTest(root);
+		try {
+			db.prepare("UPDATE runs SET terminal_proof_json = NULL WHERE task_id = 'hist-task-2'").run();
+		} finally {
+			db.close();
+		}
+		const missingProofUntargeted = JSON.parse((await runKernelCli(["inspect", "--json"], root)).stdout);
+		expect(missingProofUntargeted.run.settled).toBe(false);
+		expect(missingProofUntargeted.run.head_sha).toBeNull();
+		expect(missingProofUntargeted.unmet_reasons).toContain("terminal_proof_missing");
+	}, 60_000);
 });

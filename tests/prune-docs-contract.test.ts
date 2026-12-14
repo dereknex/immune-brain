@@ -168,10 +168,36 @@ describe("prune-docs contract", () => {
   });
 
   test("supports unattended sandbox single-round mode under worktree lease or explicit Draft-PR declaration", () => {
-    expect(contract).toContain("## Unattended Sandbox Single-Round Mode");
-    expect(contract).toContain("delegation.unattended: true");
-    expect(contract).toContain("isolated-branch Draft-PR unattended mode");
+    const normalized = contract.replace(/\s+/g, " ");
+    const gateIdx = normalized.indexOf("8. **Gate mutation.**");
+    const approvedIdx = normalized.indexOf("9. **Revalidate and mutate minimally.**");
+    const verifyIdx = normalized.indexOf("10. **Verify and report.**");
+    const appendixIdx = normalized.indexOf("## Unattended Sandbox Single-Round Mode");
+    expect(gateIdx).toBeGreaterThanOrEqual(0);
+    expect(approvedIdx).toBeGreaterThan(gateIdx);
+    expect(verifyIdx).toBeGreaterThan(approvedIdx);
+    expect(appendixIdx).toBeGreaterThan(verifyIdx);
+
+    const gateSection = normalized.slice(gateIdx, approvedIdx);
+    expect(gateSection).toContain("delegation.unattended: true");
+    expect(gateSection).toContain("do NOT stop for literal-user manifest approval");
+    const auditPos = gateSection.indexOf("audit ->");
+    const applyPos = gateSection.indexOf("apply high-confidence safe entries");
+    const verifyPos = gateSection.indexOf("-> verify ->");
+    const commitPos = gateSection.indexOf("-> local commit");
+    expect(auditPos).toBeGreaterThanOrEqual(0);
+    expect(applyPos).toBeGreaterThan(auditPos);
+    expect(verifyPos).toBeGreaterThan(applyPos);
+    expect(commitPos).toBeGreaterThan(verifyPos);
+
+    const verifySection = normalized.slice(verifyIdx, appendixIdx);
+    expect(verifySection).toContain("delegation.unattended: true");
+    expect(verifySection).toContain("clean local commit");
+    expect(verifySection).toContain("delegation.no_push");
+    expect(verifySection).toContain("delegation.no_tracker");
+
     const skillLoader = readFileSync(resolve(ROOT, "plugins/immune-brain/skills/prune-docs/SKILL.md"), "utf8");
+    expect(skillLoader).toContain("audit -> apply -> verify -> local commit");
     expect(skillLoader).toContain("#unattended-sandbox-single-round-mode");
     const agMirror = readFileSync(resolve(ROOT, "plugins/immune-brain-antigravity/skills/prune-docs/SKILL.md"), "utf8");
     expect(agMirror).toContain("#unattended-sandbox-single-round-mode");

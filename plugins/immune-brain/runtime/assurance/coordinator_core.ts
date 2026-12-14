@@ -3,7 +3,7 @@ import { acceptanceRepeatSeries } from "../kernel/acceptance_repeats";
 import type { AssuranceProjectionResult } from "../kernel/assurance_projection";
 import { reviewIncompleteHistory } from "../kernel/reducer";
 import { applyScopeRiskFloor, readRiskFloor } from "../kernel/risk_floor";
-import type { ReviewVerificationHistoryV1 } from "../kernel/types";
+import { isLiveTaskRecordContract, type ReviewVerificationHistoryV1 } from "../kernel/types";
 import { currentReviewContractHash } from "../role_prompt_bridge";
 import { type HostReviewReservation, ReviewPreparationError } from "./host_port";
 import type { InvocationState, InvocationToken } from "./invocations";
@@ -322,8 +322,7 @@ export class AssuranceCoordinator {
 				progress("completing", "Completing the routine task after deterministic QA");
 				const completionBaseline = projection.projection.record_revision;
 				try {
-					await this.ports.applyOrdinaryOperation(ctx, { taskId, operation: { op: "complete", actor_id: "kernel-assurance" } });
-					return { state: "completed" };
+					return await this.completeTask(ctx, taskId, { signal });
 				} catch (error) {
 					if (await this.mutationProvablyRejected(ctx, taskId, completionBaseline))
 						return { state: "failed", operation: "qa", operation_id: operationId, reason: `${phase}: ${boundedAssuranceError(error)}` };
@@ -341,9 +340,9 @@ export class AssuranceCoordinator {
 			if (!qaAlreadySettled && projection.projection.risk !== "routine") {
 				progress("preparing_review_revision", "Proving the immutable Review revision before QA");
 				try {
-					if (parked.record?.contract === "assurance_kernel/task_record/v4") {
+					if (isLiveTaskRecordContract(parked.record?.contract)) {
 						if (!this.authority.ensureReviewRevision)
-							throw new Error("v4 Review revision preparation is unavailable");
+							throw new Error("Review revision preparation is unavailable");
 						await this.authority.ensureReviewRevision(ctx.cwd, taskId, projection);
 					}
 				} catch (error) {
@@ -444,8 +443,7 @@ export class AssuranceCoordinator {
 			if (fresh.projection.next_obligation === "complete") {
 				progress("completing", "Deterministic QA passed; completing the routine task");
 				try {
-					await this.ports.applyOrdinaryOperation(ctx, { taskId, operation: { op: "complete", actor_id: "kernel-assurance" } });
-					return { state: "completed" };
+					return await this.completeTask(ctx, taskId, { signal });
 				} catch (error) {
 					return this.unknownAfterCommit(taskId, "qa", operationId, boundedAssuranceError(error));
 				}
@@ -690,13 +688,38 @@ export class AssuranceCoordinator {
 			return this.unknownAfterCommit(taskId, "review", reservation.operationId, settled.error ?? "claim disappeared after Review settlement");
 		if (settled.projection.next_obligation === "complete") {
 			try {
-				await this.ports.applyOrdinaryOperation(ctx, { taskId, operation: { op: "complete", actor_id: "kernel-assurance" } });
-				return { state: "completed" };
+				return await this.completeTask(ctx, taskId);
 			} catch (error) {
 				return this.unknownAfterCommit(taskId, "review", reservation.operationId, boundedAssuranceError(error));
 			}
 		}
 		return { state: "blocked", reason: `Kernel requires ${settled.projection.next_obligation} after Review` };
+	}
+
+	private async completeTask(
+		ctx: HostContext,
+		taskId: string,
+		options: { signal?: AbortSignal } = {},
+	): Promise<
+		| { state: "completed"; settle_commit?: NonNullable<Awaited<ReturnType<NonNullable<AssuranceCoordinatorPorts["beforeComplete"]>>>> }
+		| { state: "failed"; operation: "complete"; reason: string; settle_commit?: NonNullable<Awaited<ReturnType<NonNullable<AssuranceCoordinatorPorts["beforeComplete"]>>>> }
+	> {
+		const preCommit = this.ports.beforeComplete
+			? await this.ports.beforeComplete(ctx, taskId, { signal: options.signal })
+			: null;
+		if (preCommit && !preCommit.committed) {
+			return {
+				state: "failed",
+				operation: "complete",
+				reason: preCommit.reason ?? "settle commit failed before completion",
+				settle_commit: preCommit,
+			};
+		}
+		await this.ports.applyOrdinaryOperation(ctx, {
+			taskId,
+			operation: { op: "complete", actor_id: "kernel-assurance" },
+		});
+		return preCommit ? { state: "completed", settle_commit: preCommit } : { state: "completed" };
 	}
 
 	private reviewActor(reservation: ReviewReservation): string {

@@ -325,6 +325,7 @@ export interface SerialInitiativeSession {
 	carrier: "local" | "github";
 	workspace: string;
 	request_id: string;
+	delegation_lease_id?: string | null;
 	plan_digest: string;
 	queue: SerialInitiativeQueueItem[];
 	ordered: SerialInitiativeSliceStatus[];
@@ -370,6 +371,15 @@ export function classifySerialHaltFromResult(
 		|| state === "review_preparation_failed"
 		|| state === "settlement_unknown"
 	) {
+		const settleCommit = (result.settle_commit && typeof result.settle_commit === "object"
+			? result.settle_commit
+			: null) as { committed?: unknown; reason?: unknown } | null;
+		if (operation === "complete" || (settleCommit && settleCommit.committed === false)) {
+			const commitDetail = typeof settleCommit?.reason === "string" && settleCommit.reason
+				? settleCommit.reason
+				: diag;
+			return { reason: "commit_failed", task_id: taskId, detail: commitDetail || "settle commit failed" };
+		}
 		if (classifyDirtyDiagnostic(diag)) {
 			return { reason: "dirty_conflict", task_id: taskId, detail: diag || "dirty conflict" };
 		}
