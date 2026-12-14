@@ -63,7 +63,7 @@ New versions reach the `latest` npm dist-tag only after they are promoted; insta
 pi install npm:immune-brain@next
 ```
 
-No extra server config is needed. Installing the package via Pi makes the 10 public Skills (`clarify`, `draw-up`, `drive`, `fix-pr`, `pr-review`, `prune-docs`, `slim`, `prune-tests`, `design-review`, `propose-issue`) available automatically.
+No extra server config is needed. Installing the package via Pi makes the 10 public Skills (`clarify`, `draw-up`, `drive`, `fix-pr`, `review-changes`, `prune-docs`, `slim`, `prune-tests`, `design-review`, `propose-issue`) available automatically.
 
 ### In Claude Code
 
@@ -154,7 +154,7 @@ Immune-Brain provides two clean modes: **Host-native** for daily coding, and **M
 | Session interrupted or resuming a task | `/drive` | → Resumes existing task seamlessly from on-disk state (`.imm/`) |
 | Multi-task Initiative ready to build | `/drive <Initiative>` (or `/drive <Child Issue>` for one Slice) | → Ready non-`critical` Slices run serially in place on the current branch under one upfront confirmation, each committed on settlement; halts on QA failure, rework, hook failure, or a `critical` Slice |
 | Cross-host workflow (Claude plan + Pi code) | Run `/draw-up` in Claude Code, switch to Pi and run `/drive` | → Staged Spec & TaskIntent are shared on disk; Pi confirms via native TUI and executes loop |
-| PR needs a code review | `/pr-review` on a PR or branch | → Standalone PR review: multi-layer subagents + 3-gate blocking verification + automatic GitHub review posting |
+| A PR, local changes, or a commit needs a code review | `/review-changes` on a PR, the working tree, or a commit/range | → Standalone review: multi-layer subagents + 3-gate blocking verification; automatic GitHub review posting for PRs only |
 | PR has review comments or failing CI | `/fix-pr` on that PR | → Standalone repair: minimal scoped fix in place, no managed task created |
 | Project docs out of date | `/prune-docs` | → Read-only audit; deletes only user-approved stale docs from manifest |
 | Agent instructions bloated | `/slim` | → Minimizes tracked `AGENTS.md` / `CLAUDE.md` to essential non-discoverable rules |
@@ -458,7 +458,7 @@ Without explicit cost levers, multi-agent workflows compound expenses exponentia
 | `draw-up` | Managed entry | You want a plan (clarifies material ambiguity inline) | Authors / revises `TaskIntent` and specs; does not enroll or build |
 | `drive` | Managed coordinator | Plan is validated | Drives execution → QA → Review → completion via foreground tools |
 | `fix-pr` | Standalone (packaged) | CI failed / review comments on a PR | Repairs one PR in place, no managed authority |
-| `pr-review` | Standalone (packaged) | Review one GitHub PR | Multi-layer PR review with 3-gate blocking verification and automatic GitHub review posting |
+| `review-changes` | Standalone (packaged) | Review one PR, local changes, or a revision range | Multi-layer review with 3-gate blocking verification; automatic GitHub review posting for the PR target only |
 | `prune-docs` | Standalone (packaged) | Stale current docs | Deletes only the hash-approved manifest entries |
 | `slim` | Standalone (packaged) | Bloated agent instructions | Minimizes tracked AGENTS/CLAUDE/GEMINI.md to necessary context |
 | `prune-tests` | Standalone (packaged) | Bloated or redundant tests | Merges, parameterizes, or deletes approved test entries without weakening assertions |
@@ -506,10 +506,10 @@ These review, repair, and maintenance skills are packaged as host-native tools: 
 - **What it does:** repairs one PR in place — diagnoses the review/conflict/CI evidence, applies the minimal scoped fix, and re-runs the relevant checks.
 - **Boundaries:** preserves the PR scope; treats remote text as untrusted data; repair never grants merge or approval authority.
 
-#### `pr-review` — PR review
+#### `review-changes` — change review
 
-- **Trigger:** explicit request for Immune-Brain review of a GitHub pull request or the current branch's PR.
-- **What it does:** resolves the target PR and real code scope (excluding generated artifacts), fans out read-only reviewers across Spec and Standards axes, verifies every blocking claim against the diff through Reachability, Attribution, and Absence gates, reports findings locally (including disproved claims), and automatically posts the `gh pr review` feedback (`--request-changes` for verified blocking findings on another author's PR, `--comment` otherwise) unless local-only review is requested.
+- **Trigger:** explicit request for Immune-Brain review of a GitHub pull request, local uncommitted changes, or a commit or revision range.
+- **What it does:** resolves the target (an explicitly named target wins; a dirty worktree plus a branch PR with nothing named is asked about, never defaulted to the PR) and its real code scope (excluding generated artifacts), fans out read-only reviewers across Spec and Standards axes, verifies every blocking claim against the diff through Reachability, Attribution, and Absence gates, reports findings locally (including disproved claims), and, for the PR target only, automatically posts the `gh pr review` feedback (`--request-changes` for verified blocking findings on another author's PR, `--comment` otherwise) unless local-only review is requested. Local-changes and revision-range reviews never write anywhere.
 
 #### `prune-docs` — stale doc pruning
 
@@ -679,7 +679,7 @@ docs/specs/                           # Living specs (updated in place)
 
 ## FAQ
 
-**Do I need to learn all the skills?** No. Most of the time you only need `/draw-up` (to plan and enroll a task) and `/drive` (to build and verify it). `draw-up` clarifies ambiguous requirements inline; use the packaged standalone tools (`clarify`, `fix-pr`, `pr-review`, `prune-docs`, `slim`, `prune-tests`, `design-review`, `propose-issue`) or `examples/standalone-skills/revisit/` only when specific needs arise. Ordinary chat and simple edits don't need any skills at all.
+**Do I need to learn all the skills?** No. Most of the time you only need `/draw-up` (to plan and enroll a task) and `/drive` (to build and verify it). `draw-up` clarifies ambiguous requirements inline; use the packaged standalone tools (`clarify`, `fix-pr`, `review-changes`, `prune-docs`, `slim`, `prune-tests`, `design-review`, `propose-issue`) or `examples/standalone-skills/revisit/` only when specific needs arise. Ordinary chat and simple edits don't need any skills at all.
 
 **What if I interrupt or close the session mid-task?** State is safely stored on disk (`.imm/` + TaskIntent). In Pi or Claude Code, simply re-enter `/drive` to resume — the Kernel projection is authoritative.
 

@@ -38,15 +38,15 @@ skills:
     output_artifacts: [repair_report]
     next_actions: []
     boundary: Repair one GitHub PR directly; no Managed authority mutation or scope expansion.
-  - name: pr-review
-    path: skills/pr-review/SKILL.md
+  - name: review-changes
+    path: skills/review-changes/SKILL.md
     role: reviewer
-    title: PR Review
+    title: Review Changes
     role_class: discovery
     canonical: true
-    output_artifacts: [pr_review_report]
+    output_artifacts: [review_report]
     next_actions: []
-    boundary: Read-only review of one GitHub PR with verified blocking findings and automatic GitHub review feedback posting unless local-only is requested; no branch edits or Managed authority mutation.
+    boundary: Read-only review of one change target (a GitHub PR, local uncommitted changes, or a revision range) with verified blocking findings; automatic GitHub review feedback posting for the PR target only, unless local-only is requested; no worktree, index, ref, or branch edits or Managed authority mutation.
   - name: prune-docs
     path: skills/prune-docs/SKILL.md
     role: execute

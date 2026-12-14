@@ -63,7 +63,7 @@ describe("skill registry consistency", () => {
       "draw-up",
       "drive",
       "fix-pr",
-      "pr-review",
+      "review-changes",
       "prune-docs",
       "slim",
       "prune-tests",
