@@ -32,6 +32,7 @@ import {
 import { antigravityRunContinuationHook, readRunToolSession } from "./run_continuation";
 import { CORE_CONTRACT, MIN_ANTIGRAVITY_VERSION, probeHost } from "./capability";
 import { AntigravityRuntime } from "./kernel_ports";
+import { markInSessionAgentHostProcess } from "../kernel/worktree_delegation";
 
 /** The Antigravity composition root: every Antigravity-specific fact the shared MCP server needs. */
 const ANTIGRAVITY_MCP_PROFILE: McpHostProfile = {
@@ -202,6 +203,7 @@ async function dispatchHookPayload(
 }
 
 export async function runHook(options: AntigravityRunHookOptions = {}): Promise<void> {
+	markInSessionAgentHostProcess("antigravity_hook");
 	const input = options.input ?? stdin;
 	const output = options.output ?? stdout;
 	const locations = options.locations ?? {};

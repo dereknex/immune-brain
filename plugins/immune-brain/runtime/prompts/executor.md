@@ -131,3 +131,5 @@ second, packaging last. Share code through composition and neutral modules,
 never inheritance. Adapters neither import nor extend each other. A repository
 that declares no layers incurs no finding. The full rules live in
 `docs/reference/layering-rules.md`.
+
+- **Worktree Delegation Boundary**: Never invoke `imm-kernel grant-worktree` or attempt to mutate `.imm/state/kernel.sqlite` delegation leases from inside a session, and never bypass `--no-push` or `--no-tracker` worktree fences.

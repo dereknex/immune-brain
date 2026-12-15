@@ -232,3 +232,21 @@ grounded in Immune-Brain commands and `.imm` state.
 Prefer shallow discovery before full-file reads. Start with file lists,
 `rg` hits, symbol/signature scans, and targeted line ranges; read whole files
 only when the narrower evidence path cannot answer the active task question.
+
+## Worktree Unattended Delegation
+
+`imm-kernel grant-worktree --unattended [--no-push] [--no-tracker] [--force] [--allow-downgrade] [--actor <id>] --json`
+is a host-only CLI seam that validates the granting process origin and records a
+branch-bound worktree delegation lease inside git-ignored `.imm/state/kernel.sqlite`
+without touching tracked files or affecting other checkouts. Default branches (`main`,
+`master`, or `origin/HEAD`) are refused unless `--force` is passed, lease reads
+re-validate the active branch on every access, side-effect fences (`--no-push` /
+`--no-tracker`) are monotonic unless explicitly lowered via `--allow-downgrade`, and
+in-session agent environments/origins are always refused so no agent tool call can
+grant or mutate the lease. Active worktree delegation records `assurance_kernel/task_record/v5`
+with `authority_source: "delegated_worktree"` on enrolled TaskRecords while preserving
+every Kernel assurance gate: `TaskIntent` scope lock, contract-drift detection,
+deterministic QA raw exit codes, isolated Reviewer verification signature, pre-complete
+clean-worktree local commit settlement (with repository hooks suppressed under delegated
+mode and byte-exact ref guard verification), `audit_export: "local"`, and `--no-push` /
+`--no-tracker` side-effect fences.

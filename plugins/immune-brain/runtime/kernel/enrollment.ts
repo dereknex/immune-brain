@@ -28,7 +28,15 @@ import {
 	reconcileKernelAuthority,
 	withKernelStoreLock,
 } from "./storage";
-import type { TaskIntentV1, TaskRecord, TaskRecordV4, WorkspaceStateLike } from "./types";
+import {
+	TASK_RECORD_CONTRACT_V4,
+	TASK_RECORD_CONTRACT_V5,
+	type TaskIntentV1,
+	type TaskRecord,
+	type TaskRecordV4,
+	type TaskRecordV5,
+	type WorkspaceStateLike,
+} from "./types";
 
 export interface EnrollCanaryInput {
 	task_id: string;
@@ -271,29 +279,40 @@ function runEnrollmentPreconditionChecks<T>(
 	});
 }
 
-function buildTaskRecordV4(
+function buildTaskRecordForEnrollment(
 	input: EnrollCanaryInput,
 	intent: Awaited<ReturnType<typeof readTaskIntent>>,
 	gitBaseHead: string,
-): TaskRecordV4 {
-	return {
-		contract: "assurance_kernel/task_record/v4",
+): TaskRecord {
+	const base = {
 		task_id: input.task_id,
 		intent_snapshot: intent.intent,
 		intent_ref: {
 			path: input.intent_path,
 			content_hash: intent.content_hash,
 		},
-		lifecycle: "active",
-		artifact_state: "active",
+		lifecycle: "active" as const,
+		artifact_state: "active" as const,
 		baseline: intent.content_hash,
 		git_base_head: gitBaseHead,
 		attestations: [],
 		findings: [],
 		history: [],
+	};
+	if (input.confirmation?.source === "delegated_worktree") {
+		return {
+			contract: TASK_RECORD_CONTRACT_V5,
+			...base,
+			confirmation_source: "delegated_worktree",
+			authority_source: "delegated_worktree",
+		} satisfies TaskRecordV5;
+	}
+	return {
+		contract: TASK_RECORD_CONTRACT_V4,
+		...base,
 		// A `user_session` record omits the source, byte-identical to earlier records.
 		...(input.confirmation?.source === "external_approval" ? { confirmation_source: "external_approval" as const } : {}),
-	};
+	} satisfies TaskRecordV4;
 }
 
 /**
@@ -530,7 +549,7 @@ export function enrollCanaryTask(
 			// committed HEAD. Re-assert it here: the compiler cannot carry a
 			// closure's narrowing across to this one.
 			if (!gitBaseHead) throw new Error("enrollment requires a committed Git HEAD");
-			const record = buildTaskRecordV4(input, checks.intent, gitBaseHead);
+			const record = buildTaskRecordForEnrollment(input, checks.intent, gitBaseHead);
 			const nextWorkspace: WorkspaceStateLike = {
 				...checks.workspace.state,
 				current_working: input.task_id,

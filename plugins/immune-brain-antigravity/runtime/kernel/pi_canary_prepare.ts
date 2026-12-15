@@ -34,6 +34,11 @@ export function readGitHead(root: string): string {
 export interface PiCanaryPrepareInput {
 	task_id: string;
 	now: string;
+	inline_intent?: {
+		path: string;
+		revision: number;
+		content_hash: string;
+	};
 }
 
 export interface PiCanaryPreparation {
@@ -101,15 +106,23 @@ export function preparePiCanary(root: string, input: PiCanaryPrepareInput): PiCa
 	const statePath = resolve(canonicalRoot, SOURCE_PATH);
 
 	let intent: PiCanaryPreparation["intent"] = null;
-	try {
-		const read = readTaskIntent(canonicalRoot, input.task_id);
+	if (input.inline_intent) {
 		intent = {
-			path: read.intent_ref.path,
-			revision: read.intent_ref.revision,
-			content_hash: read.content_hash,
+			path: input.inline_intent.path,
+			revision: input.inline_intent.revision,
+			content_hash: input.inline_intent.content_hash,
 		};
-	} catch {
-		intent = null;
+	} else {
+		try {
+			const read = readTaskIntent(canonicalRoot, input.task_id);
+			intent = {
+				path: read.intent_ref.path,
+				revision: read.intent_ref.revision,
+				content_hash: read.content_hash,
+			};
+		} catch {
+			intent = null;
+		}
 	}
 
 	// Fail-closed owner reads: malformed, unreadable, symlinked, or

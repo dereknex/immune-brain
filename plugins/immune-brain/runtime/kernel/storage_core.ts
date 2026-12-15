@@ -6,7 +6,7 @@ import { parseTaskRecordV3 } from "./legacy_task_record";
 import { canonicalRecordHash } from "./reducer";
 import { type KernelRunRow, KernelStoreConflictError, KernelStoreSecurityError, readRunRowById, readRunRowByTask, readWorkspaceRow, setStoreFaultForTest, withKernelRead } from "./sqlite_store";
 import { FILE_STORE_CLAIM_RELATIVE, FILE_STORE_TRANSACTIONS_RELATIVE, FILE_STORE_WORKSPACE_RELATIVE, inspectRetiredStateResidue } from "./storage_paths";
-import { TASK_RECORD_CONTRACT_V4, type TaskPhase, type TaskRecord, type TaskRecordV3, type V3AuthorityObservation } from "./types";
+import { isLiveTaskRecordContract, type TaskPhase, type TaskRecord, type TaskRecordV3, type V3AuthorityObservation } from "./types";
 import { KernelInvariantError, parseTaskRecord } from "./validation";
 import { createHash } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -726,9 +726,9 @@ export function settledRecordFromRun(run: KernelRunRow): TaskRecord | TaskRecord
 
 export function recordFromRun(run: KernelRunRow): TaskRecord {
 	const record = settledRecordFromRun(run);
-	if (record.contract !== TASK_RECORD_CONTRACT_V4)
-		throw new KernelInvariantError([`a live run must hold a v4 record, found ${record.contract}`]);
-	return record;
+	if (!isLiveTaskRecordContract(record.contract))
+		throw new KernelInvariantError([`a live run must hold a v4 or v5 record, found ${record.contract}`]);
+	return record as TaskRecord;
 }
 
 export function readTaskRecordRaw(

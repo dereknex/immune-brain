@@ -7,9 +7,23 @@ import { canonicalIntentHash, parseProjectTaskIntent } from "../kernel/intent";
 import { floorMatchingScopeEntries, floorScopePrefixes, readRiskFloor } from "../kernel/risk_floor";
 import { currentRunId, localRunId, readAuditTaskPair, readSettledRunEvidence } from "../kernel/storage";
 import { auditEvidencePaths, auditRunRecordPath, inspectStorageLayout } from "../kernel/storage_paths";
-import type { TaskIntentV1, TaskRisk } from "../kernel/types";
-import { taskDeliveryIdentity } from "../workspace_scope";
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import type { TaskIntentV1, TaskRecord, TaskRecordV3, TaskRisk } from "../kernel/types";
+import { isLiveTaskRecordContract } from "../kernel/types";
+import { isNonDeliveryPath, taskCommitRevisionIdentity, taskDeliveryIdentity, taskPathMatchesScope, taskStatusIdentity } from "../workspace_scope";
+import {
+	buildDelegationProjection,
+	buildInspectDiagnostics,
+	evaluateBaseRiskFloorCoverage,
+	extractAuthoritySource,
+	formatProofRef,
+	inspectDirtyWorktreePaths,
+	readHeadSha,
+	readWorktreeRunMetadata,
+	type InspectRunSummary,
+} from "../kernel/inspect_projection";
+import type { RiskFloor } from "../kernel/risk_floor";
+import { WorktreeDelegationFenceError, type WorktreeDelegationSummary } from "../kernel/worktree_delegation";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 export interface KernelCommandResult {
@@ -57,6 +71,19 @@ export function journalFor(
 }
 
 export function sourceFailure(command: string, error: unknown): KernelExecution {
+	if (error instanceof WorktreeDelegationFenceError) {
+		return {
+			result: errorResult(error.code, error.message, 1),
+			journal: journalFor(
+				command,
+				null,
+				"rejected",
+				"source_invalid",
+				null,
+				"Repair or re-grant the worktree delegation lease from the host before retrying.",
+			),
+		};
+	}
 	const message = error instanceof Error ? error.message : String(error);
 	const code: JournalReasonCode = message.startsWith("source_missing:")
 		? "source_missing"
@@ -141,13 +168,96 @@ export function readWorkspaceOwner(root: string): string | null {
 export interface InspectTarget {
 	task_id: string | null;
 	run_id: string | null;
+	base_ref?: string | null;
 }
 
-export function runInspect(root: string, target: InspectTarget = { task_id: null, run_id: null }): KernelExecution {
+function summarizeInactiveRun(
+	root: string,
+	taskId: string | null,
+	runId: string | null,
+	floor: RiskFloor,
+): { run: InspectRunSummary | null; record: TaskRecordV3 | TaskRecord | null; extraUnmetReasons: string[] } {
+	const meta = readWorktreeRunMetadata(root, taskId, runId);
+	if (!meta) return { run: null, record: null, extraUnmetReasons: [] };
+	const record = meta.record;
+	const extraUnmetReasons: string[] = [];
+	const proofDiffHash = record?.attestations?.at(-1)?.diff_hash ?? null;
+	let changedPaths: string[] = [];
+	let proofValid = false;
+	if (meta.state === "done") {
+		try {
+			const evidence = readSettledRunEvidence(root, meta.task_id, meta.run_id);
+			proofValid = Boolean(evidence && evidence.lifecycle === "done" && evidence.proof.terminal_lifecycle === "done");
+			if (!proofValid) {
+				extraUnmetReasons.push("terminal_proof_invalid");
+			}
+		} catch {
+			extraUnmetReasons.push(meta.terminal_proof_json === null ? "terminal_proof_missing" : "terminal_proof_invalid");
+		}
+	}
+	const headSha = readHeadSha(root);
+	const dirty = inspectDirtyWorktreePaths(root);
+	let matchesCheckout = false;
+	const liveRecord = record && isLiveTaskRecordContract(record.contract) ? (record as TaskRecord) : null;
+	if (
+		proofValid &&
+		liveRecord &&
+		liveRecord.git_base_head &&
+		proofDiffHash !== null
+	) {
+		if (dirty.dirty) {
+			extraUnmetReasons.push(dirty.status_error ? "worktree_status_unreadable" : "dirty_working_tree");
+		} else if (!headSha) {
+			extraUnmetReasons.push("settled_proof_hash_mismatch");
+		} else {
+			try {
+				const commitIdentity = taskCommitRevisionIdentity(
+					root,
+					liveRecord.intent_snapshot.scope_hint,
+					liveRecord.git_base_head,
+					headSha,
+				);
+				changedPaths = commitIdentity.changed_paths;
+				if (commitIdentity.diff_hash === proofDiffHash) {
+					matchesCheckout = true;
+				} else {
+					extraUnmetReasons.push("settled_proof_hash_mismatch");
+				}
+			} catch {
+				extraUnmetReasons.push("settled_proof_hash_mismatch");
+			}
+		}
+	} else if (proofValid && liveRecord && proofDiffHash === null) {
+		extraUnmetReasons.push("settled_proof_hash_mismatch");
+	}
+	const riskClass = record?.intent_snapshot
+		? resolveProjectedRisk(record.intent_snapshot, changedPaths, floor)
+		: null;
+	const settled = meta.state === "done" && proofValid && matchesCheckout;
+	return {
+		run: {
+			task_id: meta.task_id,
+			run_id: meta.run_id,
+			status: meta.state,
+			settled,
+			risk_class: riskClass,
+			intent_hash: record?.intent_ref?.content_hash ?? meta.intent_content_hash ?? null,
+			head_sha: settled ? headSha : null,
+			diff_hash: proofDiffHash,
+			proof_ref: formatProofRef(root, meta.task_id, meta.run_id, meta.terminal_proof_json),
+			authority_source: extractAuthoritySource(record),
+		},
+		record,
+		extraUnmetReasons,
+	};
+}
+
+export function runInspect(root: string, target: InspectTarget = { task_id: null, run_id: null, base_ref: null }): KernelExecution {
 	try {
 		const layout = inspectStorageLayout(root);
 		const claim = readBackendClaim(root);
 		const workspace = readWorkspaceOwner(root);
+		const delegation = buildDelegationProjection(root);
 		const kernel = {
 			claim: claim
 				? {
@@ -158,6 +268,7 @@ export function runInspect(root: string, target: InspectTarget = { task_id: null
 			workspace: { current_working: workspace },
 		};
 		const floor = readRiskFloor(root);
+		const riskFloor = evaluateBaseRiskFloorCoverage(root, target.base_ref ?? null, floor);
 		const idleRisk = {
 			declared: null as TaskRisk | null,
 			resolved: null as TaskRisk | null,
@@ -172,13 +283,49 @@ export function runInspect(root: string, target: InspectTarget = { task_id: null
 		// A named task without an active claim, or an explicit run, reads settled
 		// audit evidence: read-only, lock-free, journal-free (BR-DEC-5).
 		if (target.task_id !== null && (target.run_id !== null || !claim || claim.task_id !== target.task_id))
-			return runInspectAudit(root, target.task_id, target.run_id, { layout, kernel, risk: idleRisk });
+			return runInspectAudit(root, target.task_id, target.run_id, {
+				layout,
+				kernel,
+				risk: idleRisk,
+				floor,
+				delegation,
+				riskFloor,
+			});
 		if (!claim || !ok || layout.layout !== "ready") {
+			const inactive = ok
+				? summarizeInactiveRun(root, target.task_id, target.run_id, floor)
+				: { run: null, record: null, extraUnmetReasons: [] };
+			const diagnostics = buildInspectDiagnostics({
+				delegation,
+				run: inactive.run,
+				record: inactive.record,
+				riskFloor,
+			});
+			const unmetReasons = [...new Set([...diagnostics.unmet_reasons, ...inactive.extraUnmetReasons])];
+			const feedback = unmetReasons.length > 0 && diagnostics.feedback
+				? { ...diagnostics.feedback, reasons: unmetReasons }
+				: unmetReasons.length > 0
+					? {
+							status: "rework_required" as const,
+							reasons: unmetReasons,
+							summary: `Unmet obligations: ${unmetReasons.join(", ")}`,
+							next_obligation: null,
+							scope_drift_paths: [],
+							failed_qa: [],
+							blocking_findings: [],
+							uncovered_paths: riskFloor.uncovered_paths,
+						}
+					: null;
 			return {
 				result: jsonResult({
 					contract: "assurance_kernel/inspect/v1",
 					layout,
 					kernel,
+					delegation,
+					run: inactive.run,
+					risk_floor: riskFloor,
+					unmet_reasons: unmetReasons,
+					feedback,
 					assurance: null,
 					risk: idleRisk,
 					unobservable: UNOBSERVABLE,
@@ -233,25 +380,77 @@ export function runInspect(root: string, target: InspectTarget = { task_id: null
 			return sourceFailure("inspect", error);
 		}
 		const workspaceState = readWorkspaceStateRaw(root);
-		let identity;
+		let identity: { diff_hash: string; changed_paths: string[] };
+		let outOfScopePaths: string[] = [];
+		let unstagedPaths: string[] = [];
 		try {
 			identity = taskDeliveryIdentity(root, record);
-		} catch (error) {
-			return sourceFailure("inspect", error);
+		} catch (deliveryError) {
+			try {
+				const fallback = taskStatusIdentity(root, record);
+				identity = fallback;
+				outOfScopePaths = fallback.out_of_scope_paths;
+				unstagedPaths = fallback.unstaged_scope_paths;
+				if (outOfScopePaths.length === 0 && unstagedPaths.length === 0) {
+					outOfScopePaths = [deliveryError instanceof Error ? deliveryError.message : String(deliveryError)];
+				}
+			} catch {
+				return sourceFailure("inspect", deliveryError);
+			}
 		}
 		const diffHash = identity.diff_hash;
 		const changedPaths = identity.changed_paths;
+		const outsideIntentScope = changedPaths.filter(
+			(p) => !isNonDeliveryPath(p) && !taskPathMatchesScope(p, intent.scope_hint),
+		);
+		if (outsideIntentScope.length > 0) {
+			outOfScopePaths = [...new Set([...outOfScopePaths, ...outsideIntentScope])].sort();
+		}
 		const decision = projectTask(intent, record, diffHash, record.intent_ref.content_hash, changedPaths, floor);
 		const openUserDecisions = record.findings.filter(
 			(finding) => finding.kind === "unresolved_user_decision" && finding.status === "open",
 		);
 		const openUserDecisionCount = openUserDecisions.length;
 		const resolved = resolveProjectedRisk(intent, changedPaths, floor);
+		const activeMeta = readWorktreeRunMetadata(root, claim.task_id, null);
+		const activeRunSummary: InspectRunSummary = {
+			task_id: claim.task_id,
+			run_id: activeMeta?.run_id ?? (localRunId(root, claim.task_id) ?? claim.task_id),
+			status: record.lifecycle,
+			settled: false,
+			risk_class: resolved,
+			intent_hash: record.intent_ref.content_hash,
+			head_sha: readHeadSha(root),
+			diff_hash: diffHash,
+			proof_ref: null,
+			authority_source: extractAuthoritySource(record),
+		};
+		const diagnostics = buildInspectDiagnostics({
+			delegation,
+			run: activeRunSummary,
+			record,
+			riskFloor,
+			nextObligation: decision.next_obligation,
+			missingAcceptanceIds: decision.missing_acceptance_ids,
+			missingApprovalKinds: decision.missing_approval_kinds,
+			staleAttestationIds: decision.stale_attestation_ids,
+			blockingFindingIds: decision.blocking_finding_ids,
+			replanRequiredIds: decision.replan_required_ids,
+			independenceViolations: decision.independence_violations,
+			openUserDecisionCount,
+			outOfScopePaths,
+			unstagedPaths,
+		});
 		return {
 			result: jsonResult({
 				contract: "assurance_kernel/inspect/v1",
 				layout,
 				kernel,
+				delegation,
+				run: activeRunSummary,
+				risk_floor: riskFloor,
+				unmet_reasons: diagnostics.unmet_reasons,
+				feedback: diagnostics.feedback,
 				assurance: {
 					contract: "assurance_kernel/assurance_projection/v1",
 					task_id: claim.task_id,
@@ -323,12 +522,22 @@ export function runInspectAudit(
 	root: string,
 	taskId: string,
 	explicitRunId: string | null,
-	base: { layout: unknown; kernel: unknown; risk: unknown },
+	base: {
+		layout: unknown;
+		kernel: unknown;
+		risk: unknown;
+		floor?: RiskFloor;
+		delegation?: WorktreeDelegationSummary;
+		riskFloor?: ReturnType<typeof evaluateBaseRiskFloorCoverage>;
+	},
 ): KernelExecution {
 	const failure = (code: string, message: string): KernelExecution => ({
 		result: errorResult(code, message, 1),
 		journal: journalFor("inspect", null, "rejected", "source_invalid", taskId, null),
 	});
+	const floor = base.floor ?? readRiskFloor(root);
+	const delegation = base.delegation ?? buildDelegationProjection(root);
+	const riskFloor = base.riskFloor ?? evaluateBaseRiskFloorCoverage(root, null, floor);
 	let runId = explicitRunId;
 	if (runId === null) {
 		try {
@@ -348,12 +557,50 @@ export function runInspectAudit(
 		const recordPath = runId !== null ? auditRunRecordPath(taskId, runId) : auditEvidencePaths(root, taskId).record;
 		const auditDir = dirname(recordPath);
 		const dirName = auditDir.slice(auditDir.lastIndexOf("/") + 1);
-		const record = pair.record as { lifecycle?: string; phase?: string; intent_ref?: { content_hash?: string }; confirmation_source?: string };
+		const record = pair.record as {
+			lifecycle?: string;
+			phase?: string;
+			intent_ref?: { content_hash?: string };
+			confirmation_source?: string;
+			authority_source?: string;
+			intent_snapshot?: TaskIntentV1;
+			attestations?: Array<{ diff_hash?: string }>;
+		};
+		const resolvedRunId = runId ?? (RUN_ID_PATTERN.test(dirName) ? dirName : null);
+		const lifecycle = record.lifecycle ?? record.phase ?? null;
+		const terminalProofPath = existsSync(resolve(root, `${auditDir}/terminal-proof.json`))
+			? `${auditDir}/terminal-proof.json`
+			: existsSync(resolve(root, `${auditDir}/proof.json`))
+				? `${auditDir}/proof.json`
+				: null;
+		const runSummary: InspectRunSummary = {
+			task_id: taskId,
+			run_id: resolvedRunId ?? taskId,
+			status: lifecycle ?? "unknown",
+			settled: lifecycle === "done" && pair.proof.terminal_lifecycle === "done",
+			risk_class: record.intent_snapshot ? resolveProjectedRisk(record.intent_snapshot, [], floor) : null,
+			intent_hash: record.intent_ref?.content_hash ?? null,
+			head_sha: null,
+			diff_hash: record.attestations?.at(-1)?.diff_hash ?? null,
+			proof_ref: terminalProofPath,
+			authority_source: record.authority_source ?? record.confirmation_source ?? null,
+		};
+		const diagnostics = buildInspectDiagnostics({
+			delegation,
+			run: runSummary,
+			record: pair.record as TaskRecordV3 | TaskRecord,
+			riskFloor,
+		});
 		return {
 			result: jsonResult({
 				contract: "assurance_kernel/inspect/v1",
 				layout: base.layout,
 				kernel: base.kernel,
+				delegation,
+				run: runSummary,
+				risk_floor: riskFloor,
+				unmet_reasons: diagnostics.unmet_reasons,
+				feedback: diagnostics.feedback,
 				assurance: null,
 				risk: base.risk,
 				unobservable: UNOBSERVABLE,
@@ -361,12 +608,13 @@ export function runInspectAudit(
 					valid: true,
 					source: "git",
 					task_id: taskId,
-					run_id: runId ?? (RUN_ID_PATTERN.test(dirName) ? dirName : null),
-					lifecycle: record.lifecycle ?? record.phase ?? null,
+					run_id: resolvedRunId,
+					lifecycle,
 					audit_dir: auditDir,
 					intent_content_hash: record.intent_ref?.content_hash ?? null,
 					final_record_hash: pair.proof.final_record_hash,
 					confirmation_source: record.confirmation_source ?? null,
+					authority_source: record.authority_source ?? record.confirmation_source ?? null,
 				},
 			}),
 			journal: journalFor("inspect", null, "ok", "command_ok", taskId, null),
@@ -380,12 +628,41 @@ export function runInspectAudit(
 		return failure("task_audit_invalid", error instanceof Error ? error.message : String(error));
 	}
 	if (!settled) return failure("task_audit_missing", `no settled audit evidence for task ${taskId}`);
-	const record = settled.record as { intent_ref?: { content_hash?: string }; confirmation_source?: string };
+	const record = settled.record as {
+		intent_ref?: { content_hash?: string };
+		confirmation_source?: string;
+		authority_source?: string;
+		intent_snapshot?: TaskIntentV1;
+		attestations?: Array<{ diff_hash?: string }>;
+	};
+	const settledRunSummary: InspectRunSummary = {
+		task_id: taskId,
+		run_id: settled.run_id,
+		status: settled.lifecycle,
+		settled: settled.lifecycle === "done" && settled.proof.terminal_lifecycle === "done",
+		risk_class: record.intent_snapshot ? resolveProjectedRisk(record.intent_snapshot, [], floor) : null,
+		intent_hash: record.intent_ref?.content_hash ?? null,
+		head_sha: null,
+		diff_hash: record.attestations?.at(-1)?.diff_hash ?? null,
+		proof_ref: formatProofRef(root, taskId, settled.run_id, settled.proof_json),
+		authority_source: record.authority_source ?? record.confirmation_source ?? null,
+	};
+	const settledDiagnostics = buildInspectDiagnostics({
+		delegation,
+		run: settledRunSummary,
+		record: settled.record,
+		riskFloor,
+	});
 	return {
 		result: jsonResult({
 			contract: "assurance_kernel/inspect/v1",
 			layout: base.layout,
 			kernel: base.kernel,
+			delegation,
+			run: settledRunSummary,
+			risk_floor: riskFloor,
+			unmet_reasons: settledDiagnostics.unmet_reasons,
+			feedback: settledDiagnostics.feedback,
 			assurance: null,
 			risk: base.risk,
 			unobservable: UNOBSERVABLE,
@@ -399,6 +676,7 @@ export function runInspectAudit(
 				intent_content_hash: record.intent_ref?.content_hash ?? null,
 				final_record_hash: settled.proof.final_record_hash,
 				confirmation_source: record.confirmation_source ?? null,
+				authority_source: record.authority_source ?? record.confirmation_source ?? null,
 			},
 		}),
 		journal: journalFor("inspect", null, "ok", "command_ok", taskId, null),

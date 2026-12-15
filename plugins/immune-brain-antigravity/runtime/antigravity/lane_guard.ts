@@ -38,6 +38,13 @@ import {
 } from "../host-core/private_file";
 import { readTaskTombstone } from "../kernel/backend_claim";
 import { readTaskRecordRaw } from "../kernel/storage";
+import {
+	detectBlockedPushCommand,
+	detectSelfGrantCommand,
+	extractShellCommandsFromToolArgs,
+	hasActiveWorktreeDelegation,
+	WorktreeDelegationFenceError,
+} from "../kernel/worktree_delegation";
 import { normalizeInitiativeSlug } from "../local_initiative";
 import { PAUSED_GATE_GUIDANCE, resumeSuspendedRun } from "../host-core/run_continuation_session";
 import { AntigravityRuntime } from "./kernel_ports";
@@ -113,7 +120,7 @@ interface SerialGrantCache {
 	workspace: string;
 	initiative_slug: string;
 	plan_digest: string;
-	queue: Array<{ taskId: string; sliceId: string; risk: "routine" | "material" }>;
+	queue: Array<{ taskId: string; sliceId: string; risk: "routine" | "material" | "critical" }>;
 }
 
 export interface PhaseEntryLocations {
@@ -617,9 +624,31 @@ function evaluatePreToolUseSync(
 ): SyncPreToolUseEvaluation {
 	const toolName = payload.toolCall.name;
 	const cwd = payload.workspacePaths?.[0] ?? process.cwd();
-
 	const call = extractPrivilegedCall(toolName, payload.toolCall.args ?? {});
 	if (!call) {
+		const commands = extractShellCommandsFromToolArgs(payload.toolCall.args);
+		for (const command of commands) {
+			const selfGrantReason = detectSelfGrantCommand(command);
+			if (selfGrantReason) {
+				return {
+					done: true,
+					result: {
+						decision: "deny",
+						reason: selfGrantReason,
+					},
+				};
+			}
+			const pushBlockedReason = detectBlockedPushCommand(command, cwd);
+			if (pushBlockedReason) {
+				return {
+					done: true,
+					result: {
+						decision: "deny",
+						reason: pushBlockedReason,
+					},
+				};
+			}
+		}
 		return { done: true, result: { decision: "allow" } };
 	}
 
@@ -739,6 +768,17 @@ async function prepareEnrollConfirmation(
 ): Promise<PreToolUseHookDecision> {
 	const { call, cwd, root, stepIdx, admissionId } = sync;
 	if ("native_decision" in call.opArgs || "entry_token" in call.opArgs) return { decision: "allow" };
+	try {
+		if (hasActiveWorktreeDelegation(cwd)) return { decision: "allow" };
+	} catch (error) {
+		return {
+			decision: "deny",
+			reason:
+				error instanceof WorktreeDelegationFenceError
+					? `${error.code}: ${error.message}`
+					: `delegation_read_failed: ${error instanceof Error ? error.message : String(error)}`,
+		};
+	}
 	const rawTaskId = typeof call.opArgs.task_id === "string" ? call.opArgs.task_id.trim() : "";
 	let initiativeSlug: string | undefined;
 	if (typeof call.opArgs.initiative_slug === "string" && call.opArgs.initiative_slug.trim()) {

@@ -45,6 +45,7 @@ own routes instead of these stages.
 - settlement design: [Settlement-Design Contract](../../dist/draw-up.md#settlement-design-contract)
 - retirement design: [Retirement Completion Contract](../../dist/draw-up.md#retirement-completion-contract)
 - optional research dispatch: [Research Dispatch](../../dist/draw-up.md#research-dispatch)
+- unattended worktree draw-up to drive chaining: [Unattended Worktree Chaining](../../dist/draw-up.md#unattended-worktree-chaining)
 
 A Spec with external input declares its threat model and supported environment,
 acceptance enumerates concrete negative cases rather than absolute

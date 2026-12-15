@@ -162,7 +162,16 @@ commit.
 
    Group `UNCLASSIFIED` files.
 
-9. **Gate mutation.** `audit` mode stops after the manifest. Mutation mode
+9. **Gate mutation.** `audit` mode stops after the manifest. In unattended
+   sandbox single-round mode (when `imm-kernel inspect --json` reports an active
+   `delegation.unattended: true` worktree lease or the caller explicitly declares
+   isolated-branch Draft-PR unattended mode on a non-default branch, never on
+   `main` or `master`), do NOT stop for literal-user manifest approval: select
+   only high-confidence safe entries and continue immediately in the same round
+   from audit -> apply high-confidence safe entries (Step 10) -> verify -> local
+   commit (Step 11 and
+   [Unattended Sandbox Single-Round Mode](#unattended-sandbox-single-round-mode)).
+   Otherwise (interactive mode without an active unattended lease), Mutation mode
    also stops until the literal user approves exact manifest entries (for
    example, "all recommendations except 4 and 7"). Broad approval such as
    "clean up the tests" is insufficient. Interruption starts a fresh scan; no
@@ -213,7 +222,14 @@ changed, never as a blanket refresh.
       for the baseline's source files. Any decrease blocks the run: name the
       responsible entry and leave the diff for the user. Report coverage as
       unavailable rather than inferring it.
-    - This Skill does not commit.
+    - When running in unattended sandbox single-round mode (active
+      `delegation.unattended: true` lease or explicit isolated-branch Draft-PR
+      unattended mode on a non-default branch), create one single clean local
+      commit on the isolated branch after verification passes so the Draft PR
+      diff serves as the hash-bound review manifest, while honoring
+      `delegation.no_push` (never `git push`) and `delegation.no_tracker` (never
+      write to remote GitHub Issues or PRs).
+    - Otherwise (interactive mode), This Skill does not commit.
     - Report only these sections:
       - `Changed` (with entry IDs);
       - `Deleted` (each with its retirement proof, or its surviving owner and
@@ -231,3 +247,26 @@ changed, never as a blanket refresh.
 Git history is the archive for removed tests. Every `DELETE` entry reports
 `Recovery: git log -- <path>`. Untracked, dirty, baseline-failing, or non-Git
 candidates are never mutated.
+
+## Unattended Sandbox Single-Round Mode
+
+When `imm-kernel inspect --json` reports an active `delegation.unattended: true`
+worktree lease — or when the caller's instruction explicitly declares
+isolated-branch Draft-PR unattended mode on a non-default branch (never on
+`main` or `master`) — run one uninterrupted round without halting for a
+manifest approval hash:
+
+1. Establish the clean baseline and select only high-confidence cleanup
+   candidates (`MERGE`, `PARAMETERIZE`, `EXTRACT_HELPER`, `DERIVE_FROM_SOURCE`,
+   or proven-retired `DELETE`) inside the Mutation Envelope without weakening
+   any live assertion or touching production source.
+2. Apply each high-confidence entry and verify its focused tests immediately,
+   preserving the entire baseline pass set and line coverage plus
+   `git diff --check`.
+3. Create a single clean local commit on the isolated branch so the resulting
+   Draft PR diff serves as the hash-bound human review manifest; honor
+   `delegation.no_push` (never `git push`) and `delegation.no_tracker` (never
+   write to remote GitHub Issues or PRs).
+4. When neither an active lease nor explicit isolated-branch Draft-PR
+   unattended mode is declared, keep the default two-step hash-bound manifest
+   approval gate with no commit.

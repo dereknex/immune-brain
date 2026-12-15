@@ -310,6 +310,16 @@ function writeMeta(db: DatabaseSync, key: string, value: string): void {
 	).run(key, value);
 }
 
+/** Read a typed metadata value from store_meta inside a Kernel store transaction/read. */
+export function readStoreMetaKey(db: DatabaseSync, key: string): string | null {
+	return readMeta(db, key);
+}
+
+/** Write a metadata value into store_meta inside a Kernel store transaction. */
+export function writeStoreMetaKey(db: DatabaseSync, key: string, value: string): void {
+	writeMeta(db, key, value);
+}
+
 function applyPragmas(db: DatabaseSync, busyTimeoutMs: number, writable: boolean): void {
 	// Read-only accessors must not switch journal mode or checkpoint: a read
 	// never changes the store bytes it observes.
@@ -824,6 +834,16 @@ export function listTerminalRunRows(db: DatabaseSync): KernelRunRow[] {
 		)
 		.all() as Array<Record<string, unknown>>;
 	return rows.map(mapRunRow);
+}
+
+/** Return the most recently updated run row in this store, or null if empty. */
+export function readLatestRunRow(db: DatabaseSync): KernelRunRow | null {
+	const row = db
+		.prepare(
+			"SELECT * FROM runs ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+		)
+		.get() as Record<string, unknown> | undefined;
+	return row ? mapRunRow(row) : null;
 }
 
 export function insertRunRow(db: DatabaseSync, run: KernelRunInsert): KernelRunRow {

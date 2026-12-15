@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { assertNoTouch } from "./no_touch";
+import { isLiveTaskRecordContract } from "./kernel/types";
 
 export interface GitWorkspaceSnapshot {
 	kind: "git-workspace-v1";
@@ -45,7 +46,7 @@ function isDeliveryAttachment(path: string): boolean {
 	return path === ".imm/audit" || path.startsWith(".imm/audit/");
 }
 
-function isNonDeliveryPath(path: string): boolean {
+export function isNonDeliveryPath(path: string): boolean {
 	return isDeliveryAttachment(path) || isRuntimeAuthorityPath(path);
 }
 
@@ -461,7 +462,7 @@ function headEntry(root: string, head: string, path: string): GitTreeEntry | nul
 	);
 }
 
-function taskPathMatchesScope(path: string, scope: string[]): boolean {
+export function taskPathMatchesScope(path: string, scope: string[]): boolean {
 	return scope.some((scopePath) => pathMatchesScope(path, scopePath));
 }
 
@@ -844,8 +845,9 @@ export function taskDeliveryIdentity(
 		...decodeNullPaths(gitBytes(projectRoot, ["diff", "--no-renames", "--name-only", "-z", base, "--"]), "no-touch working paths"),
 	])];
 	assertNoTouch(changed);
-	if (record.contract === "assurance_kernel/task_record/v4") {
-		if (!record.git_base_head) throw new Error("TaskRecord v4 is missing git_base_head");
+	if (isLiveTaskRecordContract(record.contract)) {
+		const label = record.contract === "assurance_kernel/task_record/v5" ? "TaskRecord v5" : "TaskRecord v4";
+		if (!record.git_base_head) throw new Error(`${label} is missing git_base_head`);
 		return taskRevisionIdentity(
 			projectRoot,
 			record.intent_snapshot.scope_hint,
@@ -870,8 +872,9 @@ export function taskStatusIdentity(
 	const unstaged: string[] = [];
 	const outOfScope: string[] = [];
 	const scope = record.intent_snapshot.scope_hint;
-	if (record.contract === "assurance_kernel/task_record/v4") {
-		if (!record.git_base_head) throw new Error("TaskRecord v4 is missing git_base_head");
+	if (isLiveTaskRecordContract(record.contract)) {
+		const label = record.contract === "assurance_kernel/task_record/v5" ? "TaskRecord v5" : "TaskRecord v4";
+		if (!record.git_base_head) throw new Error(`${label} is missing git_base_head`);
 		const snapshot = captureGitTaskRevisionSnapshot(projectRoot, scope, record.git_base_head, record.task_id, unstaged, outOfScope);
 		return {
 			diff_hash: hashTaskSnapshot(snapshot),

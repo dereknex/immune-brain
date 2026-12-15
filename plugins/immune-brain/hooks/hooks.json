@@ -3,7 +3,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Skill|Agent|mcp__.*immune-brain.*__.*",
+        "matcher": "Bash|Skill|Agent|mcp__.*immune-brain.*__.*",
         "hooks": [
           {
             "type": "command",

@@ -16,14 +16,15 @@ export type TaskRisk = (typeof TASK_RISKS)[number];
  * states the configuration enables it. ADR 0043 retired the Loop daemon's
  * unattended `tracker_approval` and `policy_auto` sources.
  */
-export const ENROLLMENT_CONFIRMATION_SOURCES = ["user_session", "external_approval"] as const;
+export const ENROLLMENT_CONFIRMATION_SOURCES = ["user_session", "external_approval", "delegated_worktree"] as const;
 export type EnrollmentConfirmationSource = (typeof ENROLLMENT_CONFIRMATION_SOURCES)[number];
+export const V4_RECORDED_ENROLLMENT_CONFIRMATION_SOURCES = ["user_session", "external_approval", "tracker_approval", "policy_auto"] as const;
+export type V4RecordedEnrollmentConfirmationSource = (typeof V4_RECORDED_ENROLLMENT_CONFIRMATION_SOURCES)[number];
 /**
- * The sources a TaskRecord may carry: a record settled before ADR 0043 can still
- * name a retired unattended source, so reading it stays tolerant. No Enrollment
- * writes one any more.
+ * The sources a TaskRecord may carry: v4 permits interactive and legacy pre-ADR-0043
+ * sources, while v5 adds worktree-level `delegated_worktree`.
  */
-export const RECORDED_ENROLLMENT_CONFIRMATION_SOURCES = ["user_session", "external_approval", "tracker_approval", "policy_auto"] as const;
+export const RECORDED_ENROLLMENT_CONFIRMATION_SOURCES = ["user_session", "external_approval", "delegated_worktree", "tracker_approval", "policy_auto"] as const;
 export type RecordedEnrollmentConfirmationSource = (typeof RECORDED_ENROLLMENT_CONFIRMATION_SOURCES)[number];
 
 export type EvidenceStatus = "passed" | "failed" | "blocked";
@@ -152,6 +153,13 @@ export const TASK_INTENT_CONTRACT_V1 = "assurance_kernel/task_intent/v1" as cons
 export const TASK_RECORD_CONTRACT_V2 = "assurance_kernel/task_record/v2" as const;
 export const TASK_RECORD_CONTRACT_V3 = "assurance_kernel/task_record/v3" as const;
 export const TASK_RECORD_CONTRACT_V4 = "assurance_kernel/task_record/v4" as const;
+export const TASK_RECORD_CONTRACT_V5 = "assurance_kernel/task_record/v5" as const;
+
+export function isLiveTaskRecordContract(
+	contract: unknown,
+): contract is typeof TASK_RECORD_CONTRACT_V4 | typeof TASK_RECORD_CONTRACT_V5 {
+	return contract === TASK_RECORD_CONTRACT_V4 || contract === TASK_RECORD_CONTRACT_V5;
+}
 /** Read-only: v1 identities persist in history written before #565. */
 export const REVIEW_REVISION_IDENTITY_CONTRACT_V1 =
 	"assurance_kernel/review_revision_identity/v1" as const;
@@ -347,7 +355,18 @@ export interface TaskRecordV4 extends Omit<TaskRecordV3, "contract"> {
 	 * interactive `user_session` default, so every record written before the
 	 * unattended sources existed stays byte-identical.
 	 */
+	confirmation_source?: V4RecordedEnrollmentConfirmationSource;
+}
+
+/**
+ * TaskRecord v5 extends v4 for worktree-delegated runs (`authority_source: "delegated_worktree"`).
+ * Per ADR 0029, changing persisted authority meaning bumps the record contract ID so
+ * strict v4 readers reject delegated records instead of misinterpreting them.
+ */
+export interface TaskRecordV5 extends Omit<TaskRecordV4, "contract" | "confirmation_source"> {
+	contract: typeof TASK_RECORD_CONTRACT_V5;
 	confirmation_source?: RecordedEnrollmentConfirmationSource;
+	authority_source: RecordedEnrollmentConfirmationSource;
 }
 
 /**
@@ -367,7 +386,7 @@ export interface ResidualRiskAcceptanceV1 {
 }
 
 /** The live record shape every Kernel owner passes around. The v3 drain window is closed: `TaskRecordV2`/`TaskRecordV3` remain only as the frozen historical shapes `readAuditTaskPair` reads from `.imm/audit/`. */
-export type TaskRecord = TaskRecordV4;
+export type TaskRecord = TaskRecordV4 | TaskRecordV5;
 
 export interface TaskProjectionV3 extends CompletionDecision {
 	contract: "assurance_kernel/projection/v3";

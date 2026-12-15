@@ -87,7 +87,15 @@ no persistent report, and no automatic commit.
    candidate hash. Group `UNCLASSIFIED` files; do not interrogate the user
    file by file.
 
-8. **Gate mutation.** `audit` mode stops after the manifest. Mutation mode
+8. **Gate mutation.** `audit` mode stops after the manifest. In unattended sandbox
+   single-round mode (when `imm-kernel inspect --json` reports an active
+   `delegation.unattended: true` worktree lease or the caller explicitly declares
+   isolated-branch Draft-PR unattended mode on a non-default branch, never on
+   `main` or `master`), do NOT stop for literal-user manifest approval: continue
+   immediately in the same round from audit -> apply high-confidence safe
+   entries (Step 9) -> verify -> local commit (Step 10 and
+   [Unattended Sandbox Single-Round Mode](#unattended-sandbox-single-round-mode)).
+   Otherwise (interactive mode without an active unattended lease), Mutation mode
    also stops until the literal user approves exact manifest entries (for
    example, "all recommendations except 4 and 7"). Broad approval such as
    "clean stale docs" is insufficient. Interruption starts a fresh scan; no
@@ -107,9 +115,16 @@ no persistent report, and no automatic commit.
 
 10. **Verify and report.** Re-scan residual names and paths, current local
     links on current documentation, source/generated parity, existing documentation contract tests,
-    and `git diff --check`. This Skill does not execute arbitrary documented
-    commands or the full business suite unless touched executable metadata
-    requires a focused check. This Skill does not commit. Report only `Deleted`, `Edited`, `Blocked`,
+    and `git diff --check`. When running in unattended sandbox single-round mode
+    (active `delegation.unattended: true` lease or explicit isolated-branch
+    Draft-PR unattended mode on a non-default branch), create one single clean
+    local commit on the isolated branch after verification passes so the Draft PR
+    diff acts as the hash-bound review manifest, while honoring
+    `delegation.no_push` (never `git push`) and `delegation.no_tracker` (never
+    write to remote GitHub Issues or PRs). Otherwise (interactive mode), This
+    Skill does not execute arbitrary documented commands or the full business
+    suite unless touched executable metadata requires a focused check, and This
+    Skill does not commit. Report only `Deleted`, `Edited`, `Blocked`,
     `Unverified`, `Historical Git-only references`, `Verification`, and
     `Recovery: git log -- <path>`.
 
@@ -142,3 +157,25 @@ Git history is the archive for obsolete non-authority documentation. Every
 `DELETE` entry reports `Recovery: git log -- <path>` so the user can restore
 content from history. Untracked, dirty, or non-Git candidates are never
 deleted.
+
+## Unattended Sandbox Single-Round Mode
+
+When `imm-kernel inspect --json` reports an active `delegation.unattended: true`
+worktree lease — or when the caller's instruction explicitly declares
+isolated-branch Draft-PR unattended mode on a non-default branch (never on
+`main` or `master`) — run one uninterrupted round without halting for a
+manifest approval hash:
+
+1. Run the read-only inventory and select only high-confidence obsolete
+   non-authority documentation edits/deletions with clear evidence inside the
+   Mutation Envelope (authority artifacts and active specs/intents remain
+   strictly excluded).
+2. Apply those high-confidence changes and re-run affected link/doc/contract
+   verification checks plus `git diff --check`.
+3. Create a single clean local commit on the isolated branch so the resulting
+   Draft PR diff serves as the hash-bound human review manifest; honor
+   `delegation.no_push` (never `git push`) and `delegation.no_tracker` (never
+   write to remote GitHub Issues or PRs).
+4. When neither an active lease nor explicit isolated-branch Draft-PR
+   unattended mode is declared, keep the default two-step hash-bound manifest
+   approval gate with no commit.

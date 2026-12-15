@@ -39,6 +39,7 @@ import { inspectStorageLayout, listLocalCandidateIntents, statusLayoutPreflight 
 import { writeSlotResult } from "../session_result_slot";
 import { watchBundleIdentity, type BundleIdentityWatch } from "../plugin_source_skew";
 import { parseReworkChoice, reworkExitLines, type ReworkChoice } from "../kernel/assurance_projection";
+import { markInSessionAgentHostProcess } from "../kernel/worktree_delegation";
 
 export const MCP_PROTOCOL_VERSION = "2025-06-18";
 
@@ -219,7 +220,7 @@ export function listMcpTools() {
 			type: "object",
 			properties: {
 				...(tool.name === "submit_session_result" ? {} : { task_id: { type: "string" } }),
-				...(tool.name === "enroll" ? { initiative_slug: { type: "string" } } : {}),
+				...(tool.name === "enroll" ? { initiative_slug: { type: "string" }, intent: { type: "object" } } : {}),
 				...(tool.name === "submit_session_result" ? { slot_id: { type: "string" }, result: { type: "string" } } : {}),
 				...(tool.name === "approve_breaking_intent_revision" || tool.name === "revise_intent" ? { next_intent: NEXT_INTENT_SCHEMA } : {}),
 				...(tool.name === "stop" || tool.name === "request_authorization" ? { reason: { type: "string" } } : {}),
@@ -598,7 +599,14 @@ export function createMcpRuntime(profile: McpHostProfile, options: McpRuntimeOpt
 				const rawTaskId = typeof args.task_id === "string" ? args.task_id.trim() : "";
 				const taskId = rawTaskId || (initiativeSlug ? await runtime.resolveInitiativeFirstTaskId(initiativeSlug) : "");
 				if (!taskId) throw new Error("task_id or initiative_slug is required");
-				return runtime.enroll(taskId, gatedToolMeta(name, taskId, workspace, { ...meta, ...(initiativeSlug ? { initiativeSlug } : {}) }));
+				return runtime.enroll(
+					taskId,
+					gatedToolMeta(name, taskId, workspace, {
+						...meta,
+						...(initiativeSlug ? { initiativeSlug } : {}),
+						...(args.intent !== undefined ? { inlineIntent: args.intent } : {}),
+					}),
+				);
 			}
 			const taskId = String(args.task_id ?? "");
 			if (!taskId) throw new Error("task_id is required");
@@ -950,6 +958,7 @@ export interface ServeStdioOptions extends McpRuntimeOptions {
 }
 
 export async function serveStdio(profile: McpHostProfile, options: ServeStdioOptions = {}): Promise<void> {
+	markInSessionAgentHostProcess(`mcp_stdio:${profile.serverInfo.name}`);
 	const { input = stdin, output = stdout, runtime, exit = (code: number) => { process.exit(code); }, ...runtimeOptions } = options;
 	const mcp = runtime ?? createMcpRuntime(profile, { cwd: process.cwd(), ...runtimeOptions });
 	let buffer = Buffer.alloc(0);

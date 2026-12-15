@@ -507,3 +507,30 @@ then enter `drive` again.
 For failures, name the cause, stages already committed, the safe retry boundary,
 and exactly one next action. Distinguish user approval from environment repair
 and runtime failure. Do not ask the user to manually switch internal roles.
+
+## Unattended Worktree Delegation
+
+When `imm-kernel inspect --json` reports `delegation.unattended: true` (a lease
+granted externally by the host via `imm-kernel grant-worktree --unattended`),
+`drive` operates in non-blocking unattended sandbox mode on the isolated worktree:
+
+- **Zero-prompt Enrollment**: `enroll` authorizes `routine`, `material`, and
+  `critical` TaskIntents automatically as `assurance_kernel/task_record/v5`
+  with `authority_source: "delegated_worktree"` (and
+  `confirmation_source: "delegated_worktree"`) without opening interactive
+  MCP elicitation or terminal selector prompts.
+- **Single-round inline TaskIntent**: When no pre-drafted `docs/plans/*.intent.json`
+  or `docs/specs/*.spec.md` exists, build an inline lightweight `TaskIntent` (via
+  `enroll` with `intent` or `imm-kernel intent author --local --stdin --json`),
+  atomically persisted in git-ignored `.imm/state/intents/<task-id>.intent.json`
+  only after preflight and confirmation succeed, plus `.imm/state/kernel.sqlite`
+  (`intent_snapshot`), without forcing git-tracked `docs/specs/*.spec.md` creation.
+- **Full Kernel gates preserved**: `TaskIntent` scope lock, contract-drift checks,
+  deterministic QA raw exit codes, isolated Reviewer signature, and pre-complete
+  clean-worktree local settle commit (with repo hooks suppressed so hooks cannot
+  bypass `--no-push`/`--no-tracker`, plus byte-exact tree guard verification, and
+  `audit_export: "local"`) remain 100% enforced.
+- **Side-effect fences**: Honor `delegation.no_push` (local settle commits only,
+  zero `git push`) and `delegation.no_tracker` (zero remote GitHub Issue or PR
+  write-back). Agents must never invoke `imm-kernel grant-worktree`; leases are
+  bound to the granting branch and re-validated on every read.

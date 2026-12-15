@@ -142,6 +142,7 @@ describe("claude host package", () => {
       "Skill",
       "mcp__plugin_immune-brain_immune-brain__enroll",
       "Agent",
+      "Bash",
       "mcp__plugin_immune-brain_immune-brain__status",
       "mcp__plugin_immune-brain_immune-brain__advance_assurance",
     ]) expect({ tool, routed: routed(tool) }).toEqual({ tool, routed: true });
@@ -150,7 +151,6 @@ describe("claude host package", () => {
       // The Lane edit guard retired with the batch (retire-unattended-batch), so file edits are not routed.
       "Edit",
       "Write",
-      "Bash",
     ]) expect({ tool, routed: routed(tool) }).toEqual({ tool, routed: false });
     // The entry itself is recorded from every literal prompt.
     expect(manifest.hooks.UserPromptSubmit.some((entry) => entry.matcher === undefined && entry.hooks.some((hook) => hook.command === HOOK))).toBe(true);

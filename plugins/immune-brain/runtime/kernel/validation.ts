@@ -1,9 +1,12 @@
 import {
 	RECORDED_ENROLLMENT_CONFIRMATION_SOURCES,
+	V4_RECORDED_ENROLLMENT_CONFIRMATION_SOURCES,
+	isLiveTaskRecordContract,
 	TASK_ARTIFACT_STATES,
 	TASK_LIFECYCLES,
 	TASK_RECORD_CONTRACT_V3,
 	TASK_RECORD_CONTRACT_V4,
+	TASK_RECORD_CONTRACT_V5,
 	REVIEW_REVISION_IDENTITY_CONTRACT,
 	type ApprovalAuthorityRole,
 	type ApprovalKind,
@@ -30,6 +33,7 @@ import {
 	type TaskRecord,
 	type TaskRecordV3,
 	type TaskRecordV4,
+	type TaskRecordV5,
 } from "./types";
 import { canonicalIntentHash, LOCAL_INTENT_SIDECAR_RELATIVE_PREFIX, parseTaskIntentV1 } from "./intent";
 import { refutationIdentity, refutationIsLive, anchorForEvidence, isFreshPassingQaAttestation } from "./refutation";
@@ -657,17 +661,23 @@ function parseResidualRiskAcceptance(
 	};
 }
 
-export function parseTaskRecordAtVersion(raw: unknown, version: 3 | 4): TaskRecordV3 | TaskRecordV4 {
+export function parseTaskRecordAtVersion(raw: unknown, version: 3 | 4 | 5): TaskRecordV3 | TaskRecordV4 | TaskRecordV5 {
 	const violations: string[] = [];
 	const value = objectAt(raw, "record", violations);
+	const isLive = version === 4 || version === 5;
 	rejectUnknown(
 		value,
 		["contract", "task_id", "intent_snapshot", "intent_ref", "lifecycle", "artifact_state", "baseline", "attestations", "findings", "history",
-			...(version === 4 ? ["git_base_head", "review_round_budget_extension", "residual_risk_acceptance", "confirmation_source"] : [])],
+			...(version === 4 ? ["git_base_head", "review_round_budget_extension", "residual_risk_acceptance", "confirmation_source"] : []),
+			...(version === 5 ? ["git_base_head", "review_round_budget_extension", "residual_risk_acceptance", "confirmation_source", "authority_source"] : [])],
 		"record",
 		violations,
 	);
-	const expectedContract = version === 4 ? TASK_RECORD_CONTRACT_V4 : TASK_RECORD_CONTRACT_V3;
+	const expectedContract = version === 5
+		? TASK_RECORD_CONTRACT_V5
+		: version === 4
+			? TASK_RECORD_CONTRACT_V4
+			: TASK_RECORD_CONTRACT_V3;
 	if (value.contract !== expectedContract)
 		violations.push(`contract must equal ${expectedContract}`);
 
@@ -705,7 +715,7 @@ export function parseTaskRecordAtVersion(raw: unknown, version: 3 | 4): TaskReco
 	const baseline = stringAt(value.baseline, "record.baseline", violations);
 	if (!SHA256_HEX.test(baseline)) violations.push("record.baseline must be sha256:<64 hex>");
 	let gitBaseHead = "";
-	if (version === 4) {
+	if (isLive) {
 		const rawGitBaseHead = stringAt(value.git_base_head, "record.git_base_head", violations);
 		if (rawGitBaseHead !== rawGitBaseHead.toLowerCase())
 			violations.push("record.git_base_head must be lowercase");
@@ -714,16 +724,16 @@ export function parseTaskRecordAtVersion(raw: unknown, version: 3 | 4): TaskReco
 			violations.push("record.git_base_head must be a lowercase Git commit id");
 	}
 	const acceptanceIds = new Set(snapshot ? snapshot.acceptance.map((item) => item.id) : []);
-	const attestations = arrayAt(value.attestations, "record.attestations", violations).map((item, index) => parseAttestationV3(item, index, acceptanceIds, violations, version === 4));
-	if (version === 4) {
+	const attestations = arrayAt(value.attestations, "record.attestations", violations).map((item, index) => parseAttestationV3(item, index, acceptanceIds, violations, isLive));
+	if (isLive) {
 		for (const [index, attestation] of attestations.entries()) {
 			if (attestation.kind === "review" && attestation.review_revision && attestation.review_revision.base_head !== gitBaseHead)
 				violations.push(`record.attestations[${index}].review_revision.base_head must equal record.git_base_head`);
 		}
 	}
 	const findings = arrayAt(value.findings, "record.findings", violations).map((item, index) => parseFinding(item, index, violations));
-	const history = arrayAt(value.history, "record.history", violations).map((item, index) => parseHistoryV3(item, index, violations, version === 4));
-	if (version === 4) {
+	const history = arrayAt(value.history, "record.history", violations).map((item, index) => parseHistoryV3(item, index, violations, isLive));
+	if (isLive) {
 		for (const [index, entry] of history.entries()) {
 			if (entry.review_revision && entry.review_revision.base_head !== gitBaseHead)
 				violations.push(`record.history[${index}].review_revision.base_head must equal record.git_base_head`);
@@ -744,13 +754,27 @@ export function parseTaskRecordAtVersion(raw: unknown, version: 3 | 4): TaskReco
 		? undefined
 		: parseResidualRiskAcceptance(value.residual_risk_acceptance, "record.residual_risk_acceptance", violations);
 	// Absent is the interactive `user_session` gate, so a record written before the
-	// unattended sources existed keeps parsing unchanged.
-	let confirmationSource: TaskRecordV4["confirmation_source"];
+	// unattended sources existed keeps parsing unchanged. Strict v4 rejects `delegated_worktree`
+	// and `authority_source`; delegated records use contract v5.
+	let confirmationSource: TaskRecordV5["confirmation_source"];
 	if (value.confirmation_source !== undefined) {
-		if (version !== 4) violations.push("record.confirmation_source is only valid on a v4 record");
-		else if (!(RECORDED_ENROLLMENT_CONFIRMATION_SOURCES as readonly unknown[]).includes(value.confirmation_source))
-			violations.push(`record.confirmation_source must be one of ${RECORDED_ENROLLMENT_CONFIRMATION_SOURCES.join(", ")}`);
-		else confirmationSource = value.confirmation_source as TaskRecordV4["confirmation_source"];
+		if (!isLive) {
+			violations.push("record.confirmation_source is only valid on a v4 or v5 record");
+		} else {
+			const allowedSources = version === 4 ? V4_RECORDED_ENROLLMENT_CONFIRMATION_SOURCES : RECORDED_ENROLLMENT_CONFIRMATION_SOURCES;
+			if (!(allowedSources as readonly unknown[]).includes(value.confirmation_source))
+				violations.push(`record.confirmation_source must be one of ${allowedSources.join(", ")}`);
+			else confirmationSource = value.confirmation_source as TaskRecordV5["confirmation_source"];
+		}
+	}
+	let authoritySource: TaskRecordV5["authority_source"] | undefined;
+	if (value.authority_source !== undefined) {
+		if (version !== 5) violations.push("record.authority_source is only valid on a v5 record");
+		else if (!(RECORDED_ENROLLMENT_CONFIRMATION_SOURCES as readonly unknown[]).includes(value.authority_source))
+			violations.push(`record.authority_source must be one of ${RECORDED_ENROLLMENT_CONFIRMATION_SOURCES.join(", ")}`);
+		else authoritySource = value.authority_source as TaskRecordV5["authority_source"];
+	} else if (version === 5) {
+		violations.push("record.authority_source is required on a v5 record");
 	}
 	if (findings.some((finding) => finding.status === "accepted_risk") && residualRiskAcceptance === undefined)
 		violations.push("record.residual_risk_acceptance is required while a finding is accepted_risk");
@@ -821,15 +845,16 @@ export function parseTaskRecordAtVersion(raw: unknown, version: 3 | 4): TaskReco
 		lifecycle: lifecycle as TaskRecordV3["lifecycle"],
 		artifact_state: artifactState as TaskRecordV3["artifact_state"],
 		baseline,
-		...(version === 4 ? { git_base_head: gitBaseHead } : {}),
-		...(version === 4 && budgetExtension !== undefined ? { review_round_budget_extension: budgetExtension } : {}),
-		...(version === 4 && residualRiskAcceptance !== undefined ? { residual_risk_acceptance: residualRiskAcceptance } : {}),
-		...(version === 4 && confirmationSource !== undefined ? { confirmation_source: confirmationSource } : {}),
+		...(isLive ? { git_base_head: gitBaseHead } : {}),
+		...(isLive && budgetExtension !== undefined ? { review_round_budget_extension: budgetExtension } : {}),
+		...(isLive && residualRiskAcceptance !== undefined ? { residual_risk_acceptance: residualRiskAcceptance } : {}),
+		...(isLive && confirmationSource !== undefined ? { confirmation_source: confirmationSource } : {}),
+		...(version === 5 && authoritySource !== undefined ? { authority_source: authoritySource } : {}),
 		attestations,
 		findings,
 		history,
 	};
-	return record as TaskRecordV3 | TaskRecordV4;
+	return record as TaskRecordV3 | TaskRecordV4 | TaskRecordV5;
 }
 
 /** Strict v4 parser: the Enrollment base commit is mandatory. */
@@ -837,12 +862,17 @@ export function parseTaskRecordV4(raw: unknown): TaskRecordV4 {
 	return parseTaskRecordAtVersion(raw, 4) as TaskRecordV4;
 }
 
-/** Live TaskRecord parser. The v3 drain window is closed: a non-v4 contract is rejected, not fallen back on. */
+/** Strict v5 parser: worktree-delegated records carry explicit authority provenance. */
+export function parseTaskRecordV5(raw: unknown): TaskRecordV5 {
+	return parseTaskRecordAtVersion(raw, 5) as TaskRecordV5;
+}
+
+/** Live TaskRecord parser. The v3 drain window is closed: non-v4/v5 contracts are rejected. */
 export function parseTaskRecord(raw: unknown): TaskRecord {
 	const contract = (raw as { contract?: unknown } | null)?.contract;
-	if (contract !== TASK_RECORD_CONTRACT_V4)
-		throw new KernelValidationError([`contract must equal ${TASK_RECORD_CONTRACT_V4}`]);
-	return parseTaskRecordV4(raw);
+	if (contract === TASK_RECORD_CONTRACT_V4) return parseTaskRecordV4(raw);
+	if (contract === TASK_RECORD_CONTRACT_V5) return parseTaskRecordV5(raw);
+	throw new KernelValidationError([`contract must equal ${TASK_RECORD_CONTRACT_V4} or ${TASK_RECORD_CONTRACT_V5}`]);
 }
 
 export function assertKernelInvariantsV3(intentRaw: TaskIntentV1, recordRaw: TaskRecord): void {
@@ -1201,8 +1231,10 @@ export function assertTaskRecordUpdateV3(
 		violations.push("record task_id must remain immutable");
 	if (next.baseline !== previous.baseline)
 		violations.push("record baseline must remain immutable");
-	if (previous.contract === TASK_RECORD_CONTRACT_V4 && next.contract === TASK_RECORD_CONTRACT_V4 && next.git_base_head !== previous.git_base_head)
+	if (isLiveTaskRecordContract(previous.contract) && isLiveTaskRecordContract(next.contract) && next.git_base_head !== previous.git_base_head)
 		violations.push("record git_base_head must remain immutable");
+	if (previous.contract === TASK_RECORD_CONTRACT_V5 && next.contract === TASK_RECORD_CONTRACT_V5 && next.authority_source !== previous.authority_source)
+		violations.push("record authority_source must remain immutable");
 
 	const isIntentAction =
 		action.type === "revise_intent" ||

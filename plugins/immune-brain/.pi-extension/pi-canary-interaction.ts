@@ -219,6 +219,7 @@ export async function requestAuthorityDialog<T extends string, R = T | undefined
 }
 
 export function presentTaskRail(ctx: UiContext, view: TaskRailView): void {
+	if (!ctx || typeof ctx.ui !== "object" || ctx.ui === null) return;
 	try {
 		ctx.ui.setWidget(TASK_RAIL_KEY, (_tui, theme) => {
 			return safeWidgetRender((width) => renderTaskRail(view, width, theme));
@@ -338,6 +339,7 @@ export function clearTaskRail(ctx: UiContext): void {
 export function resetInteractionPresentation(ctx?: UiContext): void {
 	if (!ctx) return;
 	clearTaskRail(ctx);
+	if (!ctx || typeof ctx.ui !== "object" || ctx.ui === null) return;
 	deliveredNotifications.delete(ctx.ui);
 }
 
@@ -347,6 +349,7 @@ export function notifyOnce(
 	message: string,
 	level: "warning" | "error",
 ): void {
+	if (!ctx || typeof ctx.ui !== "object" || ctx.ui === null) return;
 	let delivered = deliveredNotifications.get(ctx.ui);
 	if (!delivered) {
 		delivered = new Set<string>();

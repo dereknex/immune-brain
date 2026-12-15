@@ -31,6 +31,11 @@ import {
 } from "../assurance/phase_entry";
 import { appendPrivate, cacheDir, dropPrivate, ensurePrivateDir, readPrivate, sessionHash } from "../host-core/private_file";
 import { CLAUDE_CACHE_DIR } from "./review_host";
+import {
+	detectBlockedPushCommand,
+	detectSelfGrantCommand,
+	extractShellCommandsFromToolArgs,
+} from "../kernel/worktree_delegation";
 
 const GATED_MCP_TOOL = /^mcp__.*immune-brain.*__(enroll)$/;
 
@@ -182,6 +187,18 @@ function gatedOperation(payload: Record<string, unknown>): PhaseOperation | null
  */
 export function phaseEntryGateHookOutput(payload: Record<string, unknown>, locations: PhaseEntryLocations = {}): string | null {
 	if (payload.hook_event_name !== "PreToolUse") return null;
+	const toolName = String(payload.tool_name ?? "");
+	if (toolName === "Bash" || toolName === "run_command") {
+		const commands = extractShellCommandsFromToolArgs(payload.tool_input);
+		const cwd = cwdOf(payload);
+		for (const command of commands) {
+			const selfGrantReason = detectSelfGrantCommand(command);
+			if (selfGrantReason) return denyPreToolUse(selfGrantReason);
+			const pushBlockedReason = detectBlockedPushCommand(command, cwd);
+			if (pushBlockedReason) return denyPreToolUse(pushBlockedReason);
+		}
+		return null;
+	}
 	const operation = gatedOperation(payload);
 	if (!operation) return null;
 	if (operation.kind === "skill" && operation.skill !== "drive") return null;

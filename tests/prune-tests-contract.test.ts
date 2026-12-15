@@ -81,4 +81,31 @@ describe("prune-tests contract", () => {
     expect(verify).toContain("This Skill does not commit.");
     expect(section("## Recovery")).toContain("`Recovery: git log -- <path>`");
   });
+
+  test("supports unattended sandbox single-round mode under worktree lease or explicit Draft-PR declaration", () => {
+    const manifest = section("### Inventory and Manifest");
+    expect(manifest).toContain("delegation.unattended: true");
+    expect(manifest).toContain("do NOT stop for literal-user manifest approval");
+    const auditPos = manifest.indexOf("audit ->");
+    const applyPos = manifest.indexOf("apply high-confidence safe entries");
+    const verifyPos = manifest.indexOf("-> verify ->");
+    const commitPos = manifest.indexOf("-> local commit");
+    expect(auditPos).toBeGreaterThanOrEqual(0);
+    expect(applyPos).toBeGreaterThan(auditPos);
+    expect(verifyPos).toBeGreaterThan(applyPos);
+    expect(commitPos).toBeGreaterThan(verifyPos);
+
+    const verify = section("## Verify and Report");
+    expect(verify).toContain("delegation.unattended: true");
+    expect(verify).toContain("clean local commit");
+    expect(verify).toContain("delegation.no_push");
+    expect(verify).toContain("delegation.no_tracker");
+
+    const unattended = section("## Unattended Sandbox Single-Round Mode");
+    expect(unattended).toContain("delegation.unattended: true");
+    expect(unattended).toContain("isolated-branch Draft-PR unattended mode");
+    expect(read("plugins/immune-brain/skills/prune-tests/SKILL.md")).toContain("audit -> apply -> verify -> local commit");
+    expect(read("plugins/immune-brain/skills/prune-tests/SKILL.md")).toContain("#unattended-sandbox-single-round-mode");
+    expect(read("plugins/immune-brain-antigravity/skills/prune-tests/SKILL.md")).toContain("#unattended-sandbox-single-round-mode");
+  });
 });

@@ -13,6 +13,7 @@ import { taskStatusIdentity } from "../workspace_scope";
 import { type AssuranceHostPort, type ConfirmationReferenceSource, type HostReviewReservation, type ReviewPacketWriter, ReviewPreparationError, type ReviewSessionSpec } from "./host_port";
 import type { ReviewFacts } from "./review_evidence";
 import type { VerificationDescriptor } from "./verification";
+import type { SettleCommitResult } from "./workflow_autocommit";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 
@@ -545,6 +546,7 @@ export type AssuranceAdvanceResult = AssuranceRecoveryFields & (
 	| { state: "rework"; operation: "qa"; operation_id: string; summary: string }
 	| { state: "cancelled"; operation: "qa" | "review"; operation_id: string; reason: string }
 	| { state: "failed"; operation: "qa" | "review"; operation_id: string; reason: string }
+	| { state: "failed"; operation: "complete"; code?: string; reason: string; settle_commit?: SettleCommitResult }
 	/**
 	 * Read-only Review evidence preparation failed after QA authority settled.
 	 * The Kernel obligation stays `run_review`, nothing was lost, and the same
@@ -553,7 +555,7 @@ export type AssuranceAdvanceResult = AssuranceRecoveryFields & (
 	| { state: "review_preparation_failed"; operation: "review"; operation_id: string; reason: string; code?: ReviewPreparationError["code"]; recovery_action?: string }
 	| { state: "settlement_unknown"; operation: "qa" | "review"; operation_id: string; reason: string }
 	| { state: "blocked"; reason: string; code?: "verdict_invalid"; recovery_action?: string }
-	| { state: "completed" }
+	| { state: "completed"; settle_commit?: SettleCommitResult }
 	| { state: "stopped" });
 
 /**
@@ -601,7 +603,8 @@ export type AssuranceSubmitReviewResult = AssuranceRecoveryFields & (
 	| ReviewIncompleteResult
 	| { state: "rework"; operation: "review"; operation_id: string; summary: string; convergence?: ReworkConvergence[] }
 	| { state: "review_preparation_failed"; operation: "review"; operation_id: string; reason: string; code?: ReviewPreparationError["code"]; recovery_action?: string }
-	| { state: "completed" }
+	| { state: "failed"; operation: "complete"; code?: string; reason: string; settle_commit?: SettleCommitResult }
+	| { state: "completed"; settle_commit?: SettleCommitResult }
 	| { state: "settlement_unknown"; operation: "qa" | "review"; operation_id: string; reason: string }
 	| { state: "blocked"; reason: string; code?: "verdict_invalid"; recovery_action?: string });
 
@@ -642,6 +645,7 @@ export interface AssuranceCoordinatorPorts {
 	/** Packets for an in-process verifier Host; defaults to a lazily created temporary directory. */
 	reviewPackets?: (root: string) => ReviewPacketWriter;
 	applyOrdinaryOperation(ctx: HostContext, input: { taskId: string; operation: { op: string; actor_id: string; snapshot?: AssuranceCorrelation & { workspace_revision: string }; turn_budget?: number; review_contract_hash?: string; inspected_paths?: string[]; reason?: string; finding?: { id: string; kind: "blocking" | "advisory" | "unresolved_user_decision"; acceptance_id: string | null; summary: string } } }): Promise<unknown>;
+	beforeComplete?: (ctx: HostContext, taskId: string, options?: { signal?: AbortSignal }) => SettleCommitResult | null | Promise<SettleCommitResult | null>;
 	advanceBeforeProjection?: () => Promise<void>;
 	qaBeforeProjection?: () => Promise<void>;
 	qaBeforeAuthorityCommit?: () => Promise<void>;
