@@ -1,0 +1,212 @@
+{
+  "contract": "assurance_kernel/inspect_examples/v1",
+  "schema": "docs/reference/inspect-v1.schema.json",
+  "examples": {
+    "run_pass": {
+      "contract": "assurance_kernel/inspect/v1",
+      "expect": "run",
+      "verdict": "pass",
+      "delegation": {
+        "unattended": true,
+        "no_push": true,
+        "no_tracker": true,
+        "granted_at": "2026-12-15T00:00:00.000Z",
+        "actor": "orchestrator",
+        "branch": "feat/example",
+        "lease_id": "lease-example-001"
+      },
+      "run": {
+        "task_id": "example-task",
+        "run_id": "run-example-001",
+        "status": "done",
+        "settled": true,
+        "risk_class": "routine",
+        "intent_hash": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "head_sha": "1111111111111111111111111111111111111111",
+        "diff_hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "proof_ref": "sqlite:runs/example-task/run-example-001#sha256:3333333333333333333333333333333333333333333333333333333333333333",
+        "authority_source": "delegated_worktree"
+      },
+      "risk_floor": {
+        "base_ref": "main",
+        "base_valid": true,
+        "highest_risk": "routine",
+        "floor_invalid": false,
+        "floor_prefixes": [".imm/risk-floor.json"],
+        "changed_paths": ["src/index.ts"],
+        "covered_by_settled_proof": true,
+        "uncovered_paths": [],
+        "coverage_reason": "settled_proof_covers_base_diff"
+      },
+      "unmet_reasons": [],
+      "feedback": null
+    },
+    "run_rework": {
+      "contract": "assurance_kernel/inspect/v1",
+      "expect": "run",
+      "verdict": "rework",
+      "delegation": {
+        "unattended": true,
+        "no_push": true,
+        "no_tracker": true,
+        "granted_at": "2026-12-15T00:00:00.000Z",
+        "actor": "orchestrator",
+        "branch": "feat/example",
+        "lease_id": "lease-example-001"
+      },
+      "run": {
+        "task_id": "example-task",
+        "run_id": "run-example-002",
+        "status": "active",
+        "settled": false,
+        "risk_class": "material",
+        "intent_hash": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "head_sha": "4444444444444444444444444444444444444444",
+        "diff_hash": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+        "proof_ref": null,
+        "authority_source": "delegated_worktree"
+      },
+      "risk_floor": {
+        "base_ref": "main",
+        "base_valid": true,
+        "highest_risk": "material",
+        "floor_invalid": false,
+        "floor_prefixes": [".imm/risk-floor.json", "auth"],
+        "changed_paths": ["auth/session.ts"],
+        "covered_by_settled_proof": false,
+        "uncovered_paths": ["auth/session.ts"],
+        "coverage_reason": "no_settled_run"
+      },
+      "unmet_reasons": ["unsettled_run", "qa_failed", "uncovered_base_changes"],
+      "feedback": {
+        "status": "rework_required",
+        "reasons": ["unsettled_run", "qa_failed", "uncovered_base_changes"],
+        "summary": "Run run-example-002 is active, not settled | QA failures: Acceptance AC1 failed | Uncovered main..HEAD paths: auth/session.ts",
+        "next_obligation": "resolve_findings",
+        "scope_drift_paths": [],
+        "failed_qa": [
+          {
+            "id": "qa-1",
+            "acceptance_id": "AC1",
+            "summary": "Acceptance AC1 failed"
+          }
+        ],
+        "blocking_findings": [],
+        "uncovered_paths": ["auth/session.ts"]
+      }
+    },
+    "run_human_required": {
+      "contract": "assurance_kernel/inspect/v1",
+      "expect": "run",
+      "verdict": "human_required",
+      "delegation": {
+        "unattended": true,
+        "no_push": true,
+        "no_tracker": true,
+        "granted_at": "2026-12-15T00:00:00.000Z",
+        "actor": "orchestrator",
+        "branch": "feat/example",
+        "lease_id": "lease-example-001"
+      },
+      "run": {
+        "task_id": "example-task",
+        "run_id": "run-example-003",
+        "status": "active",
+        "settled": false,
+        "risk_class": "critical",
+        "intent_hash": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "head_sha": "6666666666666666666666666666666666666666",
+        "diff_hash": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+        "proof_ref": null,
+        "authority_source": "delegated_worktree"
+      },
+      "risk_floor": {
+        "base_ref": "main",
+        "base_valid": true,
+        "highest_risk": "critical",
+        "floor_invalid": false,
+        "floor_prefixes": [".imm/risk-floor.json", "security"],
+        "changed_paths": [],
+        "covered_by_settled_proof": false,
+        "uncovered_paths": [],
+        "coverage_reason": "no_settled_run"
+      },
+      "unmet_reasons": ["unsettled_run", "unresolved_user_decision"],
+      "feedback": {
+        "status": "rework_required",
+        "reasons": ["unsettled_run", "unresolved_user_decision"],
+        "summary": "Run run-example-003 is active, not settled",
+        "next_obligation": "resolve_user_decision",
+        "scope_drift_paths": [],
+        "failed_qa": [],
+        "blocking_findings": [],
+        "uncovered_paths": []
+      }
+    },
+    "commit_pass": {
+      "contract": "assurance_kernel/inspect/v1",
+      "expect": "commit",
+      "verdict": "pass",
+      "delegation": {
+        "unattended": true,
+        "no_push": true,
+        "no_tracker": true,
+        "granted_at": "2026-12-15T00:00:00.000Z",
+        "actor": "orchestrator",
+        "branch": "feat/cleanup",
+        "lease_id": "lease-example-002"
+      },
+      "run": null,
+      "risk_floor": {
+        "base_ref": "main",
+        "base_valid": true,
+        "highest_risk": "routine",
+        "floor_invalid": false,
+        "floor_prefixes": [".imm/risk-floor.json", "security"],
+        "changed_paths": ["docs/notes.md"],
+        "covered_by_settled_proof": false,
+        "uncovered_paths": ["docs/notes.md"],
+        "coverage_reason": "no_settled_run"
+      },
+      "unmet_reasons": [],
+      "feedback": null
+    },
+    "commit_human_required": {
+      "contract": "assurance_kernel/inspect/v1",
+      "expect": "commit",
+      "verdict": "human_required",
+      "delegation": {
+        "unattended": true,
+        "no_push": true,
+        "no_tracker": true,
+        "granted_at": "2026-12-15T00:00:00.000Z",
+        "actor": "orchestrator",
+        "branch": "feat/cleanup",
+        "lease_id": "lease-example-002"
+      },
+      "run": null,
+      "risk_floor": {
+        "base_ref": "main",
+        "base_valid": true,
+        "highest_risk": "critical",
+        "floor_invalid": false,
+        "floor_prefixes": [".imm/risk-floor.json", "security"],
+        "changed_paths": ["security/key.ts"],
+        "covered_by_settled_proof": false,
+        "uncovered_paths": ["security/key.ts"],
+        "coverage_reason": "no_settled_run"
+      },
+      "unmet_reasons": ["risk_floor_unsettled"],
+      "feedback": {
+        "status": "rework_required",
+        "reasons": ["risk_floor_unsettled"],
+        "summary": "Unsettled critical risk floor changes in main..HEAD: security/key.ts",
+        "next_obligation": null,
+        "scope_drift_paths": [],
+        "failed_qa": [],
+        "blocking_findings": [],
+        "uncovered_paths": ["security/key.ts"]
+      }
+    }
+  }
+}

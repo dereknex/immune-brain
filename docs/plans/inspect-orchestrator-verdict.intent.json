@@ -1,0 +1,47 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "inspect-orchestrator-verdict",
+  "owner": "user",
+  "goal": "Per docs/specs/inspect-orchestrator-verdict.spec.md, let an external orchestrator fully reuse Immune-Brain without coupling: add additive top-level expect and verdict (pass|rework|human_required) to assurance_kernel/inspect/v1 with a fail-closed classifier, add imm-kernel inspect --expect run|commit for commit-only nodes, publish a generated JSON Schema plus named examples, and add an orchestrator-neutral integration reference (BR-REQ-1, BR-DEC-1..5, BR-DEFER-1..2, BR-OUT-1..3).",
+  "acceptance": [
+    {
+      "id": "AC1",
+      "assertion": "Per spec AC1 (agreed seam: tests/inspect-machine-contract.test.ts via real bin/imm-kernel fixture repos plus a classifier table test), inspect --json outputs top-level expect (default run) and verdict: settled covered run -> pass, unsettled run -> rework, open user decision -> human_required, base_not_ancestor -> human_required, unknown reason -> human_required, next_obligation revise_intent with no reasons -> human_required; with --expect commit a routine-only commit without a Run -> pass, a critical floor commit without settled proof -> human_required with risk_floor_unsettled, a dirty tree -> rework; --expect commit without --base, --expect commit with --task, --expect bogus, and repeated --expect exit 2 invalid_command; run-mode unmet_reasons for existing fixtures are unchanged, inspect creates no .imm/state, and every CLI output in the file parses with the schema from scripts/inspect-contract-schema.ts.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/inspect-machine-contract.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "AC2",
+      "assertion": "Per spec AC2 (agreed seam: tests/orchestrator-integration-contract.test.ts), bun scripts/inspect-contract-schema.ts --check exits 0 against docs/reference/inspect-v1.schema.json, the schema requires verdict and expect as enums with exactly the documented values, every named example in docs/reference/inspect-v1.examples.json parses with a verdict equal to its declared name, and an example with verdict removed or verdict unknown fails to parse.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/orchestrator-integration-contract.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "AC3",
+      "assertion": "Per spec AC3 (agreed seam: tests/orchestrator-integration-contract.test.ts), docs/reference/orchestrator-integration.md names every Skill in plugins/immune-brain/skills/registry.yaml, every verdict value, both --expect values, and imm-kernel grant-worktree --unattended with its launch-outside-agent-hosts precondition, does not list pr-review or revisit as catalog Skills, and the reference, schema, examples, and scripts/inspect-contract-schema.ts contain none of takt, GateRequest, GateResponse, .takt/, Ed25519 (case-insensitive).",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/orchestrator-integration-contract.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "AC4",
+      "assertion": "Per spec AC4 (agreed seams: tests/claude-host-package.test.ts, tests/antigravity-host-package.test.ts, tests/derived-files.test.ts), the generated Claude and Antigravity bundles and the declared inspect-contract-schema derived output have zero drift.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/claude-host-package.test.ts\",\n      \"tests/antigravity-host-package.test.ts\",\n      \"tests/derived-files.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 240000,\n    \"max_output_bytes\": 196608\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    ".changeset/inspect-orchestrator-verdict.md",
+    "docs/agents/derived-files.json",
+    "docs/reference/inspect-v1.examples.json",
+    "docs/reference/inspect-v1.schema.json",
+    "docs/reference/orchestrator-integration.md",
+    "docs/specs/inspect-orchestrator-verdict.spec.md",
+    "plugins/immune-brain-antigravity",
+    "plugins/immune-brain/dist/claude/mcp-server.mjs",
+    "plugins/immune-brain/runtime/commands/kernel_command.ts",
+    "plugins/immune-brain/runtime/commands/kernel_core.ts",
+    "plugins/immune-brain/runtime/kernel/inspect_projection.ts",
+    "plugins/immune-brain/runtime/v4_runtime.ts",
+    "scripts/inspect-contract-schema.ts",
+    "tests/inspect-machine-contract.test.ts",
+    "tests/orchestrator-integration-contract.test.ts"
+  ],
+  "risk": "critical",
+  "revision": 1
+}

@@ -149,7 +149,7 @@ async function runKernelCli(args: string[], root: string): Promise<{
 	}
 	return {
 		stdout: "",
-		stderr: "invalid_kernel_command: imm-kernel supports intent author|validate, migrate --storage-layout [--retire-legacy-batches], config [--json|migrate], routing-status --json, status --json, inspect [--task <task-id> [--run <run-id>]] [--base <ref>] --json, session <verb>, tracker <verb>, stats [--json], approve <task-id> --json, grant-worktree --unattended --json, and audit --legacy only\n",
+		stderr: "invalid_kernel_command: imm-kernel supports intent author|validate, migrate --storage-layout [--retire-legacy-batches], config [--json|migrate], routing-status --json, status --json, inspect [--task <task-id> [--run <run-id>]] [--base <ref>] [--expect run|commit] --json, session <verb>, tracker <verb>, stats [--json], approve <task-id> --json, grant-worktree --unattended --json, and audit --legacy only\n",
 		returncode: 2,
 	};
 }
@@ -173,7 +173,7 @@ const SUBCOMMAND_HELP: Record<string, string> = {
 		"  Read-only TaskRecord and workspace claim projection.",
 	].join("\n"),
 	inspect: [
-		"imm-kernel inspect [--task <task-id> [--run <run-id>]] --json",
+		"imm-kernel inspect [--task <task-id> [--run <run-id>]] [--base <ref>] [--expect run|commit] --json",
 		"  Read-only Inspect Projection over layout, claim, assurance, and audit evidence.",
 	].join("\n"),
 	"routing-status": [
@@ -226,7 +226,7 @@ export function rootHelp(): string {
 		"Commands:",
 		"  intent author|validate|overlap   Author, validate, or check scope overlap of TaskIntent drafts",
 		"  status --json                    Read-only Kernel status projection",
-		"  inspect [--task <id>] [--base <ref>] --json  Read-only Inspect Projection",
+		"  inspect [--task <id>] [--base <ref>] [--expect run|commit] --json  Read-only Inspect Projection",
 		"  routing-status --json            Read-only routing policy status",
 		"  session <verb>                   Supervised Session Port operations",
 		"  tracker <verb>                   One-way GitHub Issue tracker operations",

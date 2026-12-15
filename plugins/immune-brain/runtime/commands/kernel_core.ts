@@ -13,12 +13,14 @@ import { isNonDeliveryPath, taskCommitRevisionIdentity, taskDeliveryIdentity, ta
 import {
 	buildDelegationProjection,
 	buildInspectDiagnostics,
+	classifyInspectVerdict,
 	evaluateBaseRiskFloorCoverage,
 	extractAuthoritySource,
 	formatProofRef,
 	inspectDirtyWorktreePaths,
 	readHeadSha,
 	readWorktreeRunMetadata,
+	type InspectExpect,
 	type InspectRunSummary,
 } from "../kernel/inspect_projection";
 import type { RiskFloor } from "../kernel/risk_floor";
@@ -169,6 +171,7 @@ export interface InspectTarget {
 	task_id: string | null;
 	run_id: string | null;
 	base_ref?: string | null;
+	expect?: InspectExpect;
 }
 
 function summarizeInactiveRun(
@@ -252,8 +255,12 @@ function summarizeInactiveRun(
 	};
 }
 
-export function runInspect(root: string, target: InspectTarget = { task_id: null, run_id: null, base_ref: null }): KernelExecution {
+export function runInspect(
+	root: string,
+	target: InspectTarget = { task_id: null, run_id: null, base_ref: null, expect: "run" },
+): KernelExecution {
 	try {
+		const expectMode: InspectExpect = target.expect ?? "run";
 		const layout = inspectStorageLayout(root);
 		const claim = readBackendClaim(root);
 		const workspace = readWorkspaceOwner(root);
@@ -290,18 +297,21 @@ export function runInspect(root: string, target: InspectTarget = { task_id: null
 				floor,
 				delegation,
 				riskFloor,
+				expect: expectMode,
 			});
 		if (!claim || !ok || layout.layout !== "ready") {
 			const inactive = ok
 				? summarizeInactiveRun(root, target.task_id, target.run_id, floor)
 				: { run: null, record: null, extraUnmetReasons: [] };
 			const diagnostics = buildInspectDiagnostics({
+				expect: expectMode,
 				delegation,
 				run: inactive.run,
 				record: inactive.record,
 				riskFloor,
 			});
 			const unmetReasons = [...new Set([...diagnostics.unmet_reasons, ...inactive.extraUnmetReasons])];
+			const verdict = classifyInspectVerdict(unmetReasons, null);
 			const feedback = unmetReasons.length > 0 && diagnostics.feedback
 				? { ...diagnostics.feedback, reasons: unmetReasons }
 				: unmetReasons.length > 0
@@ -319,6 +329,8 @@ export function runInspect(root: string, target: InspectTarget = { task_id: null
 			return {
 				result: jsonResult({
 					contract: "assurance_kernel/inspect/v1",
+					expect: expectMode,
+					verdict,
 					layout,
 					kernel,
 					delegation,
@@ -426,6 +438,7 @@ export function runInspect(root: string, target: InspectTarget = { task_id: null
 			authority_source: extractAuthoritySource(record),
 		};
 		const diagnostics = buildInspectDiagnostics({
+			expect: expectMode,
 			delegation,
 			run: activeRunSummary,
 			record,
@@ -441,9 +454,12 @@ export function runInspect(root: string, target: InspectTarget = { task_id: null
 			outOfScopePaths,
 			unstagedPaths,
 		});
+		const verdict = classifyInspectVerdict(diagnostics.unmet_reasons, decision.next_obligation);
 		return {
 			result: jsonResult({
 				contract: "assurance_kernel/inspect/v1",
+				expect: expectMode,
+				verdict,
 				layout,
 				kernel,
 				delegation,
@@ -529,8 +545,10 @@ export function runInspectAudit(
 		floor?: RiskFloor;
 		delegation?: WorktreeDelegationSummary;
 		riskFloor?: ReturnType<typeof evaluateBaseRiskFloorCoverage>;
+		expect?: InspectExpect;
 	},
 ): KernelExecution {
+	const expectMode: InspectExpect = base.expect ?? "run";
 	const failure = (code: string, message: string): KernelExecution => ({
 		result: errorResult(code, message, 1),
 		journal: journalFor("inspect", null, "rejected", "source_invalid", taskId, null),
@@ -586,14 +604,18 @@ export function runInspectAudit(
 			authority_source: record.authority_source ?? record.confirmation_source ?? null,
 		};
 		const diagnostics = buildInspectDiagnostics({
+			expect: expectMode,
 			delegation,
 			run: runSummary,
 			record: pair.record as TaskRecordV3 | TaskRecord,
 			riskFloor,
 		});
+		const verdict = classifyInspectVerdict(diagnostics.unmet_reasons, null);
 		return {
 			result: jsonResult({
 				contract: "assurance_kernel/inspect/v1",
+				expect: expectMode,
+				verdict,
 				layout: base.layout,
 				kernel: base.kernel,
 				delegation,
@@ -648,14 +670,18 @@ export function runInspectAudit(
 		authority_source: record.authority_source ?? record.confirmation_source ?? null,
 	};
 	const settledDiagnostics = buildInspectDiagnostics({
+		expect: expectMode,
 		delegation,
 		run: settledRunSummary,
 		record: settled.record,
 		riskFloor,
 	});
+	const settledVerdict = classifyInspectVerdict(settledDiagnostics.unmet_reasons, null);
 	return {
 		result: jsonResult({
 			contract: "assurance_kernel/inspect/v1",
+			expect: expectMode,
+			verdict: settledVerdict,
 			layout: base.layout,
 			kernel: base.kernel,
 			delegation,

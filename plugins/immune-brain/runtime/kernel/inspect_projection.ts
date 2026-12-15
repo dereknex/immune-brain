@@ -11,6 +11,64 @@ import { auditRunTerminalProofPath } from "./storage_paths";
 import { isLiveTaskRecordContract, type TaskRecord, type TaskRecordV3, type TaskRecordV4, type TaskRisk } from "./types";
 import { summarizeWorktreeDelegation, type WorktreeDelegationSummary } from "./worktree_delegation";
 
+export type InspectExpect = "run" | "commit";
+export type InspectVerdict = "pass" | "rework" | "human_required";
+
+export const REWORK_INSPECT_REASONS = new Set([
+	"no_run",
+	"unsettled_run",
+	"scope_drift",
+	"dirty_working_tree",
+	"qa_failed",
+	"reviewer_rejected",
+	"reviewer_missing",
+	"uncovered_base_changes",
+]);
+
+export const HUMAN_REQUIRED_INSPECT_REASONS = new Set([
+	"unresolved_user_decision",
+	"base_not_ancestor",
+	"invalid_base_ref",
+	"worktree_status_unreadable",
+	"base_coverage_diff_failed",
+	"independence_violation",
+	"terminal_proof_missing",
+	"terminal_proof_invalid",
+	"settled_proof_hash_mismatch",
+	"risk_floor_unsettled",
+]);
+
+export const HUMAN_REQUIRED_OBLIGATIONS = new Set([
+	"resolve_user_decision",
+	"revise_intent",
+]);
+
+/**
+ * Pure fail-closed classifier mapping `unmet_reasons` and `next_obligation`
+ * to a single orchestrator decision (`pass` | `rework` | `human_required`).
+ */
+export function classifyInspectVerdict(
+	reasons: readonly string[],
+	nextObligation: string | null = null,
+): InspectVerdict {
+	if (nextObligation !== null && HUMAN_REQUIRED_OBLIGATIONS.has(nextObligation)) {
+		return "human_required";
+	}
+	if (reasons.length === 0) {
+		return "pass";
+	}
+	if (
+		reasons.some(
+			(reason) =>
+				HUMAN_REQUIRED_INSPECT_REASONS.has(reason) ||
+				!REWORK_INSPECT_REASONS.has(reason),
+		)
+	) {
+		return "human_required";
+	}
+	return "rework";
+}
+
 export interface InspectRunSummary {
 	task_id: string;
 	run_id: string;
@@ -514,6 +572,7 @@ export function extractAuthoritySource(record: TaskRecordV3 | TaskRecord | null)
 }
 
 export interface DiagnosticsInput {
+	expect?: InspectExpect;
 	delegation: WorktreeDelegationSummary;
 	run: InspectRunSummary | null;
 	record: TaskRecordV3 | TaskRecord | null;
@@ -534,6 +593,7 @@ export function buildInspectDiagnostics(input: DiagnosticsInput): {
 	unmet_reasons: string[];
 	feedback: InspectFeedback | null;
 } {
+	const expectMode: InspectExpect = input.expect ?? "run";
 	const reasons: string[] = [];
 	const pushReason = (reason: string) => {
 		if (!reasons.includes(reason)) reasons.push(reason);
@@ -545,7 +605,10 @@ export function buildInspectDiagnostics(input: DiagnosticsInput): {
 	if (!input.riskFloor.base_valid) pushReason("invalid_base_ref");
 
 	if (!input.run) {
-		if (input.delegation.unattended || input.riskFloor.base_ref !== null) {
+		if (
+			expectMode !== "commit" &&
+			(input.delegation.unattended || input.riskFloor.base_ref !== null)
+		) {
 			pushReason("no_run");
 		}
 	} else if (!input.run.settled) {
@@ -642,19 +705,44 @@ export function buildInspectDiagnostics(input: DiagnosticsInput): {
 		input.riskFloor.base_valid &&
 		!input.riskFloor.covered_by_settled_proof
 	) {
-		if (input.riskFloor.coverage_reason === "base_not_ancestor") {
-			pushReason("base_not_ancestor");
-			if (input.riskFloor.uncovered_paths.length > 0) {
-				pushReason("uncovered_base_changes");
-			}
-		} else if (
-			input.riskFloor.coverage_reason === "uncovered_base_changes" ||
-			input.riskFloor.coverage_reason === "no_settled_run" ||
-			input.riskFloor.coverage_reason === "base_coverage_diff_failed"
-		) {
-			pushReason("uncovered_base_changes");
-			if (input.riskFloor.coverage_reason === "base_coverage_diff_failed") {
+		const isElevatedRiskFloor =
+			input.riskFloor.floor_invalid ||
+			input.riskFloor.highest_risk === "material" ||
+			input.riskFloor.highest_risk === "critical";
+		if (expectMode === "commit") {
+			if (input.riskFloor.coverage_reason === "base_not_ancestor") {
+				pushReason("base_not_ancestor");
+				if (input.riskFloor.uncovered_paths.length > 0 && isElevatedRiskFloor) {
+					pushReason("risk_floor_unsettled");
+				}
+			} else if (
+				input.riskFloor.coverage_reason === "uncovered_base_changes" ||
+				input.riskFloor.coverage_reason === "no_settled_run"
+			) {
+				if (isElevatedRiskFloor) {
+					pushReason("risk_floor_unsettled");
+				}
+			} else if (input.riskFloor.coverage_reason === "base_coverage_diff_failed") {
 				pushReason("base_coverage_diff_failed");
+				if (isElevatedRiskFloor) {
+					pushReason("risk_floor_unsettled");
+				}
+			}
+		} else {
+			if (input.riskFloor.coverage_reason === "base_not_ancestor") {
+				pushReason("base_not_ancestor");
+				if (input.riskFloor.uncovered_paths.length > 0) {
+					pushReason("uncovered_base_changes");
+				}
+			} else if (
+				input.riskFloor.coverage_reason === "uncovered_base_changes" ||
+				input.riskFloor.coverage_reason === "no_settled_run" ||
+				input.riskFloor.coverage_reason === "base_coverage_diff_failed"
+			) {
+				pushReason("uncovered_base_changes");
+				if (input.riskFloor.coverage_reason === "base_coverage_diff_failed") {
+					pushReason("base_coverage_diff_failed");
+				}
 			}
 		}
 	}
@@ -675,6 +763,18 @@ export function buildInspectDiagnostics(input: DiagnosticsInput): {
 	if (failedQa.length > 0) summaryParts.push(`QA failures: ${failedQa.map((q) => q.summary).join("; ")}`);
 	if (blockingFindings.length > 0) {
 		summaryParts.push(`Reviewer blocking findings: ${blockingFindings.map((f) => f.summary).join("; ")}`);
+	}
+	if (reasons.includes("risk_floor_unsettled")) {
+		const tierLabel = input.riskFloor.floor_invalid
+			? "invalid risk floor"
+			: `${input.riskFloor.highest_risk ?? "elevated"} risk floor`;
+		const pathSuffix =
+			input.riskFloor.uncovered_paths.length > 0
+				? `: ${input.riskFloor.uncovered_paths.join(", ")}`
+				: "";
+		summaryParts.push(
+			`Unsettled ${tierLabel} changes in ${input.riskFloor.base_ref}..HEAD${pathSuffix}`,
+		);
 	}
 	if (reasons.includes("uncovered_base_changes") && input.riskFloor.uncovered_paths.length > 0) {
 		summaryParts.push(`Uncovered ${input.riskFloor.base_ref}..HEAD paths: ${input.riskFloor.uncovered_paths.join(", ")}`);
