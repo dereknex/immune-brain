@@ -21,6 +21,7 @@ import {
 	extractShellCommandsFromToolArgs,
 	hasActiveWorktreeDelegation,
 	markInSessionAgentHostProcess,
+	WorktreeDelegationFenceError,
 } from "../runtime/kernel/worktree_delegation";
 import { migrateLegacyLayout } from "../runtime/kernel/storage_layout_migration";
 import { inspectStorageLayout, listLocalCandidateIntents, statusLayoutPreflight } from "../runtime/kernel/storage_paths";
@@ -565,7 +566,17 @@ export default function (
 				"revise_intent",
 				"complete",
 			]);
-			const delegatedWorktree = DELEGATED_HEADLESS_OPS.has(action.op) && hasActiveWorktreeDelegation(ctx.cwd);
+			let delegatedWorktree = false;
+			if (ctx.mode !== "tui" && DELEGATED_HEADLESS_OPS.has(action.op)) {
+				try {
+					delegatedWorktree = hasActiveWorktreeDelegation(ctx.cwd);
+				} catch (error) {
+					if (error instanceof WorktreeDelegationFenceError && error.code === "delegation_integrity_invalid") {
+						return failCanaryTool(rawTaskId || (action.initiative_slug?.trim() ?? ""), action.op, "blocked", error.code, error.message, "repair or re-grant the worktree delegation lease from the host");
+					}
+					delegatedWorktree = false;
+				}
+			}
 			if (ctx.mode !== "tui" && !delegatedWorktree)
 				return failCanaryTool(rawTaskId || (action.initiative_slug?.trim() ?? ""), action.op, "blocked", "tui_required", "Kernel mutation is TUI-only", "invoke the TUI Tool");
 			let taskId = rawTaskId;
@@ -670,7 +681,16 @@ export default function (
 				});
 			}
 			if (action.op === "enroll") {
-				const delegated = hasActiveWorktreeDelegation(ctx.cwd);
+				let delegated = false;
+				if (ctx.mode !== "tui") {
+					try {
+						delegated = hasActiveWorktreeDelegation(ctx.cwd);
+					} catch (error) {
+						const code = error instanceof WorktreeDelegationFenceError ? error.code : "delegation_read_failed";
+						const message = error instanceof Error ? error.message : String(error);
+						return failCanaryTool(taskId, action.op, "blocked", code, message, "repair or re-grant the worktree delegation lease from the host");
+					}
+				}
 				if (ctx.mode !== "tui" && !delegated) return failCanaryTool(taskId, action.op, "blocked", "tui_required", "literal-user authorization is TUI-only", "invoke the TUI Tool");
 				const entryRefusal = delegated ? null : piRunEntryRefusal("enroll", ctx);
 				if (entryRefusal)

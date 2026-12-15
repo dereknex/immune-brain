@@ -546,7 +546,7 @@ export type AssuranceAdvanceResult = AssuranceRecoveryFields & (
 	| { state: "rework"; operation: "qa"; operation_id: string; summary: string }
 	| { state: "cancelled"; operation: "qa" | "review"; operation_id: string; reason: string }
 	| { state: "failed"; operation: "qa" | "review"; operation_id: string; reason: string }
-	| { state: "failed"; operation: "complete"; reason: string; settle_commit?: SettleCommitResult }
+	| { state: "failed"; operation: "complete"; code?: string; reason: string; settle_commit?: SettleCommitResult }
 	/**
 	 * Read-only Review evidence preparation failed after QA authority settled.
 	 * The Kernel obligation stays `run_review`, nothing was lost, and the same
@@ -603,7 +603,7 @@ export type AssuranceSubmitReviewResult = AssuranceRecoveryFields & (
 	| ReviewIncompleteResult
 	| { state: "rework"; operation: "review"; operation_id: string; summary: string; convergence?: ReworkConvergence[] }
 	| { state: "review_preparation_failed"; operation: "review"; operation_id: string; reason: string; code?: ReviewPreparationError["code"]; recovery_action?: string }
-	| { state: "failed"; operation: "complete"; reason: string; settle_commit?: SettleCommitResult }
+	| { state: "failed"; operation: "complete"; code?: string; reason: string; settle_commit?: SettleCommitResult }
 	| { state: "completed"; settle_commit?: SettleCommitResult }
 	| { state: "settlement_unknown"; operation: "qa" | "review"; operation_id: string; reason: string }
 	| { state: "blocked"; reason: string; code?: "verdict_invalid"; recovery_action?: string });

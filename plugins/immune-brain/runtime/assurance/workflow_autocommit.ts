@@ -9,11 +9,11 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { accessSync, chmodSync, constants, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { readAuditExportMode } from "../config/layered_config";
+import { resolveConfig } from "../config/layered_config";
 import { readGitIntegrationPreference } from "../git_integration_preference";
 import { readSettledTaskEvidence, readTaskRecordRaw, type SettledTaskEvidence } from "../kernel/storage";
 import { auditEvidencePaths, auditRunRecordPath, auditRunTerminalProofPath } from "../kernel/storage_paths";
-import { readWorktreeDelegation } from "../kernel/worktree_delegation";
+import { readWorktreeDelegation, WorktreeDelegationFenceError } from "../kernel/worktree_delegation";
 import { isLiveTaskRecordContract, type TaskRecord } from "../kernel/types";
 import { taskCommitRevisionIdentity, taskStatusIdentity, type TaskDeliveryRecord } from "../workspace_scope";
 
@@ -335,7 +335,7 @@ export type SettleCommitMode = "auto" | "serial_initiative" | "delegated_worktre
 
 export type SettleCommitResult =
 	| { mode: SettleCommitMode; committed: true; commit: string; paths: string[]; no_push?: boolean }
-	| { mode: SettleCommitMode; committed: false; reason: string; no_push?: boolean };
+	| { mode: SettleCommitMode; committed: false; reason: string; code?: string; no_push?: boolean };
 
 function resolveSettleCommitOptions(signalOrOptions?: AbortSignal | SettleCommitOptions): {
 	signal?: AbortSignal;
@@ -451,34 +451,126 @@ export function stageSettledAuditPaths(projectRoot: string, taskId: string, sign
  * `{ committed: false, reason }` so the caller aborts completion and leaves
  * the run `active` and recoverable.
  */
+type CommitPolicyResolution =
+	| { kind: "not_applicable" }
+	| { kind: "error"; result: SettleCommitResult }
+	| { kind: "commit"; root: string; commitMode: SettleCommitMode; delegated: boolean; delegationNoPush: boolean };
+
+function resolveCommitPolicy(
+	projectRoot: string,
+	sequentialInitiativeAuthorized: boolean,
+	options: { allowPostCompleteGitAuditSkip: boolean },
+): CommitPolicyResolution {
+	let root: string;
+	try {
+		root = realpathSync(resolve(projectRoot));
+	} catch (error) {
+		return {
+			kind: "error",
+			result: {
+				mode: sequentialInitiativeAuthorized ? "serial_initiative" : "auto",
+				committed: false,
+				code: "settle_config_unreadable",
+				reason: `settle_config_unreadable: cannot resolve project root: ${error instanceof Error ? error.message : String(error)}`,
+			},
+		};
+	}
+
+	let delegation: ReturnType<typeof readWorktreeDelegation>;
+	try {
+		delegation = readWorktreeDelegation(root);
+	} catch (error) {
+		const code = error instanceof WorktreeDelegationFenceError ? error.code : "delegation_read_failed";
+		const message = error instanceof Error ? error.message : String(error);
+		return {
+			kind: "error",
+			result: {
+				mode: "delegated_worktree",
+				committed: false,
+				code,
+				reason: `${code}: ${message}`,
+			},
+		};
+	}
+
+	const delegated = delegation?.unattended === true;
+	const delegationNoPush = delegation !== null && delegated && delegation.no_push === true;
+
+	let pref: ReturnType<typeof readGitIntegrationPreference>;
+	let config: ReturnType<typeof resolveConfig>;
+	try {
+		pref = readGitIntegrationPreference(root);
+		config = resolveConfig(root);
+	} catch (error) {
+		return {
+			kind: "error",
+			result: {
+				mode: delegated ? "delegated_worktree" : sequentialInitiativeAuthorized ? "serial_initiative" : "auto",
+				committed: false,
+				code: "settle_config_unreadable",
+				reason: `settle_config_unreadable: ${error instanceof Error ? error.message : String(error)}`,
+				...(delegationNoPush ? { no_push: true } : {}),
+			},
+		};
+	}
+
+	if (delegated) {
+		const projectError = config.diagnostics.find(
+			(d) => d.severity === "error" && d.file === config.files.project,
+		);
+		if (pref.diagnostic || projectError) {
+			const detail = projectError?.message ?? pref.diagnostic ?? "invalid configuration";
+			return {
+				kind: "error",
+				result: {
+					mode: "delegated_worktree",
+					committed: false,
+					code: "settle_config_unreadable",
+					reason: `settle_config_unreadable: cannot complete delegated delivery with invalid configuration (${detail})`,
+					...(delegationNoPush ? { no_push: true } : {}),
+				},
+			};
+		}
+	}
+
+	if (pref.mode !== "auto" && !sequentialInitiativeAuthorized && !delegated) {
+		return { kind: "not_applicable" };
+	}
+	// When interactive auto-mode exports terminal audit evidence to Git, commit once after complete.
+	if (
+		options.allowPostCompleteGitAuditSkip &&
+		!delegated &&
+		!sequentialInitiativeAuthorized &&
+		pref.mode === "auto" &&
+		config.audit_export.value === "git"
+	) {
+		return { kind: "not_applicable" };
+	}
+	return {
+		kind: "commit",
+		root,
+		commitMode: delegated ? "delegated_worktree" : pref.mode === "auto" ? "auto" : "serial_initiative",
+		delegated,
+		delegationNoPush,
+	};
+}
+
 export function commitPendingDeliveryBeforeComplete(
 	projectRoot: string,
 	taskId: string,
 	signalOrOptions?: AbortSignal | SettleCommitOptions,
 ): SettleCommitResult | null {
 	const { signal, sequentialInitiativeAuthorized } = resolveSettleCommitOptions(signalOrOptions);
-	let root: string;
-	let commitMode: SettleCommitMode;
-	let delegated = false;
-	let delegationNoPush = false;
-	try {
-		root = realpathSync(resolve(projectRoot));
-		const delegation = readWorktreeDelegation(root);
-		delegated = delegation?.unattended === true;
-		delegationNoPush = delegation !== null && delegated && delegation.no_push === true;
-		const prefMode = readGitIntegrationPreference(root).mode;
-		if (prefMode !== "auto" && !sequentialInitiativeAuthorized && !delegated) return null;
-		// When interactive auto-mode exports terminal audit evidence to Git, commit once after complete.
-		if (!delegated && !sequentialInitiativeAuthorized && prefMode === "auto" && readAuditExportMode(root) === "git") {
-			return null;
-		}
-		commitMode = delegated ? "delegated_worktree" : prefMode === "auto" ? "auto" : "serial_initiative";
-	} catch {
-		return null;
-	}
-	const skipped = (reason: string): SettleCommitResult => ({
+	const policy = resolveCommitPolicy(projectRoot, sequentialInitiativeAuthorized, {
+		allowPostCompleteGitAuditSkip: true,
+	});
+	if (policy.kind === "not_applicable") return null;
+	if (policy.kind === "error") return policy.result;
+	const { root, commitMode, delegated, delegationNoPush } = policy;
+	const skipped = (reason: string, code?: string): SettleCommitResult => ({
 		mode: commitMode,
 		committed: false,
+		...(code ? { code } : {}),
 		reason,
 		...(delegationNoPush ? { no_push: true } : {}),
 	});
@@ -535,24 +627,16 @@ export function commitSettledDelivery(
 	signalOrOptions?: AbortSignal | SettleCommitOptions,
 ): SettleCommitResult | null {
 	const { signal, sequentialInitiativeAuthorized } = resolveSettleCommitOptions(signalOrOptions);
-	let root: string;
-	let commitMode: SettleCommitMode;
-	let delegated = false;
-	let delegationNoPush = false;
-	try {
-		root = realpathSync(resolve(projectRoot));
-		const delegation = readWorktreeDelegation(root);
-		delegated = delegation?.unattended === true;
-		delegationNoPush = delegation !== null && delegated && delegation.no_push === true;
-		const prefMode = readGitIntegrationPreference(root).mode;
-		if (prefMode !== "auto" && !sequentialInitiativeAuthorized && !delegated) return null;
-		commitMode = delegated ? "delegated_worktree" : prefMode === "auto" ? "auto" : "serial_initiative";
-	} catch {
-		return null;
-	}
-	const skipped = (reason: string): SettleCommitResult => ({
+	const policy = resolveCommitPolicy(projectRoot, sequentialInitiativeAuthorized, {
+		allowPostCompleteGitAuditSkip: false,
+	});
+	if (policy.kind === "not_applicable") return null;
+	if (policy.kind === "error") return policy.result;
+	const { root, commitMode, delegated, delegationNoPush } = policy;
+	const skipped = (reason: string, code?: string): SettleCommitResult => ({
 		mode: commitMode,
 		committed: false,
+		...(code ? { code } : {}),
 		reason,
 		...(delegationNoPush ? { no_push: true } : {}),
 	});

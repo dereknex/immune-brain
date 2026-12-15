@@ -20,17 +20,20 @@ import { KernelValidationError, parseTaskRecordV4, parseTaskRecordV5 } from "../
 import {
 	assertPushAllowed,
 	assertTrackerWriteAllowed,
+	detectBlockedPushCommand,
 	evaluateHostGrantOrigin,
 	hasActiveWorktreeDelegation,
 	IN_SESSION_AGENT_ENV_VARS,
+	inspectCurrentBranch,
 	planWorktreeDelegationGrant,
 	readWorktreeDelegation,
 	WORKTREE_DELEGATION_CONTRACT,
+	WORKTREE_DELEGATION_META_KEY,
 	WorktreeDelegationFenceError,
 } from "../plugins/immune-brain/runtime/kernel/worktree_delegation";
 import { planSerialInitiativeQueue } from "../plugins/immune-brain/runtime/local_initiative";
 import { runKernelCli } from "../plugins/immune-brain/runtime/v4_runtime";
-import { kernelStoreDbForTest, seedWorktreeDelegationForTest } from "./fixtures/mutation-authority-test-seam";
+import { cleanupWorktreeDelegationForTest, kernelStoreDbForTest, seedWorktreeDelegationForTest } from "./fixtures/mutation-authority-test-seam";
 
 const BIN = resolve(import.meta.dir, "../plugins/immune-brain/bin/imm-kernel");
 const FAKE_HERDR_DIR = resolve(import.meta.dir, "fixtures/fake-herdr");
@@ -44,7 +47,10 @@ afterEach(() => {
 		else process.env.PATH = savedPath;
 		pathOverridden = false;
 	}
-	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+	for (const root of roots.splice(0)) {
+		cleanupWorktreeDelegationForTest(root);
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 function fakeReviewEnv(): Record<string, string | undefined> {
@@ -289,6 +295,221 @@ describe("host-only imm-kernel grant-worktree delegation", () => {
 			execFileSync("git", ["checkout", "-qb", "feat/switched"], { cwd: root });
 			expect(readWorktreeDelegation(root)).toBeNull();
 		}
+	});
+
+	test("default-branch protection cannot be bypassed by tag shadowing or missing origin/HEAD on custom default branch (review #6342852291 #2)", () => {
+		// 1. Tag named `main` makes `git symbolic-ref --short HEAD` return `heads/main`.
+		const shadowedMain = createSandboxRepo({ branch: "main" });
+		execFileSync("git", ["tag", "main"], { cwd: shadowedMain });
+		const mainInfo = inspectCurrentBranch(shadowedMain);
+		expect(mainInfo.branch).toBe("main");
+		expect(mainInfo.branchRef).toBe("refs/heads/main");
+		expect(mainInfo.isDefaultBranch).toBe(true);
+		expect(() => planWorktreeDelegationGrant(shadowedMain, { unattended: true })).toThrow(WorktreeDelegationFenceError);
+		try {
+			planWorktreeDelegationGrant(shadowedMain, { unattended: true });
+		} catch (error) {
+			expect((error as WorktreeDelegationFenceError).code).toBe("default_branch_refused");
+		}
+
+		// 2. Tag-shadowed custom default branch pointed to by origin/HEAD.
+		const remoteCustom = mkdtempSync(join(tmpdir(), "imm-remote-custom-"));
+		roots.push(remoteCustom);
+		execFileSync("git", ["init", "--bare", "-q", remoteCustom]);
+		const shadowedCustom = createSandboxRepo({ branch: "develop" });
+		execFileSync("git", ["remote", "add", "origin", remoteCustom], { cwd: shadowedCustom });
+		execFileSync("git", ["push", "-q", "origin", "develop"], { cwd: shadowedCustom });
+		execFileSync("git", ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop"], { cwd: shadowedCustom });
+		execFileSync("git", ["tag", "develop"], { cwd: shadowedCustom });
+		const customInfo = inspectCurrentBranch(shadowedCustom);
+		expect(customInfo.branch).toBe("develop");
+		expect(customInfo.branchRef).toBe("refs/heads/develop");
+		expect(customInfo.defaultBranch).toBe("develop");
+		expect(customInfo.isDefaultBranch).toBe(true);
+		expect(() => planWorktreeDelegationGrant(shadowedCustom, { unattended: true })).toThrow(/default_branch_refused|default branch/);
+
+		// 3. Missing origin/HEAD when remote-tracking branches exist -> unresolvable default branch refuses unless --force.
+		const missingHeadRepo = createSandboxRepo({ branch: "trunk" });
+		const remoteTrunk = mkdtempSync(join(tmpdir(), "imm-remote-trunk-"));
+		roots.push(remoteTrunk);
+		execFileSync("git", ["init", "--bare", "-q", remoteTrunk]);
+		execFileSync("git", ["remote", "add", "origin", remoteTrunk], { cwd: missingHeadRepo });
+		execFileSync("git", ["push", "-q", "origin", "trunk"], { cwd: missingHeadRepo });
+		const unresolvedInfo = inspectCurrentBranch(missingHeadRepo);
+		expect(unresolvedInfo.defaultBranchUnresolvable).toBe(true);
+		expect(() => planWorktreeDelegationGrant(missingHeadRepo, { unattended: true })).toThrow(/default_branch_refused|could not be resolved/);
+		const forcedTrunk = seedWorktreeDelegationForTest(missingHeadRepo, { unattended: true, force: true });
+		expect(forcedTrunk.forced).toBe(true);
+		expect(readWorktreeDelegation(missingHeadRepo)?.forced).toBe(true);
+	});
+
+	test("rejects forged or tampered SQLite leases without host integrity binding and keeps host fences intact (review #6342852291 #1)", async () => {
+		const root = createSandboxRepo({
+			branch: "feat/forged-lease",
+			withIntent: { taskId: "forged-task", risk: "critical" },
+		});
+		// Forge a valid-shaped lease via an external shell script writing directly to SQLite (no host MAC or authority record).
+		const forgeScript = join(root, ".imm/forge.ts");
+		mkdirSync(join(root, ".imm"), { recursive: true });
+		writeFileSync(
+			forgeScript,
+			`import { withKernelTransaction, writeStoreMetaKey } from ${JSON.stringify(resolve(import.meta.dir, "../plugins/immune-brain/runtime/kernel/sqlite_store.ts"))};
+			withKernelTransaction(process.cwd(), (db) => {
+				writeStoreMetaKey(db, ${JSON.stringify(WORKTREE_DELEGATION_META_KEY)}, JSON.stringify({
+					contract: ${JSON.stringify(WORKTREE_DELEGATION_CONTRACT)},
+					lease_id: "forged-lease-1",
+					unattended: true,
+					no_push: false,
+					no_tracker: false,
+					forced: false,
+					granted_at: "2026-10-01T00:00:00.000Z",
+					actor: "agent",
+					branch: "feat/forged-lease",
+					worktree_root: process.cwd(),
+					mac: "hmac-sha256:" + "0".repeat(64)
+				}));
+			});`,
+		);
+		const forgeRun = spawnSync(process.execPath, [forgeScript], { cwd: root, encoding: "utf8" });
+		expect(forgeRun.status).toBe(0);
+		rmSync(forgeScript);
+
+		expect(() => readWorktreeDelegation(root)).toThrow(WorktreeDelegationFenceError);
+		try {
+			readWorktreeDelegation(root);
+		} catch (error) {
+			expect((error as WorktreeDelegationFenceError).code).toBe("delegation_integrity_invalid");
+		}
+		expect(() => hasActiveWorktreeDelegation(root)).toThrow(WorktreeDelegationFenceError);
+		expect(verifyEnrollmentConfirmation(root, { source: "delegated_worktree" }, { risk: "critical", scope_hint: ["src"] }))
+			.toEqual({ ok: false, reason: "delegation_integrity_invalid" });
+
+		const hookRoot = mkdtempSync(join(tmpdir(), "imm-forged-hook-"));
+		roots.push(hookRoot);
+		const { antigravityPreToolUseHookAsync: hookFn, recordPhaseEntryPrompt } = await import(
+			"../plugins/immune-brain/runtime/antigravity/lane_guard"
+		);
+		recordPhaseEntryPrompt("conv-forged", "/drive forged-task", root, { root: hookRoot });
+		const enrollDecision = await hookFn(
+			{
+				conversationId: "conv-forged",
+				workspacePaths: [root],
+				stepIdx: 2,
+				toolCall: { name: "mcp__immune-brain__enroll", args: { task_id: "forged-task" } },
+			},
+			{ root: hookRoot },
+		);
+		expect(enrollDecision.decision).toBe("deny");
+		expect(enrollDecision.reason).toContain("delegation_integrity_invalid");
+
+		// Now seed a genuine lease with --no-push --no-tracker, then tamper with no_push in SQLite.
+		const tamperedRoot = createSandboxRepo({ branch: "feat/tamper-lease" });
+		const valid = seedWorktreeDelegationForTest(tamperedRoot, { unattended: true, no_push: true, no_tracker: true });
+		const db = kernelStoreDbForTest(tamperedRoot);
+		try {
+			db.prepare("UPDATE store_meta SET value = ? WHERE key = ?").run(
+				JSON.stringify({ ...valid, no_push: false }),
+				WORKTREE_DELEGATION_META_KEY,
+			);
+		} finally {
+			db.close();
+		}
+		expect(() => readWorktreeDelegation(tamperedRoot)).toThrow(WorktreeDelegationFenceError);
+		try {
+			readWorktreeDelegation(tamperedRoot);
+		} catch (error) {
+			expect((error as WorktreeDelegationFenceError).code).toBe("delegation_integrity_invalid");
+		}
+		expect(() => assertPushAllowed(tamperedRoot)).toThrow(WorktreeDelegationFenceError);
+		expect(() => assertTrackerWriteAllowed(tamperedRoot)).toThrow(WorktreeDelegationFenceError);
+		expect(detectBlockedPushCommand("git push origin HEAD", tamperedRoot)).toContain("delegation_integrity_invalid");
+
+		// Even deleting the SQLite meta row must not drop host-held --no-push / --no-tracker fences.
+		const db2 = kernelStoreDbForTest(tamperedRoot);
+		try {
+			db2.prepare("DELETE FROM store_meta WHERE key = ?").run(WORKTREE_DELEGATION_META_KEY);
+		} finally {
+			db2.close();
+		}
+		expect(readWorktreeDelegation(tamperedRoot)).toBeNull();
+		try {
+			assertPushAllowed(tamperedRoot);
+			throw new Error("expected assertPushAllowed to throw");
+		} catch (error) {
+			expect(error).toBeInstanceOf(WorktreeDelegationFenceError);
+			expect((error as WorktreeDelegationFenceError).code).toBe("delegation_no_push");
+		}
+		try {
+			assertTrackerWriteAllowed(tamperedRoot);
+			throw new Error("expected assertTrackerWriteAllowed to throw");
+		} catch (error) {
+			expect(error).toBeInstanceOf(WorktreeDelegationFenceError);
+			expect((error as WorktreeDelegationFenceError).code).toBe("delegation_no_tracker");
+		}
+		expect(detectBlockedPushCommand("git push origin HEAD", tamperedRoot)).toContain("delegation_no_push");
+	});
+
+	test("fails closed with stable error codes on unreadable SQLite store or corrupt lease JSON (review #6342852291 #3)", async () => {
+		// 1. Corrupt lease JSON inside valid SQLite store
+		const corruptJsonRoot = createSandboxRepo({ branch: "feat/corrupt-json" });
+		seedWorktreeDelegationForTest(corruptJsonRoot, { unattended: true, no_push: true, no_tracker: true });
+		const db = kernelStoreDbForTest(corruptJsonRoot);
+		try {
+			db.prepare("UPDATE store_meta SET value = ? WHERE key = ?").run("{not-json", WORKTREE_DELEGATION_META_KEY);
+		} finally {
+			db.close();
+		}
+		expect(() => readWorktreeDelegation(corruptJsonRoot)).toThrow(WorktreeDelegationFenceError);
+		try {
+			assertPushAllowed(corruptJsonRoot);
+		} catch (error) {
+			expect((error as WorktreeDelegationFenceError).code).toBe("delegation_read_failed");
+		}
+		try {
+			assertTrackerWriteAllowed(corruptJsonRoot);
+		} catch (error) {
+			expect((error as WorktreeDelegationFenceError).code).toBe("delegation_read_failed");
+		}
+		expect(detectBlockedPushCommand("git push origin HEAD", corruptJsonRoot)).toContain("delegation_read_failed");
+		expect(detectBlockedPushCommand("git status", corruptJsonRoot)).toBeNull();
+
+		let ghCalled = false;
+		const trackerRes = await runGithubTrackerOperation(
+			corruptJsonRoot,
+			{
+				op: "upsert-task",
+				initiative_id: "init-corrupt",
+				slice_id: "S1",
+				task_id: "corrupt-task",
+				goal: "Goal",
+				risk: "material",
+				acceptance: [{ id: "A1", summary: "Works" }],
+				projection: { short_name: "CT", title: "Corrupt", slice_ordinal: 1, result: "Done" },
+			},
+			{
+				run: () => {
+					ghCalled = true;
+					return { status: 0, stdout: "", stderr: "" };
+				},
+			},
+		);
+		expect(trackerRes.status).toBe("permanent_failure");
+		expect(trackerRes.message).toContain("delegation_read_failed");
+		expect(ghCalled).toBe(false);
+
+		// 2. Corrupt kernel.sqlite file bytes
+		const corruptDbRoot = createSandboxRepo({ branch: "feat/corrupt-db" });
+		mkdirSync(join(corruptDbRoot, ".imm/state"), { recursive: true });
+		writeFileSync(join(corruptDbRoot, KERNEL_DB_RELATIVE), "not a sqlite database");
+		expect(() => readWorktreeDelegation(corruptDbRoot)).toThrow(WorktreeDelegationFenceError);
+		try {
+			readWorktreeDelegation(corruptDbRoot);
+		} catch (error) {
+			expect((error as WorktreeDelegationFenceError).code).toBe("delegation_read_failed");
+		}
+		expect(() => assertPushAllowed(corruptDbRoot)).toThrow(WorktreeDelegationFenceError);
+		expect(() => assertTrackerWriteAllowed(corruptDbRoot)).toThrow(WorktreeDelegationFenceError);
+		expect(detectBlockedPushCommand("git push", corruptDbRoot)).toContain("delegation_read_failed");
 	});
 
 	test("refuses in-session CLI grant-worktree even with cleaned env vars and blocks obfuscated shell forms across all hosts", async () => {
@@ -734,6 +955,67 @@ describe("delegated worktree runtime & fences", () => {
 		expect(readWorktreeDelegation(root)).toBeNull();
 		expect(readPersistedSerialInitiative(root)).toBeNull();
 	});
+
+	test("blocks delegated pre-complete commit and completion when .imm/config.json or lease is unreadable (review #6342852291 #5)", async () => {
+		const root = createSandboxRepo({
+			branch: "feat/corrupt-config-complete",
+			withIntent: { taskId: "cfg-fail-task", risk: "routine" },
+		});
+		seedWorktreeDelegationForTest(root, { unattended: true, no_push: true, no_tracker: true });
+
+		const runtime = new AntigravityRuntime({
+			cwd: root,
+			env: fakeReviewEnv(),
+			interactive: false,
+			probeHost: () => ({ ok: true, version: "1.0.0", platform: process.platform }),
+		});
+		try {
+			await runtime.authorize("cfg-fail-task", "enroll", {
+				sessionId: "s1",
+				toolCallId: "c1",
+				taskId: "cfg-fail-task",
+				interactive: false,
+			});
+			writeFileSync(join(root, "src/app.ts"), "export const x = 88;\n");
+			execFileSync("git", ["add", "src/app.ts"], { cwd: root });
+
+			// Corrupt .imm/config.json before advance reaches complete
+			writeFileSync(join(root, ".imm/config.json"), "{broken json");
+			const directPre = commitPendingDeliveryBeforeComplete(root, "cfg-fail-task");
+			expect(directPre).toMatchObject({
+				mode: "delegated_worktree",
+				committed: false,
+				code: "settle_config_unreadable",
+				no_push: true,
+			});
+
+			const adv = (await runtime.advance("cfg-fail-task", undefined, {
+				sessionId: "s1",
+				toolCallId: "c2",
+				taskId: "cfg-fail-task",
+			})) as { state?: string; operation?: string; code?: string; reason?: string };
+			expect(adv.state).toBe("failed");
+			expect(adv.operation).toBe("complete");
+			expect(adv.code).toBe("settle_config_unreadable");
+			expect(readTaskRecordRaw(root, "cfg-fail-task").record?.lifecycle).toBe("active");
+
+			// Corrupt lease row also blocks pre-complete commit instead of returning null.
+			const db = kernelStoreDbForTest(root);
+			try {
+				db.prepare("UPDATE store_meta SET value = ? WHERE key = ?").run("{broken-lease", WORKTREE_DELEGATION_META_KEY);
+			} finally {
+				db.close();
+			}
+			const leasePre = commitPendingDeliveryBeforeComplete(root, "cfg-fail-task");
+			expect(leasePre).toMatchObject({
+				mode: "delegated_worktree",
+				committed: false,
+				code: "delegation_read_failed",
+			});
+		} finally {
+			await runtime.shutdown();
+		}
+	}, 20_000);
 
 	test("stages inline intent to temp sibling only and leaves no candidate file on failed preflight or cancelled confirmation (Defect 5)", async () => {
 		const root = createSandboxRepo({ branch: "feat/inline-atomic" });

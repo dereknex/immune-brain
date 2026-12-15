@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { readWorktreeDelegation } from "./kernel/worktree_delegation";
+import { assertTrackerWriteAllowed, WorktreeDelegationFenceError } from "./kernel/worktree_delegation";
 import { bodyLimitFailure, carrierConflict, childBody, createInitiativeBody, initiativeIssueTitle, publicationBatchDrift, publicationIntentDrift, taskIssueTitle } from "./github_issue_tracker_bodies";
 import type { AmendmentExecutionContext } from "./github_issue_tracker_bodies";
 import { CONTRACT, MAX_TERMINAL_SUFFIX_BYTES, createGhTransport, desiredTaskLabels, ghFailure, initiativeLookup, labelAvailabilityFailure, labelMutationArgs, ownedTaskLookup, readBlockedByIds, readSubIssueNumbers, redactGithubDiagnostic, result, sameTrackedBody, snapshot, taskLookup, terminalSuffix } from "./github_issue_tracker_core";
@@ -604,13 +604,13 @@ export async function runGithubInitiativePublication(
 	}
 	const conflict = carrierConflict(absoluteRoot, "create-initiative", prepared.initiative.initiative_id);
 	if (conflict) return publicationResultWithPlan(plannedTaskIds, conflict.status, conflict.message, conflict);
-	const delegation = readWorktreeDelegation(absoluteRoot);
-	if (delegation?.unattended && delegation.no_tracker) {
-		return publicationResultWithPlan(
-			plannedTaskIds,
-			"permanent_failure",
-			"delegation_no_tracker: remote GitHub issue/PR writes are disabled by active worktree delegation (--no-tracker)",
-		);
+	try {
+		assertTrackerWriteAllowed(absoluteRoot);
+	} catch (error) {
+		const message = error instanceof WorktreeDelegationFenceError
+			? `${error.code}: ${error.message}`
+			: `delegation_read_failed: ${error instanceof Error ? error.message : String(error)}`;
+		return publicationResultWithPlan(plannedTaskIds, "permanent_failure", message);
 	}
 	const initial = await snapshot(absoluteRoot, gh, "create-initiative");
 	if ("contract" in initial) return publicationResultWithPlan(plannedTaskIds, initial.status, initial.message, initial);

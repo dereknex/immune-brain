@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { taskCommitRevisionIdentity } from "../workspace_scope";
@@ -214,6 +214,41 @@ export function formatProofRef(
 	return `sqlite:runs/${taskId}/${runId}`;
 }
 
+function checkBaseIsAncestor(
+	root: string,
+	baseSha: string,
+	headSha: string,
+	baseRef: string,
+):
+	| { ok: true }
+	| { ok: false; reason: "base_not_ancestor" | "base_coverage_diff_failed"; error: string } {
+	const res = spawnSync(
+		"git",
+		["--no-optional-locks", "-c", "diff.autoRefreshIndex=false", "merge-base", "--is-ancestor", baseSha, headSha],
+		{ cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+	);
+	if (res.error) {
+		return {
+			ok: false,
+			reason: "base_coverage_diff_failed",
+			error: res.error.message || "git merge-base --is-ancestor failed",
+		};
+	}
+	if (res.status === 0) return { ok: true };
+	if (res.status === 1) {
+		return {
+			ok: false,
+			reason: "base_not_ancestor",
+			error: `base ref '${baseRef}' (${baseSha}) is not an ancestor of HEAD (${headSha})`,
+		};
+	}
+	return {
+		ok: false,
+		reason: "base_coverage_diff_failed",
+		error: (typeof res.stderr === "string" && res.stderr.trim()) || "git merge-base --is-ancestor failed",
+	};
+}
+
 function resolveSettledCoveredPaths(
 	root: string,
 	floor: RiskFloor,
@@ -224,12 +259,27 @@ function resolveSettledCoveredPaths(
 	settledCount: number;
 	coveredPaths: Set<string>;
 	coverageError: string | null;
+	coverageFailureReason?: "base_not_ancestor" | "base_coverage_diff_failed";
 } {
+	const ancestorCheck = checkBaseIsAncestor(root, baseSha, headSha, baseSha);
+	if (!ancestorCheck.ok) {
+		return {
+			settledCount: 0,
+			coveredPaths: new Set<string>(),
+			coverageError: ancestorCheck.error,
+			coverageFailureReason: ancestorCheck.reason,
+		};
+	}
 	let terminalRows: ReturnType<typeof listTerminalRunRows> = [];
 	try {
 		terminalRows = withKernelRead(root, (db) => listTerminalRunRows(db)) ?? [];
-	} catch {
-		return { settledCount: 0, coveredPaths: new Set<string>(), coverageError: null };
+	} catch (error) {
+		return {
+			settledCount: 0,
+			coveredPaths: new Set<string>(),
+			coverageError: error instanceof Error ? error.message : String(error),
+			coverageFailureReason: "base_coverage_diff_failed",
+		};
 	}
 	const validSettled: Array<{ record: TaskRecord }> = [];
 	for (const row of terminalRows) {
@@ -281,6 +331,8 @@ function resolveSettledCoveredPaths(
 				floor,
 			);
 			if (!decision.complete) continue;
+			const intervalAncestor = checkBaseIsAncestor(root, baseHead, endCommit, baseHead);
+			if (!intervalAncestor.ok) continue;
 			const revList = gitRun(root, ["rev-list", `${baseHead}..${endCommit}`]);
 			if (!revList.ok) {
 				coverageError = revList.stderr || `git rev-list ${baseHead}..${endCommit} failed`;
@@ -366,6 +418,22 @@ export function evaluateBaseRiskFloorCoverage(
 	const floorTier = changedPathRiskFloor(diff.changed_paths, floor);
 	const highestRisk: TaskRisk | null =
 		floorTier ?? (diff.changed_paths.length > 0 ? "routine" : null);
+	const ancestor = checkBaseIsAncestor(root, diff.base_sha, diff.head_sha, baseRef);
+	if (!ancestor.ok) {
+		return {
+			base_ref: baseRef,
+			base_valid: true,
+			highest_risk: highestRisk,
+			floor_invalid: floorInvalid,
+			floor_prefixes: prefixes,
+			changed_paths: diff.changed_paths,
+			covered_by_settled_proof: false,
+			uncovered_paths: diff.changed_paths,
+			coverage_reason: ancestor.reason,
+			error: ancestor.error,
+		};
+	}
+
 	const dirty = inspectDirtyWorktreePaths(root);
 	if (dirty.dirty) {
 		return {
@@ -382,7 +450,7 @@ export function evaluateBaseRiskFloorCoverage(
 		};
 	}
 
-	const { settledCount, coveredPaths, coverageError } = resolveSettledCoveredPaths(
+	const { settledCount, coveredPaths, coverageError, coverageFailureReason } = resolveSettledCoveredPaths(
 		root,
 		floor,
 		diff.base_sha,
@@ -399,7 +467,7 @@ export function evaluateBaseRiskFloorCoverage(
 			changed_paths: diff.changed_paths,
 			covered_by_settled_proof: false,
 			uncovered_paths: diff.changed_paths,
-			coverage_reason: "base_coverage_diff_failed",
+			coverage_reason: coverageFailureReason ?? "base_coverage_diff_failed",
 			error: coverageError,
 		};
 	}
@@ -574,7 +642,12 @@ export function buildInspectDiagnostics(input: DiagnosticsInput): {
 		input.riskFloor.base_valid &&
 		!input.riskFloor.covered_by_settled_proof
 	) {
-		if (
+		if (input.riskFloor.coverage_reason === "base_not_ancestor") {
+			pushReason("base_not_ancestor");
+			if (input.riskFloor.uncovered_paths.length > 0) {
+				pushReason("uncovered_base_changes");
+			}
+		} else if (
 			input.riskFloor.coverage_reason === "uncovered_base_changes" ||
 			input.riskFloor.coverage_reason === "no_settled_run" ||
 			input.riskFloor.coverage_reason === "base_coverage_diff_failed"
@@ -592,6 +665,7 @@ export function buildInspectDiagnostics(input: DiagnosticsInput): {
 
 	const summaryParts: string[] = [];
 	if (reasons.includes("invalid_base_ref") && input.riskFloor.error) summaryParts.push(input.riskFloor.error);
+	if (reasons.includes("base_not_ancestor") && input.riskFloor.error) summaryParts.push(input.riskFloor.error);
 	if (reasons.includes("no_run")) summaryParts.push("No Kernel run recorded in this worktree");
 	if (reasons.includes("unsettled_run") && input.run) {
 		summaryParts.push(`Run ${input.run.run_id} is ${input.run.status}, not settled`);

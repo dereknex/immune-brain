@@ -22,7 +22,7 @@ import {
 	type InspectRunSummary,
 } from "../kernel/inspect_projection";
 import type { RiskFloor } from "../kernel/risk_floor";
-import type { WorktreeDelegationSummary } from "../kernel/worktree_delegation";
+import { WorktreeDelegationFenceError, type WorktreeDelegationSummary } from "../kernel/worktree_delegation";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
@@ -71,6 +71,19 @@ export function journalFor(
 }
 
 export function sourceFailure(command: string, error: unknown): KernelExecution {
+	if (error instanceof WorktreeDelegationFenceError) {
+		return {
+			result: errorResult(error.code, error.message, 1),
+			journal: journalFor(
+				command,
+				null,
+				"rejected",
+				"source_invalid",
+				null,
+				"Repair or re-grant the worktree delegation lease from the host before retrying.",
+			),
+		};
+	}
 	const message = error instanceof Error ? error.message : String(error);
 	const code: JournalReasonCode = message.startsWith("source_missing:")
 		? "source_missing"

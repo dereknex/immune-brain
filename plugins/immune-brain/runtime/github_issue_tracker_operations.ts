@@ -1,5 +1,5 @@
 import { readTaskIntent } from "./kernel/intent";
-import { readWorktreeDelegation } from "./kernel/worktree_delegation";
+import { assertTrackerWriteAllowed, WorktreeDelegationFenceError } from "./kernel/worktree_delegation";
 import { basename, relative, resolve, sep } from "node:path";
 import { baselineHistoricalSlices, bodyLimitFailure, carrierConflict, childBody, closeParentWhenComplete, closeTerminalIssue, confirmTerminalOwnership, createInitiative, createInitiativeBody, historicalScenarioListings, initiativeDisplayNames, initiativeIssueTitle, normalizeTaskScenarios, projectionText, publicationPlan, retainHistoricalScenarioIds, taskIssueTitle, upsertTask, validateAmendmentBinding, validateOperation } from "./github_issue_tracker_bodies";
 import type { AmendmentExecutionContext, PreparedPublicationTask } from "./github_issue_tracker_bodies";
@@ -173,13 +173,13 @@ export async function runGithubTrackerOperation(
 		return result(input.op, "permanent_failure", error instanceof Error ? error.message : String(error));
 	}
 	const absoluteRoot = resolve(root);
-	const delegation = readWorktreeDelegation(absoluteRoot);
-	if (delegation?.unattended && delegation.no_tracker) {
-		return result(
-			operation.op,
-			"permanent_failure",
-			"delegation_no_tracker: remote GitHub issue/PR writes are disabled by active worktree delegation (--no-tracker)",
-		);
+	try {
+		assertTrackerWriteAllowed(absoluteRoot);
+	} catch (error) {
+		const message = error instanceof WorktreeDelegationFenceError
+			? `${error.code}: ${error.message}`
+			: `delegation_read_failed: ${error instanceof Error ? error.message : String(error)}`;
+		return result(operation.op, "permanent_failure", message);
 	}
 	if (operation.op !== "mark-terminal") {
 		const conflict = carrierConflict(absoluteRoot, operation.op, operation.initiative_id);

@@ -7,7 +7,7 @@ import { AntigravityRuntime } from "../plugins/immune-brain/runtime/antigravity/
 import { runKernelCli } from "../plugins/immune-brain/runtime/v4_runtime";
 import { KERNEL_DB_RELATIVE, STATE_RELATIVE } from "../plugins/immune-brain/runtime/kernel/storage_paths";
 import { IN_SESSION_AGENT_ENV_VARS } from "../plugins/immune-brain/runtime/kernel/worktree_delegation";
-import { kernelStoreDbForTest, seedWorktreeDelegationForTest } from "./fixtures/mutation-authority-test-seam";
+import { cleanupWorktreeDelegationForTest, kernelStoreDbForTest, seedWorktreeDelegationForTest } from "./fixtures/mutation-authority-test-seam";
 
 const BIN = resolve(import.meta.dir, "../plugins/immune-brain/bin/imm-kernel");
 const FAKE_HERDR_DIR = resolve(import.meta.dir, "fixtures/fake-herdr");
@@ -21,7 +21,10 @@ afterEach(() => {
 		else process.env.PATH = savedPath;
 		pathOverridden = false;
 	}
-	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+	for (const root of roots.splice(0)) {
+		cleanupWorktreeDelegationForTest(root);
+		rmSync(root, { recursive: true, force: true });
+	}
 });
 
 function fakeReviewEnv(): Record<string, string | undefined> {
@@ -456,5 +459,43 @@ describe("imm-kernel inspect --json machine contract", () => {
 		expect(missingProofUntargeted.run.settled).toBe(false);
 		expect(missingProofUntargeted.run.head_sha).toBeNull();
 		expect(missingProofUntargeted.unmet_reasons).toContain("terminal_proof_missing");
+	}, 60_000);
+
+	test("fails closed with base_not_ancestor when --base points at a diverged sibling branch (review #6342852291 #4)", async () => {
+		const { root, baseSha } = createInspectFixtureRepo({
+			riskFloor: { material: ["auth"], critical: ["security"] },
+		});
+		seedWorktreeDelegationForTest(root, { unattended: true, no_push: true, no_tracker: true });
+
+		// Create a diverged sibling branch from common ancestor with x=2 on src/index.ts.
+		execFileSync("git", ["checkout", "-qb", "sibling-main", baseSha], { cwd: root });
+		writeFileSync(join(root, "src/index.ts"), "export const v = 2;\n");
+		execFileSync("git", ["add", "src/index.ts"], { cwd: root });
+		execFileSync("git", ["commit", "-qm", "sibling advances src/index.ts to 2"], { cwd: root });
+		const siblingSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+
+		// Switch back to feature branch and settle a task changing src/index.ts 0 -> 1.
+		execFileSync("git", ["checkout", "-q", "feat/inspect-test"], { cwd: root });
+		await settleDelegatedTask(root, "diverge-task", "Set src/index.ts to 1", ["src"], "routine", () => {
+			writeFileSync(join(root, "src/index.ts"), "export const v = 1;\n");
+			return ["src/index.ts"];
+		});
+
+		// Against common ancestor, coverage is true; against diverged sibling branch, diff 2 -> 1 was never reviewed!
+		const ancestorInspect = JSON.parse((await runKernelCli(["inspect", "--base", baseSha, "--json"], root)).stdout);
+		expect(ancestorInspect.risk_floor.covered_by_settled_proof).toBe(true);
+
+		const siblingInspect = JSON.parse((await runKernelCli(["inspect", "--base", siblingSha, "--json"], root)).stdout);
+		expect(siblingInspect.risk_floor).toMatchObject({
+			base_ref: siblingSha,
+			base_valid: true,
+			covered_by_settled_proof: false,
+			coverage_reason: "base_not_ancestor",
+		});
+		expect(siblingInspect.risk_floor.uncovered_paths).toContain("src/index.ts");
+		expect(siblingInspect.unmet_reasons).toContain("base_not_ancestor");
+		expect(siblingInspect.feedback).toMatchObject({
+			status: "rework_required",
+		});
 	}, 60_000);
 });

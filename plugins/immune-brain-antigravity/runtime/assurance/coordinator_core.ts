@@ -702,7 +702,7 @@ export class AssuranceCoordinator {
 		options: { signal?: AbortSignal } = {},
 	): Promise<
 		| { state: "completed"; settle_commit?: NonNullable<Awaited<ReturnType<NonNullable<AssuranceCoordinatorPorts["beforeComplete"]>>>> }
-		| { state: "failed"; operation: "complete"; reason: string; settle_commit?: NonNullable<Awaited<ReturnType<NonNullable<AssuranceCoordinatorPorts["beforeComplete"]>>>> }
+		| { state: "failed"; operation: "complete"; code?: string; reason: string; settle_commit?: NonNullable<Awaited<ReturnType<NonNullable<AssuranceCoordinatorPorts["beforeComplete"]>>>> }
 	> {
 		const preCommit = this.ports.beforeComplete
 			? await this.ports.beforeComplete(ctx, taskId, { signal: options.signal })
@@ -711,6 +711,7 @@ export class AssuranceCoordinator {
 			return {
 				state: "failed",
 				operation: "complete",
+				...(preCommit.code ? { code: preCommit.code } : {}),
 				reason: preCommit.reason ?? "settle commit failed before completion",
 				settle_commit: preCommit,
 			};

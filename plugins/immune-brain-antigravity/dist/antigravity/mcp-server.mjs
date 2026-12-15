@@ -4,9 +4,9 @@ import { stdin as stdin2, stdout as stdout2 } from "node:process";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 
 // plugins/immune-brain/runtime/host-core/mcp_runtime.ts
-import { randomUUID as randomUUID7 } from "node:crypto";
+import { randomUUID as randomUUID8 } from "node:crypto";
 import { existsSync as existsSync11, realpathSync as realpathSync11 } from "node:fs";
-import { dirname as dirname8, isAbsolute as isAbsolute7, join as join14, resolve as resolve12 } from "node:path";
+import { dirname as dirname9, isAbsolute as isAbsolute8, join as join14, resolve as resolve12 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { stdin, stdout } from "node:process";
 
@@ -10640,6 +10640,7 @@ class AssuranceCoordinator {
       return {
         state: "failed",
         operation: "complete",
+        ...preCommit.code ? { code: preCommit.code } : {},
         reason: preCommit.reason ?? "settle commit failed before completion",
         settle_commit: preCommit
       };
@@ -11023,8 +11024,26 @@ Counter-path: ${exhaustedDispute.counter_path}`
 }
 // plugins/immune-brain/runtime/kernel/worktree_delegation.ts
 import { execFileSync as execFileSync10 } from "node:child_process";
-import { existsSync as existsSync10, mkdirSync as mkdirSync5, readFileSync as readFileSync13, realpathSync as realpathSync10, writeFileSync as writeFileSync6 } from "node:fs";
-import { basename as basename2, join as join13, resolve as resolve11 } from "node:path";
+import { createHash as createHash18, createHmac, randomBytes as randomBytes2, randomUUID as randomUUID7, timingSafeEqual } from "node:crypto";
+import {
+  closeSync as closeSync5,
+  constants as constants4,
+  existsSync as existsSync10,
+  fstatSync as fstatSync4,
+  fsyncSync as fsyncSync3,
+  lstatSync as lstatSync9,
+  mkdirSync as mkdirSync5,
+  openSync as openSync5,
+  readFileSync as readFileSync13,
+  readSync,
+  realpathSync as realpathSync10,
+  renameSync as renameSync3,
+  rmSync as rmSync5,
+  writeFileSync as writeFileSync6,
+  writeSync
+} from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { basename as basename2, dirname as dirname8, isAbsolute as isAbsolute7, join as join13, resolve as resolve11 } from "node:path";
 var WORKTREE_DELEGATION_CONTRACT = "assurance_kernel/worktree_delegation/v1";
 var WORKTREE_DELEGATION_META_KEY = "worktree_delegation";
 var KNOWN_AGENT_PROCESS_NAMES = new Set([
@@ -11046,6 +11065,14 @@ var inSessionAgentHostMarker = null;
 function markInSessionAgentHostProcess(source) {
   if (typeof source === "string" && source.trim().length > 0) {
     inSessionAgentHostMarker = source.trim();
+  }
+}
+class WorktreeDelegationFenceError extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.name = "WorktreeDelegationFenceError";
+    this.code = code;
   }
 }
 function canonicalRoot3(root) {
@@ -11116,10 +11143,7 @@ function detectSelfGrantCommand(rawCommand) {
   }
   return null;
 }
-function detectBlockedPushCommand(rawCommand, root) {
-  const lease = readWorktreeDelegation(root);
-  if (!lease?.unattended || !lease.no_push)
-    return null;
+function containsGitPushCommand(rawCommand) {
   const variants = [rawCommand, normalizeShellCommandForGuard(rawCommand)];
   for (const text of variants) {
     const segments = text.split(/(?:&&|\|\||;|\||\r?\n|\$\(|`)/);
@@ -11128,11 +11152,24 @@ function detectBlockedPushCommand(rawCommand, root) {
       if (!trimmed)
         continue;
       if (/^(?:(?:env|command|exec)\s+(?:[^\s=]+=[^\s]+\s+)*)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]+\s+)*(?:\S*[\\/])?git(?:\s+(?:-[A-Za-z]\s+\S+|-\S+|--[a-z0-9-]+(?:=\S+)?))*\s+push(?:\s|$)/i.test(trimmed)) {
-        return "delegation_no_push: git push is blocked by active worktree delegation (--no-push)";
+        return true;
       }
     }
   }
-  return null;
+  return false;
+}
+function detectBlockedPushCommand(rawCommand, root) {
+  if (!containsGitPushCommand(rawCommand))
+    return null;
+  try {
+    assertPushAllowed(root);
+    return null;
+  } catch (error) {
+    if (error instanceof WorktreeDelegationFenceError) {
+      return `${error.code}: ${error.message}`;
+    }
+    return `delegation_read_failed: ${error instanceof Error ? error.message : String(error)}`;
+  }
 }
 function gitStdout(root, args) {
   try {
@@ -11145,6 +11182,145 @@ function gitStdout(root, args) {
     return null;
   }
 }
+var LEASE_MAC_PATTERN = /^hmac-sha256:[a-f0-9]{64}$/;
+var HEX_SECRET_PATTERN = /^[a-f0-9]{64}$/;
+function worktreeDelegationAuthorityDir() {
+  const xdg = process.env.XDG_STATE_HOME;
+  const base = xdg && isAbsolute7(xdg) ? xdg : join13(homedir2(), ".local", "state");
+  return join13(base, "immune-brain", "worktree-delegation");
+}
+function hostSecretKeyPath(authorityDir = worktreeDelegationAuthorityDir()) {
+  return join13(authorityDir, "host-secret.key");
+}
+function hostLeaseRecordPath(canonical, authorityDir = worktreeDelegationAuthorityDir()) {
+  const digest = createHash18("sha256").update(canonical).digest("hex");
+  return join13(authorityDir, "leases", `${digest}.json`);
+}
+function ownedByCurrentUid(stat) {
+  if (stat.isSymbolicLink())
+    return false;
+  const uid = process.getuid?.();
+  return uid === undefined || stat.uid === uid;
+}
+function verifyPrivateParentDirs(filePath, authorityDir) {
+  const leasesDir = join13(authorityDir, "leases");
+  const dirs = dirname8(filePath) === leasesDir ? [authorityDir, leasesDir] : [authorityDir];
+  for (const dir of dirs) {
+    let stat;
+    try {
+      stat = lstatSync9(dir);
+    } catch (error) {
+      if (error.code === "ENOENT") {
+        throw new WorktreeDelegationFenceError("delegation_integrity_invalid", `delegation authority directory missing: ${dir}`);
+      }
+      throw new WorktreeDelegationFenceError("delegation_read_failed", `cannot inspect delegation authority directory ${dir}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (!stat.isDirectory() || !ownedByCurrentUid(stat) || (stat.mode & 511) !== 448) {
+      throw new WorktreeDelegationFenceError("delegation_integrity_invalid", `delegation authority directory ${dir} failed ownership or permission check`);
+    }
+  }
+}
+function readPrivateAuthorityFile(filePath, authorityDir) {
+  let stat;
+  try {
+    stat = lstatSync9(filePath);
+  } catch (error) {
+    if (error.code === "ENOENT")
+      return null;
+    throw new WorktreeDelegationFenceError("delegation_read_failed", `cannot stat delegation authority file ${filePath}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!stat.isFile() || !ownedByCurrentUid(stat) || (stat.mode & 511) !== 384) {
+    throw new WorktreeDelegationFenceError("delegation_integrity_invalid", `delegation authority file ${filePath} failed ownership or permission check`);
+  }
+  verifyPrivateParentDirs(filePath, authorityDir);
+  let fd;
+  try {
+    fd = openSync5(filePath, constants4.O_RDONLY | constants4.O_NOFOLLOW | constants4.O_NONBLOCK);
+  } catch (error) {
+    if (error.code === "ENOENT")
+      return null;
+    throw new WorktreeDelegationFenceError("delegation_read_failed", `cannot open delegation authority file ${filePath}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    const fstat = fstatSync4(fd);
+    if (!fstat.isFile() || !ownedByCurrentUid(fstat) || (fstat.mode & 511) !== 384) {
+      throw new WorktreeDelegationFenceError("delegation_integrity_invalid", `delegation authority file ${filePath} failed fd ownership or permission check`);
+    }
+    const buf = Buffer.alloc(fstat.size);
+    let offset = 0;
+    while (offset < fstat.size) {
+      const bytesRead = readSync(fd, buf, offset, fstat.size - offset, offset);
+      if (bytesRead === 0)
+        break;
+      offset += bytesRead;
+    }
+    return buf.subarray(0, offset).toString("utf8");
+  } catch (error) {
+    if (error instanceof WorktreeDelegationFenceError)
+      throw error;
+    throw new WorktreeDelegationFenceError("delegation_read_failed", `cannot read delegation authority file ${filePath}: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    closeSync5(fd);
+  }
+}
+function readHostSecretKey(authorityDir = worktreeDelegationAuthorityDir()) {
+  const keyPath = hostSecretKeyPath(authorityDir);
+  const raw = readPrivateAuthorityFile(keyPath, authorityDir);
+  if (raw === null)
+    return null;
+  const trimmed = raw.trim();
+  if (!HEX_SECRET_PATTERN.test(trimmed)) {
+    throw new WorktreeDelegationFenceError("delegation_integrity_invalid", "host delegation secret key is malformed");
+  }
+  return trimmed;
+}
+function canonicalLeasePayloadJson(payload) {
+  return JSON.stringify({
+    contract: payload.contract,
+    lease_id: payload.lease_id,
+    unattended: payload.unattended,
+    no_push: payload.no_push,
+    no_tracker: payload.no_tracker,
+    forced: payload.forced,
+    granted_at: payload.granted_at,
+    actor: payload.actor,
+    branch: payload.branch,
+    worktree_root: payload.worktree_root
+  });
+}
+function computeWorktreeDelegationMac(payload, secretHex) {
+  const mac = createHmac("sha256", Buffer.from(secretHex, "hex")).update(canonicalLeasePayloadJson(payload)).digest("hex");
+  return `hmac-sha256:${mac}`;
+}
+function verifyWorktreeDelegationMac(lease, secretHex) {
+  if (!LEASE_MAC_PATTERN.test(lease.mac) || !HEX_SECRET_PATTERN.test(secretHex))
+    return false;
+  const expected = computeWorktreeDelegationMac(lease, secretHex);
+  const a = Buffer.from(lease.mac, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+function readVerifiedHostLeaseRecord(canonical, authorityDir = worktreeDelegationAuthorityDir()) {
+  const recordPath = hostLeaseRecordPath(canonical, authorityDir);
+  const raw = readPrivateAuthorityFile(recordPath, authorityDir);
+  if (raw === null)
+    return null;
+  let decoded;
+  try {
+    decoded = JSON.parse(raw);
+  } catch (error) {
+    throw new WorktreeDelegationFenceError("delegation_read_failed", `host delegation lease record is corrupted JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const parsed = parseWorktreeDelegation(decoded);
+  if (!parsed || canonicalRoot3(parsed.worktree_root) !== canonical) {
+    throw new WorktreeDelegationFenceError("delegation_integrity_invalid", "host delegation lease record failed schema or worktree binding validation");
+  }
+  const secret = readHostSecretKey(authorityDir);
+  if (!secret || !verifyWorktreeDelegationMac(parsed, secret)) {
+    throw new WorktreeDelegationFenceError("delegation_integrity_invalid", "host delegation lease record failed integrity verification");
+  }
+  return parsed;
+}
 function inspectCurrentBranch(root) {
   const resolved = canonicalRoot3(root);
   const inside = gitStdout(resolved, ["rev-parse", "--is-inside-work-tree"]);
@@ -11152,21 +11328,80 @@ function inspectCurrentBranch(root) {
     return {
       isGitRepo: false,
       branch: null,
+      branchRef: null,
       defaultBranch: null,
+      defaultBranchRef: null,
+      defaultBranchUnresolvable: false,
       isDefaultBranch: false,
       detached: false
     };
   }
-  const symbolic = gitStdout(resolved, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
-  const detached = symbolic === null;
-  const branch = symbolic && symbolic.length > 0 ? symbolic : null;
-  const remoteHead = gitStdout(resolved, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]);
-  const defaultBranch = remoteHead ? remoteHead.replace(/^origin\//, "") : null;
-  const isDefaultBranch = branch !== null && (branch === "main" || branch === "master" || defaultBranch !== null && branch === defaultBranch);
+  const rawHeadRef = gitStdout(resolved, ["symbolic-ref", "--quiet", "HEAD"]);
+  const branchRef = rawHeadRef && rawHeadRef.startsWith("refs/heads/") ? rawHeadRef : null;
+  const detached = branchRef === null;
+  const branch = branchRef ? branchRef.slice("refs/heads/".length) : null;
+  const protectedDefaultRefs = new Set(["refs/heads/main", "refs/heads/master"]);
+  let defaultBranchRef = null;
+  let defaultBranchUnresolvable = false;
+  const originHead = gitStdout(resolved, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
+  if (originHead && originHead.startsWith("refs/remotes/origin/")) {
+    const target = originHead.slice("refs/remotes/origin/".length);
+    if (target && target !== "HEAD") {
+      defaultBranchRef = `refs/heads/${target}`;
+      protectedDefaultRefs.add(defaultBranchRef);
+    }
+  }
+  const remotesOut = gitStdout(resolved, ["for-each-ref", "--format=%(refname)%09%(symref)", "refs/remotes"]);
+  if (remotesOut === null) {
+    defaultBranchUnresolvable = true;
+  } else {
+    let hasRemoteTrackingBranch = false;
+    let hasRemoteHeadSymref = defaultBranchRef !== null;
+    for (const line of remotesOut.split(/\r?\n/)) {
+      if (!line)
+        continue;
+      const tab = line.indexOf("\t");
+      const refname = tab >= 0 ? line.slice(0, tab) : line;
+      const symref = tab >= 0 ? line.slice(tab + 1) : "";
+      const remoteHeadMatch = /^refs\/remotes\/([^/]+)\/HEAD$/.exec(refname);
+      if (remoteHeadMatch) {
+        const remotePrefix = `refs/remotes/${remoteHeadMatch[1]}/`;
+        if (symref.startsWith(remotePrefix)) {
+          const target = symref.slice(remotePrefix.length);
+          if (target && target !== "HEAD") {
+            const candidateRef = `refs/heads/${target}`;
+            protectedDefaultRefs.add(candidateRef);
+            if (!defaultBranchRef)
+              defaultBranchRef = candidateRef;
+            hasRemoteHeadSymref = true;
+          }
+        }
+        continue;
+      }
+      if (/^refs\/remotes\/[^/]+\/.+$/.test(refname)) {
+        hasRemoteTrackingBranch = true;
+      }
+    }
+    if (hasRemoteTrackingBranch && !hasRemoteHeadSymref) {
+      defaultBranchUnresolvable = true;
+    }
+  }
+  const configuredDefault = gitStdout(resolved, ["config", "--get", "init.defaultBranch"]);
+  if (configuredDefault && configuredDefault.length > 0) {
+    const normalized = configuredDefault.startsWith("refs/heads/") ? configuredDefault : `refs/heads/${configuredDefault.replace(/^heads\//, "")}`;
+    protectedDefaultRefs.add(normalized);
+    if (!defaultBranchRef)
+      defaultBranchRef = normalized;
+  }
+  const defaultBranch = defaultBranchRef ? defaultBranchRef.slice("refs/heads/".length) : null;
+  const isDefaultBranch = branchRef !== null && protectedDefaultRefs.has(branchRef);
   return {
     isGitRepo: true,
     branch,
+    branchRef,
     defaultBranch,
+    defaultBranchRef,
+    defaultBranchUnresolvable,
     isDefaultBranch,
     detached
   };
@@ -11195,6 +11430,8 @@ function parseWorktreeDelegation(raw) {
     return null;
   if (typeof record.worktree_root !== "string" || record.worktree_root.length === 0)
     return null;
+  if (typeof record.mac !== "string" || !LEASE_MAC_PATTERN.test(record.mac))
+    return null;
   return {
     contract: WORKTREE_DELEGATION_CONTRACT,
     lease_id: record.lease_id,
@@ -11205,23 +11442,38 @@ function parseWorktreeDelegation(raw) {
     granted_at: record.granted_at,
     actor: record.actor,
     branch: record.branch,
-    worktree_root: record.worktree_root
+    worktree_root: record.worktree_root,
+    mac: record.mac
   };
 }
-function readStoredWorktreeDelegationUnvalidated(canonical) {
+function readVerifiedStoredWorktreeDelegation(canonical) {
+  let raw;
   try {
-    const raw = withKernelRead(canonical, (db) => readStoreMetaKey(db, WORKTREE_DELEGATION_META_KEY));
-    if (!raw)
-      return null;
-    const parsed = parseWorktreeDelegation(JSON.parse(raw));
-    if (!parsed)
-      return null;
-    if (canonicalRoot3(parsed.worktree_root) !== canonical)
-      return null;
-    return parsed;
-  } catch {
-    return null;
+    raw = withKernelRead(canonical, (db) => readStoreMetaKey(db, WORKTREE_DELEGATION_META_KEY));
+  } catch (error) {
+    throw new WorktreeDelegationFenceError("delegation_read_failed", `failed to read worktree delegation lease: ${error instanceof Error ? error.message : String(error)}`);
   }
+  if (raw === null)
+    return null;
+  let decoded;
+  try {
+    decoded = JSON.parse(raw);
+  } catch (error) {
+    throw new WorktreeDelegationFenceError("delegation_read_failed", `worktree delegation lease is corrupted JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const parsed = parseWorktreeDelegation(decoded);
+  if (!parsed || canonicalRoot3(parsed.worktree_root) !== canonical) {
+    throw new WorktreeDelegationFenceError("delegation_integrity_invalid", "worktree delegation lease failed schema or worktree binding validation");
+  }
+  const secret = readHostSecretKey();
+  if (!secret || !verifyWorktreeDelegationMac(parsed, secret)) {
+    throw new WorktreeDelegationFenceError("delegation_integrity_invalid", "worktree delegation lease failed host integrity MAC verification");
+  }
+  const hostRecord = readVerifiedHostLeaseRecord(canonical);
+  if (!hostRecord || hostRecord.mac !== parsed.mac || canonicalLeasePayloadJson(hostRecord) !== canonicalLeasePayloadJson(parsed)) {
+    throw new WorktreeDelegationFenceError("delegation_integrity_invalid", "worktree delegation lease does not match host-held authority record");
+  }
+  return parsed;
 }
 function validateStoredWorktreeDelegation(root, parsed) {
   const canonical = canonicalRoot3(root);
@@ -11232,13 +11484,14 @@ function validateStoredWorktreeDelegation(root, parsed) {
     return null;
   if (parsed.branch !== branchInfo.branch)
     return null;
-  if (parsed.unattended && branchInfo.isDefaultBranch && !parsed.forced)
+  if (parsed.unattended && !parsed.forced && (branchInfo.isDefaultBranch || branchInfo.defaultBranchUnresolvable)) {
     return null;
+  }
   return parsed;
 }
 function readWorktreeDelegation(root) {
   const canonical = canonicalRoot3(root);
-  const parsed = readStoredWorktreeDelegationUnvalidated(canonical);
+  const parsed = readVerifiedStoredWorktreeDelegation(canonical);
   if (!parsed)
     return null;
   return validateStoredWorktreeDelegation(canonical, parsed);
@@ -11246,6 +11499,28 @@ function readWorktreeDelegation(root) {
 function hasActiveWorktreeDelegation(root) {
   const lease = readWorktreeDelegation(root);
   return lease !== null && lease.unattended === true;
+}
+function assertPushAllowed(root) {
+  const canonical = canonicalRoot3(root);
+  const lease = readWorktreeDelegation(canonical);
+  if (lease?.unattended && lease.no_push) {
+    throw new WorktreeDelegationFenceError("delegation_no_push", "git push is blocked by active worktree delegation (--no-push)");
+  }
+  const hostLease = readVerifiedHostLeaseRecord(canonical);
+  if (hostLease?.unattended && hostLease.no_push && hostLease.branch === inspectCurrentBranch(canonical).branch) {
+    throw new WorktreeDelegationFenceError("delegation_no_push", "git push is blocked by active worktree delegation (--no-push)");
+  }
+}
+function assertTrackerWriteAllowed(root) {
+  const canonical = canonicalRoot3(root);
+  const lease = readWorktreeDelegation(canonical);
+  if (lease?.unattended && lease.no_tracker) {
+    throw new WorktreeDelegationFenceError("delegation_no_tracker", "remote GitHub issue/PR writes are disabled by active worktree delegation (--no-tracker)");
+  }
+  const hostLease = readVerifiedHostLeaseRecord(canonical);
+  if (hostLease?.unattended && hostLease.no_tracker && hostLease.branch === inspectCurrentBranch(canonical).branch) {
+    throw new WorktreeDelegationFenceError("delegation_no_tracker", "remote GitHub issue/PR writes are disabled by active worktree delegation (--no-tracker)");
+  }
 }
 
 // plugins/immune-brain/runtime/host-core/mcp_runtime.ts
@@ -11460,9 +11735,9 @@ function createMcpRuntime(profile, options = {}) {
   let negotiatedRoots = false;
   let rootsWorkspace;
   let rootsProvider = options.rootsProvider;
-  const connectionId = randomUUID7();
+  const connectionId = randomUUID8();
   const resolveWorkspace = async (meta, signal) => {
-    let workspace = typeof meta.workspace === "string" && isAbsolute7(meta.workspace) ? meta.workspace : undefined;
+    let workspace = typeof meta.workspace === "string" && isAbsolute8(meta.workspace) ? meta.workspace : undefined;
     if (!workspace && rootsProvider && (negotiatedRoots || options.rootsProvider)) {
       if (rootsWorkspace === undefined) {
         let roots;
@@ -11481,7 +11756,7 @@ function createMcpRuntime(profile, options = {}) {
     return workspace;
   };
   const bundle = options.bundleIdentity ?? watchBundleIdentity(profile.bundlePath);
-  const kernelCliCandidate = resolve12(dirname8(profile.bundlePath), "../../bin/imm-kernel");
+  const kernelCliCandidate = resolve12(dirname9(profile.bundlePath), "../../bin/imm-kernel");
   const kernelCliPath = existsSync11(kernelCliCandidate) ? kernelCliCandidate : null;
   const staleBundleMessage = () => `this MCP server started from ${bundle.path}, which changed on disk after startup; it still runs the old bundle`;
   const consumeAdmission = options.consumePhaseAdmission ?? ((toolCallId, operation) => profile.consumePhaseAdmission(toolCallId, operation));
@@ -11703,7 +11978,7 @@ function metaWorkspacePath(meta) {
   if (!Array.isArray(paths) || typeof paths[0] !== "string")
     return;
   const first = paths[0].trim();
-  return first && isAbsolute7(first) ? first : undefined;
+  return first && isAbsolute8(first) ? first : undefined;
 }
 function firstFileRootPath(roots) {
   for (const root of roots ?? []) {
@@ -11712,7 +11987,7 @@ function firstFileRootPath(roots) {
       continue;
     try {
       const path = fileURLToPath3(uri);
-      if (isAbsolute7(path))
+      if (isAbsolute8(path))
         return path;
     } catch {}
   }
@@ -12238,21 +12513,21 @@ function runMcpEntry(profile, entrySuffixes) {
 }
 
 // plugins/immune-brain/runtime/antigravity/review_host.ts
-import { constants as constants5, closeSync as closeSync6, fstatSync as fstatSync5, lstatSync as lstatSync11, openSync as openSync6, readdirSync as readdirSync6, readSync as readSync2 } from "node:fs";
+import { constants as constants6, closeSync as closeSync7, fstatSync as fstatSync6, lstatSync as lstatSync12, openSync as openSync7, readdirSync as readdirSync6, readSync as readSync3 } from "node:fs";
 import { tmpdir as tmpdir3 } from "node:os";
 import { basename as basename3, join as join17, resolve as resolve13 } from "node:path";
 
 // plugins/immune-brain/runtime/host-core/hook_event_log.ts
-import { lstatSync as lstatSync10, readdirSync as readdirSync5, rmSync as rmSync6 } from "node:fs";
-import { dirname as dirname9, join as join16 } from "node:path";
+import { lstatSync as lstatSync11, readdirSync as readdirSync5, rmSync as rmSync7 } from "node:fs";
+import { dirname as dirname10, join as join16 } from "node:path";
 import { tmpdir as tmpdir2 } from "node:os";
 
 // plugins/immune-brain/runtime/host-core/private_file.ts
-import { createHash as createHash18 } from "node:crypto";
-import { constants as constants4, closeSync as closeSync5, fstatSync as fstatSync4, ftruncateSync, lstatSync as lstatSync9, mkdirSync as mkdirSync6, openSync as openSync5, readSync, rmSync as rmSync5, writeSync } from "node:fs";
+import { createHash as createHash19 } from "node:crypto";
+import { constants as constants5, closeSync as closeSync6, fstatSync as fstatSync5, ftruncateSync, lstatSync as lstatSync10, mkdirSync as mkdirSync6, openSync as openSync6, readSync as readSync2, rmSync as rmSync6, writeSync as writeSync2 } from "node:fs";
 import { join as join15 } from "node:path";
 function sessionHash(sessionId) {
-  return createHash18("sha256").update(sessionId).digest("hex");
+  return createHash19("sha256").update(sessionId).digest("hex");
 }
 function cacheDir(root, cacheName) {
   return join15(root, cacheName);
@@ -12265,7 +12540,7 @@ function ownedByUs(stat) {
 }
 function ensurePrivateDir(dir) {
   try {
-    const existing = lstatSync9(dir);
+    const existing = lstatSync10(dir);
     return existing.isDirectory() && ownedByUs(existing) && (existing.mode & 511) === 448;
   } catch (error) {
     if (error.code !== "ENOENT")
@@ -12277,7 +12552,7 @@ function ensurePrivateDir(dir) {
     return false;
   }
   try {
-    const created = lstatSync9(dir);
+    const created = lstatSync10(dir);
     return created.isDirectory() && ownedByUs(created) && (created.mode & 511) === 448;
   } catch {
     return false;
@@ -12286,71 +12561,71 @@ function ensurePrivateDir(dir) {
 function appendPrivate(path, dir, line) {
   if (!ensurePrivateDir(dir))
     return false;
-  const flags = constants4.O_WRONLY | constants4.O_CREAT | constants4.O_APPEND | constants4.O_NOFOLLOW | constants4.O_NONBLOCK;
+  const flags = constants5.O_WRONLY | constants5.O_CREAT | constants5.O_APPEND | constants5.O_NOFOLLOW | constants5.O_NONBLOCK;
   let fd;
   try {
-    fd = openSync5(path, flags, 384);
+    fd = openSync6(path, flags, 384);
   } catch {
     return false;
   }
   try {
-    const stat = fstatSync4(fd);
+    const stat = fstatSync5(fd);
     if (!stat.isFile() || !ownedByUs(stat) || (stat.mode & 511) !== 384)
       return false;
-    return writeSync(fd, line) === Buffer.byteLength(line);
+    return writeSync2(fd, line) === Buffer.byteLength(line);
   } catch {
     return false;
   } finally {
-    closeSync5(fd);
+    closeSync6(fd);
   }
 }
 function writePrivate(path, dir, content) {
   if (!ensurePrivateDir(dir))
     return false;
-  const flags = constants4.O_WRONLY | constants4.O_CREAT | constants4.O_NOFOLLOW | constants4.O_NONBLOCK;
+  const flags = constants5.O_WRONLY | constants5.O_CREAT | constants5.O_NOFOLLOW | constants5.O_NONBLOCK;
   let fd;
   try {
-    fd = openSync5(path, flags, 384);
+    fd = openSync6(path, flags, 384);
   } catch {
     return false;
   }
   try {
-    const stat = fstatSync4(fd);
+    const stat = fstatSync5(fd);
     if (!stat.isFile() || !ownedByUs(stat) || (stat.mode & 511) !== 384)
       return false;
     ftruncateSync(fd, 0);
-    return writeSync(fd, content, 0, "utf8") === Buffer.byteLength(content);
+    return writeSync2(fd, content, 0, "utf8") === Buffer.byteLength(content);
   } catch {
     return false;
   } finally {
-    closeSync5(fd);
+    closeSync6(fd);
   }
 }
 function dropPrivate(path) {
   try {
-    const stat = lstatSync9(path);
+    const stat = lstatSync10(path);
     if (ownedByUs(stat) && stat.isFile())
-      rmSync5(path, { force: true });
+      rmSync6(path, { force: true });
   } catch {}
 }
 function readPrivate(path, maxBytes = Number.POSITIVE_INFINITY) {
   let fd;
   try {
-    fd = openSync5(path, constants4.O_RDONLY | constants4.O_NOFOLLOW | constants4.O_NONBLOCK);
+    fd = openSync6(path, constants5.O_RDONLY | constants5.O_NOFOLLOW | constants5.O_NONBLOCK);
   } catch {
     return;
   }
   try {
-    const stat = fstatSync4(fd);
+    const stat = fstatSync5(fd);
     if (!stat.isFile() || !ownedByUs(stat) || (stat.mode & 511) !== 384)
       return;
     if (stat.size > maxBytes)
       return;
     const buf = Buffer.alloc(stat.size);
-    readSync(fd, buf, 0, stat.size, 0);
+    readSync2(fd, buf, 0, stat.size, 0);
     return buf.toString("utf8");
   } finally {
-    closeSync5(fd);
+    closeSync6(fd);
   }
 }
 
@@ -12391,7 +12666,7 @@ class FileHookEventLog {
   }
   append(event) {
     const path = hookEventPath(this.cacheName, event.sessionId, this.root);
-    return appendPrivate(path, dirname9(path), `${JSON.stringify(event)}
+    return appendPrivate(path, dirname10(path), `${JSON.stringify(event)}
 `);
   }
   list(sessionId) {
@@ -12434,10 +12709,10 @@ class FileHookEventLog {
       return;
     const path = hookEventPath(this.cacheName, sessionId, this.root);
     try {
-      const stat = lstatSync10(path);
+      const stat = lstatSync11(path);
       if (!ownedByUs(stat) || stat.isSymbolicLink() || !stat.isFile() || (stat.mode & 511) !== 384)
         return;
-      rmSync6(path, { force: true });
+      rmSync7(path, { force: true });
     } catch {}
   }
 }
@@ -12668,7 +12943,7 @@ var ANTIGRAVITY_VERIFIER_PROFILE = {
 };
 function isOwnedNonSymlinkDir(dirPath) {
   try {
-    const stat = lstatSync11(dirPath);
+    const stat = lstatSync12(dirPath);
     return !stat.isSymbolicLink() && stat.isDirectory() && ownedByUs(stat);
   } catch {
     return false;
@@ -12677,18 +12952,18 @@ function isOwnedNonSymlinkDir(dirPath) {
 function readBoundedJsonObject(filePath, maxBytes = MAX_ASYNC_VERIFIER_FILE_BYTES) {
   let fd;
   try {
-    fd = openSync6(filePath, constants5.O_RDONLY | constants5.O_NOFOLLOW | constants5.O_NONBLOCK);
+    fd = openSync7(filePath, constants6.O_RDONLY | constants6.O_NOFOLLOW | constants6.O_NONBLOCK);
   } catch {
     return null;
   }
   try {
-    const stat = fstatSync5(fd);
+    const stat = fstatSync6(fd);
     if (!stat.isFile() || !ownedByUs(stat) || stat.size < 0 || stat.size > maxBytes)
       return null;
     const buf = Buffer.alloc(maxBytes + 1);
     let total = 0;
     while (total <= maxBytes) {
-      const n = readSync2(fd, buf, total, buf.length - total, total);
+      const n = readSync3(fd, buf, total, buf.length - total, total);
       if (n === 0)
         break;
       total += n;
@@ -12702,7 +12977,7 @@ function readBoundedJsonObject(filePath, maxBytes = MAX_ASYNC_VERIFIER_FILE_BYTE
   } catch {
     return null;
   } finally {
-    closeSync6(fd);
+    closeSync7(fd);
   }
 }
 function resolveValidatedSystemDir(artifactDirectoryPath, conversationId) {
@@ -12896,9 +13171,9 @@ class AntigravityReviewHost {
 }
 
 // plugins/immune-brain/runtime/antigravity/lane_guard.ts
-import { existsSync as existsSync16, lstatSync as lstatSync17, readdirSync as readdirSync9, realpathSync as realpathSync19 } from "node:fs";
-import { randomUUID as randomUUID12 } from "node:crypto";
-import { homedir as homedir3, tmpdir as tmpdir7 } from "node:os";
+import { existsSync as existsSync16, lstatSync as lstatSync18, readdirSync as readdirSync9, realpathSync as realpathSync19 } from "node:fs";
+import { randomUUID as randomUUID13 } from "node:crypto";
+import { homedir as homedir4, tmpdir as tmpdir7 } from "node:os";
 import { join as join28 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/active_task_notice.ts
@@ -12935,7 +13210,7 @@ async function activeTaskNotice(root) {
 }
 
 // plugins/immune-brain/runtime/assurance/run_continuation.ts
-import { createHash as createHash19 } from "node:crypto";
+import { createHash as createHash20 } from "node:crypto";
 var UNCHANGED_CONTINUATION_LIMIT = 1;
 var USER_WAIT_GUIDANCE = "If the remaining step is an action only the user can perform, waiting for it is a valid stop: stop without repeating the request you already made.";
 function bindRun(binding) {
@@ -12947,7 +13222,7 @@ function releasesRunBinding(prompt, phase) {
   return phase === "planner" || phase === "brainstorm" || /^(?:stop|cancel|pause)(?:\s+(?:execution|the task|this run))?[.!\s]*$/i.test(prompt.trim()) || /^(?:请)?(?:停止|取消|暂停)(?:执行|任务|本次运行|这个任务)?[。！!\s]*$/.test(prompt.trim());
 }
 function digest(value) {
-  return createHash19("sha256").update(JSON.stringify(value)).digest("hex");
+  return createHash20("sha256").update(JSON.stringify(value)).digest("hex");
 }
 function scopedSourceDigest(root, scope) {
   const snapshot = captureGitWorkspaceSnapshot(root);
@@ -13042,31 +13317,31 @@ function decideRunContinuation(previous, observation) {
 }
 
 // plugins/immune-brain/runtime/assurance/alias_file.ts
-import { closeSync as closeSync7, constants as constants6, fstatSync as fstatSync6, openSync as openSync7, readSync as readSync3, statSync as statSync5 } from "node:fs";
+import { closeSync as closeSync8, constants as constants7, fstatSync as fstatSync7, openSync as openSync8, readSync as readSync4, statSync as statSync5 } from "node:fs";
 import { join as join18 } from "node:path";
 var MAX_ALIAS_BYTES = 64 * 1024;
 function readAliasFile(path, maxBytes = MAX_ALIAS_BYTES) {
   let fd;
   try {
-    fd = openSync7(path, constants6.O_RDONLY | constants6.O_NONBLOCK);
+    fd = openSync8(path, constants7.O_RDONLY | constants7.O_NONBLOCK);
   } catch (error) {
     if (isAbsent(error))
       return null;
     throw error;
   }
   try {
-    const stat = fstatSync6(fd);
+    const stat = fstatSync7(fd);
     if (!stat.isFile())
       throw new Error(`alias is not a regular file: ${path}`);
     if (stat.size > maxBytes)
       throw new Error(`alias exceeds ${maxBytes} bytes: ${path}`);
     const buf = Buffer.alloc(maxBytes + 1);
-    const read = readSync3(fd, buf, 0, buf.length, 0);
+    const read = readSync4(fd, buf, 0, buf.length, 0);
     if (read > maxBytes)
       throw new Error(`alias exceeds ${maxBytes} bytes: ${path}`);
     return buf.toString("utf8", 0, read);
   } finally {
-    closeSync7(fd);
+    closeSync8(fd);
   }
 }
 function localSkillExists(dir, name) {
@@ -13084,8 +13359,8 @@ function isAbsent(error) {
 
 // plugins/immune-brain/runtime/local_initiative.ts
 import { execFileSync as execFileSync11 } from "node:child_process";
-import { createHash as createHash20 } from "node:crypto";
-import { lstatSync as lstatSync12, readFileSync as readFileSync14 } from "node:fs";
+import { createHash as createHash21 } from "node:crypto";
+import { lstatSync as lstatSync13, readFileSync as readFileSync14 } from "node:fs";
 import { resolve as resolve17 } from "node:path";
 
 // plugins/immune-brain/runtime/github_issue_tracker_core.ts
@@ -14306,9 +14581,11 @@ async function runGithubTrackerOperation(root, input, gh = createGhTransport()) 
     return result(input.op, "permanent_failure", error instanceof Error ? error.message : String(error));
   }
   const absoluteRoot = resolve16(root);
-  const delegation = readWorktreeDelegation(absoluteRoot);
-  if (delegation?.unattended && delegation.no_tracker) {
-    return result(operation.op, "permanent_failure", "delegation_no_tracker: remote GitHub issue/PR writes are disabled by active worktree delegation (--no-tracker)");
+  try {
+    assertTrackerWriteAllowed(absoluteRoot);
+  } catch (error) {
+    const message = error instanceof WorktreeDelegationFenceError ? `${error.code}: ${error.message}` : `delegation_read_failed: ${error instanceof Error ? error.message : String(error)}`;
+    return result(operation.op, "permanent_failure", message);
   }
   if (operation.op !== "mark-terminal") {
     const conflict = carrierConflict(absoluteRoot, operation.op, operation.initiative_id);
@@ -14341,7 +14618,7 @@ function issueTerminalEventId(body) {
 // plugins/immune-brain/runtime/local_initiative.ts
 function untrackedTaskIntentPath(root, taskId) {
   const path = `${INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
-  const stat = lstatSync12(resolve17(root, path), { throwIfNoEntry: false });
+  const stat = lstatSync13(resolve17(root, path), { throwIfNoEntry: false });
   if (!stat?.isFile())
     return null;
   try {
@@ -14362,7 +14639,7 @@ function localInitiativePath(initiativeSlug) {
   return `docs/initiatives/${initiativeSlug}.md`;
 }
 function hasLocalInitiative(root, initiativeSlug) {
-  const stat = lstatSync12(resolve17(root, localInitiativePath(initiativeSlug)), { throwIfNoEntry: false });
+  const stat = lstatSync13(resolve17(root, localInitiativePath(initiativeSlug)), { throwIfNoEntry: false });
   if (!stat)
     return false;
   if (!stat.isFile())
@@ -14654,7 +14931,7 @@ function planSerialInitiativeQueue(root, observation, options = {}) {
     status: firstStop.status,
     reason: firstStop.reason ?? firstStop.status
   } : null;
-  const plan_digest = `sha256:${createHash20("sha256").update(JSON.stringify({
+  const plan_digest = `sha256:${createHash21("sha256").update(JSON.stringify({
     initiative_id: observation.initiative_id,
     carrier,
     queue: queue.map((item) => ({
@@ -14679,12 +14956,12 @@ function planSerialInitiativeQueue(root, observation, options = {}) {
 }
 
 // plugins/immune-brain/runtime/host-core/run_continuation_session.ts
-import { existsSync as existsSync14, lstatSync as lstatSync16, realpathSync as realpathSync16, renameSync as renameSync4, rmSync as rmSync11 } from "node:fs";
-import { randomUUID as randomUUID10 } from "node:crypto";
-import { basename as basename5, dirname as dirname13, isAbsolute as isAbsolute10, join as join25, relative as relative6, resolve as resolve21 } from "node:path";
+import { existsSync as existsSync14, lstatSync as lstatSync17, realpathSync as realpathSync16, renameSync as renameSync5, rmSync as rmSync12 } from "node:fs";
+import { randomUUID as randomUUID11 } from "node:crypto";
+import { basename as basename5, dirname as dirname14, isAbsolute as isAbsolute11, join as join25, relative as relative6, resolve as resolve21 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/review_mediation.ts
-import { createHash as createHash21 } from "node:crypto";
+import { createHash as createHash22 } from "node:crypto";
 function extractVerdictJson(input) {
   if (typeof input === "string") {
     const first = input.indexOf("{");
@@ -14716,7 +14993,7 @@ function verdictFingerprint(raw) {
   });
 }
 function digestOfReviewerBytes(bytes) {
-  return `sha256:${createHash21("sha256").update(bytes).digest("hex")}`;
+  return `sha256:${createHash22("sha256").update(bytes).digest("hex")}`;
 }
 var RELEASED_REVIEW_RECOVERY = "Call advance_assurance to obtain a new Review reservation, then dispatch one fresh reviewer with the returned envelope unchanged";
 var RETAINED_REVIEW_RECOVERY = "Await the dispatched reviewer once (a Port session's await_command when the reservation carries one), then call submit_review once; do not poll submit_review and do not dispatch another reviewer";
@@ -14773,15 +15050,15 @@ async function submitMediatedReview(coordinator, ctx, taskId, verdictInput, insp
 }
 
 // plugins/immune-brain/runtime/host-core/runtime_base.ts
-import { createHash as createHash25, randomUUID as randomUUID9 } from "node:crypto";
-import { lstatSync as lstatSync15, mkdirSync as mkdirSync9, readFileSync as readFileSync19, realpathSync as realpathSync15, renameSync as renameSync3, rmSync as rmSync10, writeFileSync as writeFileSync11 } from "node:fs";
-import { dirname as dirname12, join as join24 } from "node:path";
+import { createHash as createHash26, randomUUID as randomUUID10 } from "node:crypto";
+import { lstatSync as lstatSync16, mkdirSync as mkdirSync9, readFileSync as readFileSync19, realpathSync as realpathSync15, renameSync as renameSync4, rmSync as rmSync11, writeFileSync as writeFileSync11 } from "node:fs";
+import { dirname as dirname13, join as join24 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/cli_review.ts
 import { execFileSync as execFileSync12 } from "node:child_process";
-import { accessSync as accessSync2, closeSync as closeSync8, constants as constants7, existsSync as existsSync13, fstatSync as fstatSync7, openSync as openSync8, readFileSync as readFileSync15, readSync as readSync4, realpathSync as realpathSync12, rmSync as rmSync7, writeFileSync as writeFileSync7 } from "node:fs";
-import { createHash as createHash22 } from "node:crypto";
-import { delimiter as delimiter2, dirname as dirname10, join as join19, resolve as resolve18 } from "node:path";
+import { accessSync as accessSync2, closeSync as closeSync9, constants as constants8, existsSync as existsSync13, fstatSync as fstatSync8, openSync as openSync9, readFileSync as readFileSync15, readSync as readSync5, realpathSync as realpathSync12, rmSync as rmSync8, writeFileSync as writeFileSync7 } from "node:fs";
+import { createHash as createHash23 } from "node:crypto";
+import { delimiter as delimiter2, dirname as dirname11, join as join19, resolve as resolve18 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 var REVIEW_PROFILE_RECOVERY = "Set `agents.reviewer` (a user `agents.profiles` name, `host[:model][@effort]` or { host, model?, effort? }) in the user or project configuration, then call `advance_assurance`";
 var REVIEW_BINARY = {
@@ -14824,7 +15101,7 @@ function reviewBinary(host) {
   const name = REVIEW_BINARY[host];
   return (process.env.PATH ?? "").split(delimiter2).map((dir) => join19(dir || ".", name)).find((path) => {
     try {
-      accessSync2(path, constants7.X_OK);
+      accessSync2(path, constants8.X_OK);
       return true;
     } catch {
       return false;
@@ -14839,12 +15116,12 @@ function requireReviewBinary(profile) {
 var HERDR_CORE_PROBE_TIMEOUT_MS = 15000;
 var REVIEW_TRANSPORT_RECOVERY = "Run this task inside Herdr or Herdr.app, or start a local herdr-core with `hc server start`, then call `advance_assurance`";
 function sessionRunnerPath() {
-  let dir = dirname10(fileURLToPath4(import.meta.url));
+  let dir = dirname11(fileURLToPath4(import.meta.url));
   for (let level = 0;level < 5; level++) {
     const candidate = join19(dir, "bin", "imm-kernel");
     if (existsSync13(candidate))
       return candidate;
-    dir = dirname10(dir);
+    dir = dirname11(dir);
   }
   throw new ReviewPreparationError("review_transport_unavailable", "imm-kernel is not shipped beside this runtime", "Reinstall the plugin, then call `advance_assurance`");
 }
@@ -14882,7 +15159,7 @@ function git2(root, argv) {
   return execFileSync12("git", argv, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
 }
 function digest2(bytes) {
-  return `sha256:${createHash22("sha256").update(bytes).digest("hex")}`;
+  return `sha256:${createHash23("sha256").update(bytes).digest("hex")}`;
 }
 function reviewTreeIdentity(root) {
   return {
@@ -14923,7 +15200,7 @@ function workspaceSnapshotSegment(root) {
   } catch {
     canonical = resolve18(root);
   }
-  return createHash22("sha256").update(canonical).digest("hex").slice(0, 16);
+  return createHash23("sha256").update(canonical).digest("hex").slice(0, 16);
 }
 function snapshotRef(root, operationId) {
   return `${REVIEW_SNAPSHOT_REF_PREFIX}/${workspaceSnapshotSegment(root)}/${operationId.replace(/[^A-Za-z0-9._-]/g, "_")}`;
@@ -14998,7 +15275,7 @@ function restoreReviewedTree(root, recorded, paths) {
   for (const path of paths) {
     if (live.has(path) || preexisting(path) || path.startsWith("/") || path.split("/").includes(".."))
       continue;
-    rmSync7(join19(top, path), { force: true });
+    rmSync8(join19(top, path), { force: true });
   }
   if (git2(top, ["rev-parse", "HEAD"]).trim() !== recorded.head)
     git2(top, ["reset", "--soft", recorded.head]);
@@ -15054,23 +15331,23 @@ function boundedSessionOutputTail(raw) {
   return cleaned.length <= SESSION_OUTPUT_TAIL_MAX_CHARS ? cleaned : `...${cleaned.slice(-(SESSION_OUTPUT_TAIL_MAX_CHARS - 3))}`;
 }
 function readBoundedSiblingOutputTail(awaitRecord) {
-  const outputFile = join19(dirname10(awaitRecord), "session-output.txt");
+  const outputFile = join19(dirname11(awaitRecord), "session-output.txt");
   let fd;
   try {
-    fd = openSync8(outputFile, constants7.O_RDONLY);
-    const size = fstatSync7(fd).size;
+    fd = openSync9(outputFile, constants8.O_RDONLY);
+    const size = fstatSync8(fd).size;
     if (size <= 0)
       return null;
     const chunkBytes = Math.min(size, 8192);
     const buffer = Buffer.alloc(chunkBytes);
-    readSync4(fd, buffer, 0, chunkBytes, size - chunkBytes);
+    readSync5(fd, buffer, 0, chunkBytes, size - chunkBytes);
     return boundedSessionOutputTail(buffer.toString("utf8"));
   } catch {
     return null;
   } finally {
     if (fd !== undefined) {
       try {
-        closeSync8(fd);
+        closeSync9(fd);
       } catch {}
     }
   }
@@ -15118,7 +15395,7 @@ function submitToOutput(slotId) {
 function receiptInstruction(host, slotId, output) {
   return host === "pi" ? writeToOutput(output) : submitToOutput(slotId);
 }
-function resolveAuthorityReviewPromptPath(moduleDir = dirname10(fileURLToPath4(import.meta.url))) {
+function resolveAuthorityReviewPromptPath(moduleDir = dirname11(fileURLToPath4(import.meta.url))) {
   const candidates = [
     resolve18(moduleDir, "../prompts/authority-review.md"),
     resolve18(moduleDir, "../../runtime/prompts/authority-review.md"),
@@ -15361,14 +15638,14 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
 }
 
 // plugins/immune-brain/runtime/assurance/qa.ts
-import { createHash as createHash24 } from "node:crypto";
+import { createHash as createHash25 } from "node:crypto";
 import { execFileSync as execFileSync14 } from "node:child_process";
 // plugins/immune-brain/runtime/assurance/delivery_workspace.ts
 import { execFileSync as execFileSync13 } from "node:child_process";
-import { createHash as createHash23 } from "node:crypto";
-import { chmodSync, lstatSync as lstatSync13, mkdirSync as mkdirSync7, mkdtempSync as mkdtempSync2, readdirSync as readdirSync7, readFileSync as readFileSync16, readlinkSync as readlinkSync2, realpathSync as realpathSync13, rmSync as rmSync8 } from "node:fs";
+import { createHash as createHash24 } from "node:crypto";
+import { chmodSync, lstatSync as lstatSync14, mkdirSync as mkdirSync7, mkdtempSync as mkdtempSync2, readdirSync as readdirSync7, readFileSync as readFileSync16, readlinkSync as readlinkSync2, realpathSync as realpathSync13, rmSync as rmSync9 } from "node:fs";
 import { tmpdir as tmpdir4 } from "node:os";
-import { dirname as dirname11, isAbsolute as isAbsolute8, join as join20, parse, relative as relative5, resolve as resolve19, sep as sep7 } from "node:path";
+import { dirname as dirname12, isAbsolute as isAbsolute9, join as join20, parse, relative as relative5, resolve as resolve19, sep as sep7 } from "node:path";
 
 class DeliveryWorkspaceError extends Error {
   constructor(message) {
@@ -15380,7 +15657,7 @@ function removeTaskOwnedTree(root) {
   const makeDirectoriesWritable = (path) => {
     let stat;
     try {
-      stat = lstatSync13(path);
+      stat = lstatSync14(path);
     } catch (error) {
       if (error.code === "ENOENT")
         return;
@@ -15393,7 +15670,7 @@ function removeTaskOwnedTree(root) {
       makeDirectoriesWritable(join20(path, name));
   };
   makeDirectoriesWritable(root);
-  rmSync8(root, { recursive: true, force: true });
+  rmSync9(root, { recursive: true, force: true });
 }
 var GIT_OBJECT_ID3 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 function isolatedGitEnv(extra = {}) {
@@ -15425,32 +15702,32 @@ function assertTree(tree) {
 }
 function assertInside(root, candidate, label) {
   const rel = relative5(root, candidate);
-  if (rel.startsWith(`..${sep7}`) || rel === ".." || isAbsolute8(rel))
+  if (rel.startsWith(`..${sep7}`) || rel === ".." || isAbsolute9(rel))
     throw new DeliveryWorkspaceError(`delivery ${label} escapes materialization: ${rel}`);
 }
 function resolvedSymlinkTarget(path) {
   const target = readlinkSync2(path);
-  let current = isAbsolute8(target) ? parse(target).root : parse(path).root;
-  let pending = (isAbsolute8(target) ? target.split(sep7) : [...relative5(current, dirname11(path)).split(sep7), ...target.split(sep7)]).filter(Boolean);
+  let current = isAbsolute9(target) ? parse(target).root : parse(path).root;
+  let pending = (isAbsolute9(target) ? target.split(sep7) : [...relative5(current, dirname12(path)).split(sep7), ...target.split(sep7)]).filter(Boolean);
   let links = 0;
   while (pending.length) {
     const part = pending.shift();
     if (part === ".")
       continue;
     if (part === "..") {
-      current = dirname11(current);
+      current = dirname12(current);
       continue;
     }
     const next = join20(current, part);
     try {
-      if (!lstatSync13(next).isSymbolicLink()) {
+      if (!lstatSync14(next).isSymbolicLink()) {
         current = next;
         continue;
       }
       if (++links > 40)
         throw new DeliveryWorkspaceError("delivery symlink chain is too deep");
       const nested = readlinkSync2(next);
-      if (isAbsolute8(nested))
+      if (isAbsolute9(nested))
         current = parse(nested).root;
       pending = [...nested.split(sep7).filter(Boolean), ...pending];
     } catch (error) {
@@ -15465,7 +15742,7 @@ function assertNoEscapingSymlinks(root, dir = root) {
   const realRoot = realpathSync13(root);
   for (const name of readdirSync7(dir)) {
     const path = join20(dir, name);
-    const stat = lstatSync13(path);
+    const stat = lstatSync14(path);
     if (stat.isSymbolicLink()) {
       assertInside(realRoot, resolvedSymlinkTarget(path), `symlink ${relative5(root, path)}`);
     } else if (stat.isDirectory()) {
@@ -15500,22 +15777,22 @@ function writeDeliveryTree(sourceRoot, snapshot) {
     assertTree(next);
     return next;
   } finally {
-    rmSync8(indexDirectory, { recursive: true, force: true });
+    rmSync9(indexDirectory, { recursive: true, force: true });
   }
 }
 function workspaceFiles(root, dir = root, result = Object.create(null)) {
   if (dir === root)
-    result["."] = `${lstatSync13(root).mode & 4095}:directory`;
+    result["."] = `${lstatSync14(root).mode & 4095}:directory`;
   for (const name of readdirSync7(dir).sort()) {
     const path = join20(dir, name), rel = relative5(root, path);
-    const stat = lstatSync13(path);
+    const stat = lstatSync14(path);
     if (stat.isSymbolicLink())
       result[rel] = `link:${stat.mode & 4095}:${readlinkSync2(path)}`;
     else if (stat.isDirectory()) {
       result[rel] = `${stat.mode & 4095}:directory`;
       workspaceFiles(root, path, result);
     } else if (stat.isFile())
-      result[rel] = `${stat.mode & 4095}:${createHash23("sha256").update(readFileSync16(path)).digest("hex")}`;
+      result[rel] = `${stat.mode & 4095}:${createHash24("sha256").update(readFileSync16(path)).digest("hex")}`;
     else
       throw new DeliveryWorkspaceError("delivery contains an unsupported filesystem entry");
   }
@@ -15535,7 +15812,7 @@ function assertDeliveryClean(root, tree, seal, writablePaths = []) {
   }
   if (seal === "[]") {
     for (const name of readdirSync7(root)) {
-      const stat = lstatSync13(join20(root, name));
+      const stat = lstatSync14(join20(root, name));
       if (!stat.isDirectory() || name !== ".git")
         throw new DeliveryWorkspaceError("delivery workspace was contaminated");
     }
@@ -15543,7 +15820,7 @@ function assertDeliveryClean(root, tree, seal, writablePaths = []) {
   }
   const expected = JSON.parse(seal);
   for (const path of writablePaths) {
-    if (path === "." || path === ".git" || path.startsWith(".git/") || isAbsolute8(path) || path.split("/").includes("..") || Object.keys(expected).some((p) => p === path || p.startsWith(`${path}/`)))
+    if (path === "." || path === ".git" || path.startsWith(".git/") || isAbsolute9(path) || path.split("/").includes("..") || Object.keys(expected).some((p) => p === path || p.startsWith(`${path}/`)))
       throw new DeliveryWorkspaceError("delivery writable path overlaps protected inputs");
   }
   const current = workspaceFiles(root);
@@ -15595,7 +15872,7 @@ function materializeDeliveryWorkspace(sourceRoot, tree, parent = tmpdir4()) {
 }
 
 // plugins/immune-brain/runtime/assurance/qa_findings.ts
-import { randomUUID as randomUUID8 } from "node:crypto";
+import { randomUUID as randomUUID9 } from "node:crypto";
 function qaFindingId(acceptanceId, snapshotDigest) {
   return `qa-${acceptanceId}-${attemptRef(snapshotDigest)}`;
 }
@@ -15605,7 +15882,7 @@ function qaBaselineFindingId(checkId, snapshotDigest) {
 }
 function attemptRef(snapshotDigest) {
   const digest8 = snapshotDigest.slice("sha256:".length, "sha256:".length + 8);
-  return `${digest8}-${randomUUID8().slice(0, 6)}`;
+  return `${digest8}-${randomUUID9().slice(0, 6)}`;
 }
 
 // plugins/immune-brain/runtime/assurance/qa.ts
@@ -15626,7 +15903,7 @@ function deliveryTreeForSnapshot(snapshot) {
   }
   const record = recordForSnapshot(snapshot);
   const captured = captureGitTaskRevisionSnapshot(snapshot.root, record.intent_snapshot.scope_hint, record.git_base_head, snapshot.task_id);
-  const digest = `sha256:${createHash24("sha256").update(JSON.stringify(captured)).digest("hex")}`;
+  const digest = `sha256:${createHash25("sha256").update(JSON.stringify(captured)).digest("hex")}`;
   if (digest !== snapshot.diff_hash)
     throw new Error("QA delivery identity does not match the frozen snapshot");
   return writeDeliveryTree(snapshot.root, captured);
@@ -15680,7 +15957,7 @@ async function runDeterministicQa(snapshot, descriptors, options = {}) {
     const diagnostic = (reason, stage) => [{
       acceptance_id: item.id,
       descriptor_ref: `acceptance/${item.index}/verification/command`,
-      descriptor_digest: `sha256:${createHash24("sha256").update(JSON.stringify(item.descriptor)).digest("hex")}`,
+      descriptor_digest: `sha256:${createHash25("sha256").update(JSON.stringify(item.descriptor)).digest("hex")}`,
       stage,
       outcome: reason,
       elapsed_ms: 0,
@@ -15729,7 +16006,7 @@ async function runDeterministicQa(snapshot, descriptors, options = {}) {
       return affected.map((item) => ({
         acceptance_id: item.id,
         descriptor_ref: `acceptance/${item.index}/verification/${commandStage === "prepare" ? "environment/prepare" : "command"}`,
-        descriptor_digest: `sha256:${createHash24("sha256").update(JSON.stringify(item.descriptor)).digest("hex")}`,
+        descriptor_digest: `sha256:${createHash25("sha256").update(JSON.stringify(item.descriptor)).digest("hex")}`,
         stage,
         outcome,
         ...failureKind ? { failure_kind: failureKind } : {},
@@ -15781,8 +16058,8 @@ async function runDeterministicQa(snapshot, descriptors, options = {}) {
         allCommands.push({ frozen, diagnostics: diagnostics("integrity", "command_identity_changed", affected, stage, Math.round(performance.now() - started), result) });
       evidence.push({
         stage,
-        environment: createHash24("sha256").update(environmentKey).digest("hex"),
-        command: createHash24("sha256").update(JSON.stringify(command)).digest("hex"),
+        environment: createHash25("sha256").update(environmentKey).digest("hex"),
+        command: createHash25("sha256").update(JSON.stringify(command)).digest("hex"),
         entry: frozen?.entry?.content_hash ?? null,
         exit_code: result.exit_code,
         timed_out: result.timed_out,
@@ -15864,7 +16141,7 @@ async function runDeterministicQa(snapshot, descriptors, options = {}) {
   if (findings.length)
     return { ...base, decision: "rework", findings };
   const disclosure = disclosed.length ? `; ${disclosed.map((item) => item.summary).join("; ")}` : "";
-  const executionDigest = createHash24("sha256").update(JSON.stringify({
+  const executionDigest = createHash25("sha256").update(JSON.stringify({
     tree,
     platform: process.platform,
     arch: process.arch,
@@ -15884,8 +16161,8 @@ async function runDeterministicQa(snapshot, descriptors, options = {}) {
 
 // plugins/immune-brain/runtime/assurance/workflow_autocommit.ts
 import { execFileSync as execFileSync15, spawnSync as spawnSync6 } from "node:child_process";
-import { accessSync as accessSync3, chmodSync as chmodSync2, constants as constants8, lstatSync as lstatSync14, mkdirSync as mkdirSync8, mkdtempSync as mkdtempSync3, readdirSync as readdirSync8, realpathSync as realpathSync14, readlinkSync as readlinkSync3, rmSync as rmSync9, writeFileSync as writeFileSync8 } from "node:fs";
-import { isAbsolute as isAbsolute9, join as join21, resolve as resolve20 } from "node:path";
+import { accessSync as accessSync3, chmodSync as chmodSync2, constants as constants9, lstatSync as lstatSync15, mkdirSync as mkdirSync8, mkdtempSync as mkdtempSync3, readdirSync as readdirSync8, realpathSync as realpathSync14, readlinkSync as readlinkSync3, rmSync as rmSync10, writeFileSync as writeFileSync8 } from "node:fs";
+import { isAbsolute as isAbsolute10, join as join21, resolve as resolve20 } from "node:path";
 import { tmpdir as tmpdir5 } from "node:os";
 function identityEnv(root) {
   const configured = (key) => {
@@ -15927,14 +16204,14 @@ function git4(root, args, env = process.env) {
 var splitNull2 = (output) => output.split("\x00").filter((entry) => entry.length > 0);
 function assertListedPath(root, path) {
   const parts = path.split("/");
-  if (path.length === 0 || path.includes("\x00") || path.includes("\\") || isAbsolute9(path) || parts.some((part) => part === "" || part === "." || part === ".." || part === ".git"))
+  if (path.length === 0 || path.includes("\x00") || path.includes("\\") || isAbsolute10(path) || parts.some((part) => part === "" || part === "." || part === ".." || part === ".git"))
     throw new Error(`automatic commit refuses a path outside the repository: ${JSON.stringify(path)}`);
   let current = root;
   for (const part of parts.slice(0, -1)) {
     current = join21(current, part);
     let stat;
     try {
-      stat = lstatSync14(current);
+      stat = lstatSync15(current);
     } catch {
       return;
     }
@@ -15946,7 +16223,7 @@ function snapshotWorktreeBlobs(root, paths) {
   const result = Object.create(null);
   for (const path of paths) {
     const full = join21(root, path);
-    const stat = lstatSync14(full, { throwIfNoEntry: false });
+    const stat = lstatSync15(full, { throwIfNoEntry: false });
     if (!stat) {
       result[path] = null;
       continue;
@@ -16026,7 +16303,7 @@ function commitWithPathGuard(root, dirty, before, subject, options = {}) {
           continue;
         const original = join21(originalHooks, name);
         try {
-          accessSync3(original, constants8.X_OK);
+          accessSync3(original, constants9.X_OK);
         } catch (error) {
           if (["ENOENT", "ENOTDIR", "EACCES"].includes(error.code ?? ""))
             continue;
@@ -16041,7 +16318,7 @@ exec ${quote(original)} "$@"
       }
       const originalRefHook = join21(originalHooks, "reference-transaction");
       try {
-        accessSync3(originalRefHook, constants8.X_OK);
+        accessSync3(originalRefHook, constants9.X_OK);
         executableRefHook = originalRefHook;
       } catch (error) {
         if (!["ENOENT", "ENOTDIR", "EACCES"].includes(error.code ?? ""))
@@ -16106,7 +16383,7 @@ exec ${quote(process.execPath)} ${quote(guard)} "$@"
     chmodSync2(hook, 493);
     git4(root, ["-c", `core.hooksPath=${hooks}`, "commit", "--quiet", "--only", "-m", subject, "--", ...dirty], identityEnv(root));
   } finally {
-    rmSync9(temporary, { recursive: true, force: true });
+    rmSync10(temporary, { recursive: true, force: true });
   }
 }
 function commitWorkflowPaths(projectRoot, input) {
@@ -16188,7 +16465,7 @@ function settledRunAuditPaths(root, taskId, evidence) {
   })();
   return candidates.filter((path) => {
     try {
-      return lstatSync14(join21(root, path)).isFile();
+      return lstatSync15(join21(root, path)).isFile();
     } catch {
       return false;
     }
@@ -16239,30 +16516,100 @@ function stageSettledAuditPaths(projectRoot, taskId, signal) {
   git4(root, ["add", "--", ...toStage]);
   return toStage;
 }
-function commitPendingDeliveryBeforeComplete(projectRoot, taskId, signalOrOptions) {
-  const { signal, sequentialInitiativeAuthorized } = resolveSettleCommitOptions(signalOrOptions);
+function resolveCommitPolicy(projectRoot, sequentialInitiativeAuthorized, options) {
   let root;
-  let commitMode;
-  let delegated = false;
-  let delegationNoPush = false;
   try {
     root = realpathSync14(resolve20(projectRoot));
-    const delegation = readWorktreeDelegation(root);
-    delegated = delegation?.unattended === true;
-    delegationNoPush = delegation !== null && delegated && delegation.no_push === true;
-    const prefMode = readGitIntegrationPreference(root).mode;
-    if (prefMode !== "auto" && !sequentialInitiativeAuthorized && !delegated)
-      return null;
-    if (!delegated && !sequentialInitiativeAuthorized && prefMode === "auto" && readAuditExportMode(root) === "git") {
-      return null;
-    }
-    commitMode = delegated ? "delegated_worktree" : prefMode === "auto" ? "auto" : "serial_initiative";
-  } catch {
-    return null;
+  } catch (error) {
+    return {
+      kind: "error",
+      result: {
+        mode: sequentialInitiativeAuthorized ? "serial_initiative" : "auto",
+        committed: false,
+        code: "settle_config_unreadable",
+        reason: `settle_config_unreadable: cannot resolve project root: ${error instanceof Error ? error.message : String(error)}`
+      }
+    };
   }
-  const skipped = (reason) => ({
+  let delegation;
+  try {
+    delegation = readWorktreeDelegation(root);
+  } catch (error) {
+    const code = error instanceof WorktreeDelegationFenceError ? error.code : "delegation_read_failed";
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      kind: "error",
+      result: {
+        mode: "delegated_worktree",
+        committed: false,
+        code,
+        reason: `${code}: ${message}`
+      }
+    };
+  }
+  const delegated = delegation?.unattended === true;
+  const delegationNoPush = delegation !== null && delegated && delegation.no_push === true;
+  let pref;
+  let config;
+  try {
+    pref = readGitIntegrationPreference(root);
+    config = resolveConfig(root);
+  } catch (error) {
+    return {
+      kind: "error",
+      result: {
+        mode: delegated ? "delegated_worktree" : sequentialInitiativeAuthorized ? "serial_initiative" : "auto",
+        committed: false,
+        code: "settle_config_unreadable",
+        reason: `settle_config_unreadable: ${error instanceof Error ? error.message : String(error)}`,
+        ...delegationNoPush ? { no_push: true } : {}
+      }
+    };
+  }
+  if (delegated) {
+    const projectError = config.diagnostics.find((d) => d.severity === "error" && d.file === config.files.project);
+    if (pref.diagnostic || projectError) {
+      const detail = projectError?.message ?? pref.diagnostic ?? "invalid configuration";
+      return {
+        kind: "error",
+        result: {
+          mode: "delegated_worktree",
+          committed: false,
+          code: "settle_config_unreadable",
+          reason: `settle_config_unreadable: cannot complete delegated delivery with invalid configuration (${detail})`,
+          ...delegationNoPush ? { no_push: true } : {}
+        }
+      };
+    }
+  }
+  if (pref.mode !== "auto" && !sequentialInitiativeAuthorized && !delegated) {
+    return { kind: "not_applicable" };
+  }
+  if (options.allowPostCompleteGitAuditSkip && !delegated && !sequentialInitiativeAuthorized && pref.mode === "auto" && config.audit_export.value === "git") {
+    return { kind: "not_applicable" };
+  }
+  return {
+    kind: "commit",
+    root,
+    commitMode: delegated ? "delegated_worktree" : pref.mode === "auto" ? "auto" : "serial_initiative",
+    delegated,
+    delegationNoPush
+  };
+}
+function commitPendingDeliveryBeforeComplete(projectRoot, taskId, signalOrOptions) {
+  const { signal, sequentialInitiativeAuthorized } = resolveSettleCommitOptions(signalOrOptions);
+  const policy = resolveCommitPolicy(projectRoot, sequentialInitiativeAuthorized, {
+    allowPostCompleteGitAuditSkip: true
+  });
+  if (policy.kind === "not_applicable")
+    return null;
+  if (policy.kind === "error")
+    return policy.result;
+  const { root, commitMode, delegated, delegationNoPush } = policy;
+  const skipped = (reason, code) => ({
     mode: commitMode,
     committed: false,
+    ...code ? { code } : {},
     reason,
     ...delegationNoPush ? { no_push: true } : {}
   });
@@ -16311,25 +16658,18 @@ function commitPendingDeliveryBeforeComplete(projectRoot, taskId, signalOrOption
 }
 function commitSettledDelivery(projectRoot, taskId, signalOrOptions) {
   const { signal, sequentialInitiativeAuthorized } = resolveSettleCommitOptions(signalOrOptions);
-  let root;
-  let commitMode;
-  let delegated = false;
-  let delegationNoPush = false;
-  try {
-    root = realpathSync14(resolve20(projectRoot));
-    const delegation = readWorktreeDelegation(root);
-    delegated = delegation?.unattended === true;
-    delegationNoPush = delegation !== null && delegated && delegation.no_push === true;
-    const prefMode = readGitIntegrationPreference(root).mode;
-    if (prefMode !== "auto" && !sequentialInitiativeAuthorized && !delegated)
-      return null;
-    commitMode = delegated ? "delegated_worktree" : prefMode === "auto" ? "auto" : "serial_initiative";
-  } catch {
+  const policy = resolveCommitPolicy(projectRoot, sequentialInitiativeAuthorized, {
+    allowPostCompleteGitAuditSkip: false
+  });
+  if (policy.kind === "not_applicable")
     return null;
-  }
-  const skipped = (reason) => ({
+  if (policy.kind === "error")
+    return policy.result;
+  const { root, commitMode, delegated, delegationNoPush } = policy;
+  const skipped = (reason, code) => ({
     mode: commitMode,
     committed: false,
+    ...code ? { code } : {},
     reason,
     ...delegationNoPush ? { no_push: true } : {}
   });
@@ -16392,7 +16732,14 @@ function verifyEnrollmentConfirmation(root, input, _intent) {
     return input.external_approval_enabled === true ? { ok: true } : { ok: false, reason: "external_approval_disabled" };
   }
   if (source === "delegated_worktree") {
-    return hasActiveWorktreeDelegation(root) ? { ok: true } : { ok: false, reason: "delegated_worktree_inactive" };
+    try {
+      return hasActiveWorktreeDelegation(root) ? { ok: true } : { ok: false, reason: "delegated_worktree_inactive" };
+    } catch (error) {
+      return {
+        ok: false,
+        reason: error instanceof WorktreeDelegationFenceError ? error.code : "delegation_read_failed"
+      };
+    }
   }
   return { ok: false, reason: `unknown_confirmation_source: ${String(source)}` };
 }
@@ -16661,7 +17008,7 @@ function serialInitiativeStatePath(root) {
   return join24(root, SERIAL_INITIATIVE_STATE_RELATIVE);
 }
 function computeSerialPlanDigest(session) {
-  return `sha256:${createHash25("sha256").update(JSON.stringify({
+  return `sha256:${createHash26("sha256").update(JSON.stringify({
     initiative_id: session.initiative_id,
     carrier: session.carrier,
     queue: session.queue.map((item) => ({
@@ -16699,7 +17046,7 @@ function readPersistedSerialInitiative(root) {
   const filePath = serialInitiativeStatePath(root);
   let stat;
   try {
-    stat = lstatSync15(filePath);
+    stat = lstatSync16(filePath);
   } catch {
     return null;
   }
@@ -16731,7 +17078,12 @@ function readPersistedSerialInitiative(root) {
   const delegationLeaseId = typeof raw.delegation_lease_id === "string" ? raw.delegation_lease_id : null;
   const isDelegatedSession = raw.request_id.startsWith("delegated_worktree:") || delegationLeaseId !== null;
   if (isDelegatedSession) {
-    const activeLease = readWorktreeDelegation(root);
+    let activeLease = null;
+    try {
+      activeLease = readWorktreeDelegation(root);
+    } catch {
+      return null;
+    }
     if (!activeLease?.unattended)
       return null;
     if (delegationLeaseId !== null && activeLease.lease_id !== delegationLeaseId)
@@ -16803,15 +17155,15 @@ function writePersistedSerialInitiative(root, session) {
   const filePath = serialInitiativeStatePath(root);
   if (session === null) {
     try {
-      const stat = lstatSync15(filePath);
+      const stat = lstatSync16(filePath);
       if (!stat.isSymbolicLink() && stat.isFile())
-        rmSync10(filePath);
+        rmSync11(filePath);
     } catch {}
     return;
   }
-  mkdirSync9(dirname12(filePath), { recursive: true });
+  mkdirSync9(dirname13(filePath), { recursive: true });
   try {
-    if (lstatSync15(filePath).isSymbolicLink())
+    if (lstatSync16(filePath).isSymbolicLink())
       throw new Error("refusing symlinked serial initiative state file");
   } catch (error) {
     if (error.code !== "ENOENT")
@@ -16821,14 +17173,14 @@ function writePersistedSerialInitiative(root, session) {
     contract: SERIAL_INITIATIVE_STATE_CONTRACT,
     ...session
   };
-  const tmpPath = `${filePath}.${randomUUID9()}.tmp`;
+  const tmpPath = `${filePath}.${randomUUID10()}.tmp`;
   try {
     writeFileSync11(tmpPath, `${JSON.stringify(payload, null, 2)}
 `, { encoding: "utf8", mode: 384 });
-    renameSync3(tmpPath, filePath);
+    renameSync4(tmpPath, filePath);
   } catch (error) {
     try {
-      rmSync10(tmpPath, { force: true });
+      rmSync11(tmpPath, { force: true });
     } catch {}
     throw error;
   }
@@ -16889,7 +17241,12 @@ class HostRuntimeBase {
     const session = this.serialInitiative;
     const isDelegated = Boolean(session.delegation_lease_id) || session.request_id.startsWith("delegated_worktree:");
     if (isDelegated) {
-      const lease = readWorktreeDelegation(this.cwd);
+      let lease = null;
+      try {
+        lease = readWorktreeDelegation(this.cwd);
+      } catch {
+        lease = null;
+      }
       const matchesLease = lease?.unattended === true && session.request_id === `delegated_worktree:${lease.lease_id}` && (!session.delegation_lease_id || session.delegation_lease_id === lease.lease_id);
       if (!matchesLease) {
         this.serialInitiative = null;
@@ -17137,9 +17494,9 @@ function drop(host, path, root) {
   if (!ensurePrivateDir(cacheDir(root, host.cache_name)))
     return;
   try {
-    const stat = lstatSync16(path);
+    const stat = lstatSync17(path);
     if (stat.isFile() && ownedByUs(stat))
-      rmSync11(path);
+      rmSync12(path);
   } catch {}
 }
 function readLast(path, dir) {
@@ -17147,7 +17504,7 @@ function readLast(path, dir) {
     throw new Error("continuation directory could not be verified");
   let stat;
   try {
-    stat = lstatSync16(path);
+    stat = lstatSync17(path);
   } catch (error) {
     if (error.code === "ENOENT")
       return null;
@@ -17188,12 +17545,12 @@ function readSessionMetadata(host, root, sessionId) {
 }
 function save(host, sessionId, root, value) {
   const path = statePath(host, sessionId, root);
-  const temporary = `${path}.${randomUUID10()}`;
+  const temporary = `${path}.${randomUUID11()}`;
   if (!appendPrivate(temporary, cacheDir(root, host.cache_name), JSON.stringify(value) + `
 `))
     throw new Error("continuation metadata could not be written");
   try {
-    renameSync4(temporary, path);
+    renameSync5(temporary, path);
   } finally {
     drop(host, temporary, root);
   }
@@ -17228,26 +17585,26 @@ function observeSessionSlot(workspace, outputPath) {
   let realSlotDir;
   try {
     realWorkspace = realpathSync16(workspace);
-    const resolvedOutput = isAbsolute10(outputPath) ? outputPath : resolve21(realWorkspace, outputPath);
-    const slotDir = dirname13(resolvedOutput);
-    if (!lstatSync16(slotDir).isDirectory())
+    const resolvedOutput = isAbsolute11(outputPath) ? outputPath : resolve21(realWorkspace, outputPath);
+    const slotDir = dirname14(resolvedOutput);
+    if (!lstatSync17(slotDir).isDirectory())
       return "unobserved";
     realSlotDir = realpathSync16(slotDir);
   } catch {
     return "unobserved";
   }
   const rel = relative6(realWorkspace, realSlotDir);
-  if (!rel || rel.startsWith("..") || isAbsolute10(rel))
+  if (!rel || rel.startsWith("..") || isAbsolute11(rel))
     return "unobserved";
   const resolvedOutput = join25(realSlotDir, basename5(outputPath));
   try {
-    const stat = lstatSync16(resolvedOutput);
+    const stat = lstatSync17(resolvedOutput);
     if (stat.isFile() && stat.size > 0)
       return "returned";
   } catch {}
   const awaitPath = join25(realSlotDir, "session-await.json");
   try {
-    const stat = lstatSync16(awaitPath);
+    const stat = lstatSync17(awaitPath);
     if (stat.isFile())
       return stat.size > 0 ? "returned" : "running";
   } catch {}
@@ -17531,7 +17888,7 @@ async function applyRunContinuationEvent(host, root, session, event) {
 import { execFileSync as execFileSync18, spawnSync as spawnSync8 } from "node:child_process";
 
 // plugins/immune-brain/runtime/kernel/pi_canary_prepare.ts
-import { createHash as createHash26 } from "node:crypto";
+import { createHash as createHash27 } from "node:crypto";
 import { spawnSync as spawnSync7 } from "node:child_process";
 import { resolve as resolve22 } from "node:path";
 var SOURCE_PATH = stateDatabasePath();
@@ -17546,7 +17903,7 @@ function readGitHead(root) {
   return head.toLowerCase();
 }
 function sha256Hex2(bytes) {
-  return createHash26("sha256").update(bytes).digest("hex");
+  return createHash27("sha256").update(bytes).digest("hex");
 }
 function stableStringify2(value) {
   if (value === null || typeof value !== "object")
@@ -17969,9 +18326,9 @@ function enrollCanaryTask(root, input, registry) {
 
 // plugins/immune-brain/runtime/host-core/runtime.ts
 import { execFileSync as execFileSync19 } from "node:child_process";
-import { randomUUID as randomUUID11 } from "node:crypto";
-import { closeSync as closeSync9, existsSync as existsSync15, fsyncSync as fsyncSync3, mkdirSync as mkdirSync10, openSync as openSync9, readFileSync as readFileSync20, realpathSync as realpathSync17, renameSync as renameSync5, rmSync as rmSync12, writeFileSync as writeFileSync12 } from "node:fs";
-import { dirname as dirname14, join as join26, resolve as resolve23 } from "node:path";
+import { randomUUID as randomUUID12 } from "node:crypto";
+import { closeSync as closeSync10, existsSync as existsSync15, fsyncSync as fsyncSync4, mkdirSync as mkdirSync10, openSync as openSync10, readFileSync as readFileSync20, realpathSync as realpathSync17, renameSync as renameSync6, rmSync as rmSync13, writeFileSync as writeFileSync12 } from "node:fs";
+import { dirname as dirname15, join as join26, resolve as resolve23 } from "node:path";
 class HostRuntime extends HostRuntimeBase {
   gateWaitListener;
   bindGateWaitListener(listener) {
@@ -18064,14 +18421,14 @@ ${divergence.notice}` : base;
     const contentHash = canonicalIntentHash(parsed);
     let tmpPath = null;
     if (!this.previewing) {
-      mkdirSync10(dirname14(localIntentPath), { recursive: true });
-      tmpPath = resolve23(dirname14(localIntentPath), `.${taskId}.${randomUUID11()}.intent.tmp`);
-      const fd = openSync9(tmpPath, "wx", 384);
+      mkdirSync10(dirname15(localIntentPath), { recursive: true });
+      tmpPath = resolve23(dirname15(localIntentPath), `.${taskId}.${randomUUID12()}.intent.tmp`);
+      const fd = openSync10(tmpPath, "wx", 384);
       try {
         writeFileSync12(fd, serialized, "utf8");
-        fsyncSync3(fd);
+        fsyncSync4(fd);
       } finally {
-        closeSync9(fd);
+        closeSync10(fd);
       }
     }
     return {
@@ -18088,7 +18445,7 @@ ${divergence.notice}` : base;
     if (existsSync15(staged.targetPath)) {
       throw new EnrollmentRehearsalError([`inline intent destination already exists: ${staged.relativePath}`]);
     }
-    renameSync5(staged.tmpPath, staged.targetPath);
+    renameSync6(staged.tmpPath, staged.targetPath);
     staged.tmpPath = null;
     return true;
   }
@@ -18097,13 +18454,13 @@ ${divergence.notice}` : base;
       return;
     if (staged.tmpPath) {
       try {
-        rmSync12(staged.tmpPath, { force: true });
+        rmSync13(staged.tmpPath, { force: true });
       } catch {}
       staged.tmpPath = null;
     }
     if (removePromoted && promoted) {
       try {
-        rmSync12(staged.targetPath, { force: true });
+        rmSync13(staged.targetPath, { force: true });
       } catch {}
     }
   }
@@ -18573,9 +18930,11 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
     if (!settledKernelResult(result))
       return result;
     this.reconcileWorkspaceReviewRefs();
-    const delegation = readWorktreeDelegation(this.cwd);
-    if (delegation?.unattended && delegation.no_tracker) {
-      return { ...result, tracker: { skipped: true, reason: "delegation_no_tracker" } };
+    try {
+      assertTrackerWriteAllowed(this.cwd);
+    } catch (error) {
+      const reason = error instanceof WorktreeDelegationFenceError ? error.code : "delegation_read_failed";
+      return { ...result, tracker: { skipped: true, reason } };
     }
     try {
       const projection = await this.status(taskId);
@@ -19114,12 +19473,12 @@ class AntigravityRuntime {
 
 // plugins/immune-brain/runtime/antigravity/tool_permission.ts
 import { readFileSync as readFileSync21 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
+import { homedir as homedir3 } from "node:os";
 import { join as join27 } from "node:path";
-function antigravitySettingsPath(home = homedir2()) {
+function antigravitySettingsPath(home = homedir3()) {
   return join27(home, ".gemini", "antigravity-cli", "settings.json");
 }
-function readAntigravityAllowRules(home = homedir2()) {
+function readAntigravityAllowRules(home = homedir3()) {
   let parsed;
   try {
     parsed = JSON.parse(readFileSync21(antigravitySettingsPath(home), "utf8"));
@@ -19170,7 +19529,7 @@ function matchesMcpAllowRule(allowRules, servers, tool) {
 }
 
 // plugins/immune-brain/runtime/antigravity/run_continuation.ts
-import { closeSync as closeSync10, fstatSync as fstatSync8, openSync as openSync10, readSync as readSync5, realpathSync as realpathSync18 } from "node:fs";
+import { closeSync as closeSync11, fstatSync as fstatSync9, openSync as openSync11, readSync as readSync6, realpathSync as realpathSync18 } from "node:fs";
 import { tmpdir as tmpdir6 } from "node:os";
 var IMMUNE_BRAIN_DIRECT_TOOL = /^(?:mcp__.*immune-brain.*__|immune-brain__)?(\w+)$/;
 var IMMUNE_BRAIN_SERVERS = new Set(["immune-brain", "immune-brain_immune-brain"]);
@@ -19200,12 +19559,12 @@ function stopBoundary(payload) {
   const transcriptPath = payload.transcriptPath ?? payload.transcript_path;
   if (typeof transcriptPath === "string" && transcriptPath) {
     try {
-      const fd = openSync10(transcriptPath, "r");
+      const fd = openSync11(transcriptPath, "r");
       try {
-        const stat = fstatSync8(fd);
+        const stat = fstatSync9(fd);
         if (stat.isFile() && stat.size > 0) {
           const bytes = Buffer.alloc(Math.min(stat.size, 256 * 1024));
-          readSync5(fd, bytes, 0, bytes.length, Math.max(0, stat.size - bytes.length));
+          readSync6(fd, bytes, 0, bytes.length, Math.max(0, stat.size - bytes.length));
           for (const line of bytes.toString("utf8").trim().split(`
 `).reverse()) {
             let value;
@@ -19225,7 +19584,7 @@ ${value.uuid}`);
           }
         }
       } finally {
-        closeSync10(fd);
+        closeSync11(fd);
       }
     } catch {}
   }
@@ -19549,7 +19908,7 @@ function readPhaseEntryState(sessionId, root = tmpdir7()) {
     return null;
   const path = entryLogPath(sessionId, root);
   try {
-    lstatSync17(path);
+    lstatSync18(path);
   } catch (error) {
     return error.code === "ENOENT" ? NO_PHASE_ENTRY : null;
   }
@@ -19586,7 +19945,7 @@ function recordPhaseEntryPrompt(conversationId, prompt, cwd, locations = {}) {
     return false;
   const storeRoot = locations.root ?? tmpdir7();
   dropConversationConfirmations(conversationId, storeRoot);
-  const recognized = recognizePhaseEntry(prompt, antigravityLocalNames(cwd, locations.home ?? homedir3()), "antigravity");
+  const recognized = recognizePhaseEntry(prompt, antigravityLocalNames(cwd, locations.home ?? homedir4()), "antigravity");
   const entry = releasesRunBinding(prompt, recognized === "plan" ? "planner" : null) ? "plan" : recognized;
   const contPath = join28(cacheDir(storeRoot, ANTIGRAVITY_CACHE_DIR), `${sessionHash(conversationId)}.continuation`);
   if (releasesRunBinding(prompt, recognized === "plan" ? "planner" : null) || recognized === "run") {
@@ -19602,7 +19961,7 @@ function recordPhaseEntryPrompt(conversationId, prompt, cwd, locations = {}) {
       workspace = realpathSync19(cwd);
     } catch {}
   }
-  const line = phaseEntryLogLine(entry, workspace ? { token: randomUUID12(), workspace } : undefined);
+  const line = phaseEntryLogLine(entry, workspace ? { token: randomUUID13(), workspace } : undefined);
   return appendPhaseEntry(conversationId, line, storeRoot);
 }
 function consumePhaseAdmission(toolCallId, operation, root = tmpdir7()) {
@@ -19633,7 +19992,7 @@ function consumePhaseAdmission(toolCallId, operation, root = tmpdir7()) {
   }
 }
 function writeConfirmationGrant(conversation, stepIdx, admissionId, workspace, input, root, choices = {}) {
-  const baseRequestId = `antigravity-hook:${conversation}:${stepIdx}:${randomUUID12()}`;
+  const baseRequestId = `antigravity-hook:${conversation}:${stepIdx}:${randomUUID13()}`;
   const requestId = choices.allowRuleMatched ? `${ALLOW_RULE_REQUEST_PREFIX}${baseRequestId}` : baseRequestId;
   const grant = {
     request_id: requestId,
@@ -19866,8 +20225,15 @@ async function prepareEnrollConfirmation(conversationId, sync, locations) {
   const { call, cwd, root, stepIdx, admissionId } = sync;
   if ("native_decision" in call.opArgs || "entry_token" in call.opArgs)
     return { decision: "allow" };
-  if (hasActiveWorktreeDelegation(cwd))
-    return { decision: "allow" };
+  try {
+    if (hasActiveWorktreeDelegation(cwd))
+      return { decision: "allow" };
+  } catch (error) {
+    return {
+      decision: "deny",
+      reason: error instanceof WorktreeDelegationFenceError ? `${error.code}: ${error.message}` : `delegation_read_failed: ${error instanceof Error ? error.message : String(error)}`
+    };
+  }
   const rawTaskId = typeof call.opArgs.task_id === "string" ? call.opArgs.task_id.trim() : "";
   let initiativeSlug;
   if (typeof call.opArgs.initiative_slug === "string" && call.opArgs.initiative_slug.trim()) {

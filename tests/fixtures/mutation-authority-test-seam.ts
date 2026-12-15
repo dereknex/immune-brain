@@ -13,7 +13,9 @@ import {
 	type MutationAuthorityRegistry,
 	type ValidatedAuthorityV2,
 } from "../../plugins/immune-brain/runtime/kernel/authority_port";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 import {
 	insertRunRow,
@@ -29,11 +31,15 @@ import {
 } from "../../plugins/immune-brain/runtime/kernel/sqlite_store";
 import {
 	WORKTREE_DELEGATION_META_KEY,
+	computeWorktreeDelegationMac,
 	ensureKernelDbGitIgnored,
 	planWorktreeDelegationGrant,
+	verifyWorktreeDelegationMac,
+	worktreeDelegationAuthorityDir,
 	type GrantWorktreeOptions,
 	type WorktreeDelegationLeaseV1,
 } from "../../plugins/immune-brain/runtime/kernel/worktree_delegation";
+import { readStoreMetaKey } from "../../plugins/immune-brain/runtime/kernel/sqlite_store";
 import { mintRunId } from "../../plugins/immune-brain/runtime/kernel/run_identity";
 import { parseTaskRecord } from "../../plugins/immune-brain/runtime/kernel/validation";
 import type { TaskRecord } from "../../plugins/immune-brain/runtime/kernel/types";
@@ -186,24 +192,159 @@ export function kernelStoreDbForTest(root: string) {
 	return openKernelStore(root, { create: false });
 }
 
+function canonicalRootForTest(root: string): string {
+	try {
+		return realpathSync(root);
+	} catch {
+		return resolve(root);
+	}
+}
+
+export function cleanupWorktreeDelegationForTest(root: string): void {
+	const canonical = canonicalRootForTest(root);
+	const digest = createHash("sha256").update(canonical).digest("hex");
+	const recordPath = join(worktreeDelegationAuthorityDir(), "leases", `${digest}.json`);
+	try {
+		rmSync(recordPath, { force: true });
+	} catch {
+		// ignore cleanup errors
+	}
+}
+
+function ensurePrivateAuthorityDirForTest(dir: string): void {
+	const parent = dirname(dir);
+	if (parent !== dir && !existsSync(parent)) {
+		mkdirSync(parent, { recursive: true, mode: 0o700 });
+	}
+	if (!existsSync(dir)) {
+		mkdirSync(dir, { mode: 0o700 });
+	}
+}
+
+function writePrivateBytesForTest(fd: number, content: string): void {
+	const buf = Buffer.from(content, "utf8");
+	let offset = 0;
+	while (offset < buf.length) {
+		const wrote = writeSync(fd, buf, offset, buf.length - offset);
+		if (wrote <= 0) throw new Error("short write in test authority fixture");
+		offset += wrote;
+	}
+}
+
+function ensureHostSecretKeyForTest(): string {
+	const authorityDir = worktreeDelegationAuthorityDir();
+	ensurePrivateAuthorityDirForTest(authorityDir);
+	ensurePrivateAuthorityDirForTest(join(authorityDir, "leases"));
+	const keyPath = join(authorityDir, "host-secret.key");
+	const generated = randomBytes(32).toString("hex");
+	try {
+		const fd = openSync(
+			keyPath,
+			constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+			0o600,
+		);
+		try {
+			writePrivateBytesForTest(fd, `${generated}\n`);
+			fsyncSync(fd);
+		} finally {
+			closeSync(fd);
+		}
+		return generated;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		return readFileSync(keyPath, "utf8").trim();
+	}
+}
+
+function hostLeasePathForTest(canonical: string): string {
+	const digest = createHash("sha256").update(canonical).digest("hex");
+	return join(worktreeDelegationAuthorityDir(), "leases", `${digest}.json`);
+}
+
+function readHostLeaseRecordForTest(canonical: string, secret: string): WorktreeDelegationLeaseV1 | null {
+	const target = hostLeasePathForTest(canonical);
+	try {
+		const stat = lstatSync(target);
+		if (!stat.isFile()) return null;
+		const parsed = JSON.parse(readFileSync(target, "utf8")) as WorktreeDelegationLeaseV1;
+		return verifyWorktreeDelegationMac(parsed, secret) ? parsed : null;
+	} catch {
+		return null;
+	}
+}
+
+function writeHostLeaseRecordForTest(canonical: string, lease: WorktreeDelegationLeaseV1): void {
+	const authorityDir = worktreeDelegationAuthorityDir();
+	ensurePrivateAuthorityDirForTest(authorityDir);
+	ensurePrivateAuthorityDirForTest(join(authorityDir, "leases"));
+	const target = hostLeasePathForTest(canonical);
+	const tmpPath = `${target}.${randomUUID()}.tmp`;
+	const fd = openSync(
+		tmpPath,
+		constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+		0o600,
+	);
+	try {
+		writePrivateBytesForTest(fd, `${JSON.stringify(lease)}\n`);
+		fsyncSync(fd);
+	} catch (error) {
+		closeSync(fd);
+		try { rmSync(tmpPath, { force: true }); } catch { /* ignore */ }
+		throw error;
+	}
+	closeSync(fd);
+	renameSync(tmpPath, target);
+}
+
 /**
- * Test-only seeder for worktree delegation leases inside SQLite.
- * Executes branch-safety planning and Git-ignore checks while bypassing only
- * the live process-origin check so test suites running inside agent sessions
+ * Test-only seeder for worktree delegation leases inside SQLite + host authority store.
+ * Executes branch-safety planning, MAC signing, and Git-ignore checks while bypassing
+ * only the live process-origin check so test suites running inside agent sessions
  * can exercise lease-dependent flows cleanly.
  */
 export function seedWorktreeDelegationForTest(
 	root: string,
 	options: GrantWorktreeOptions,
 ): WorktreeDelegationLeaseV1 {
-	const lease = planWorktreeDelegationGrant(root, options);
-	ensureKernelDbGitIgnored(root);
-	withKernelTransaction(
-		root,
+	const canonical = canonicalRootForTest(root);
+	const preExisting = withKernelRead(canonical, (db) => readStoreMetaKey(db, WORKTREE_DELEGATION_META_KEY));
+	let parsedPreExisting: WorktreeDelegationLeaseV1 | null = null;
+	if (preExisting) {
+		try {
+			parsedPreExisting = JSON.parse(preExisting) as WorktreeDelegationLeaseV1;
+		} catch {
+			parsedPreExisting = null;
+		}
+	}
+	const keyPath = join(worktreeDelegationAuthorityDir(), "host-secret.key");
+	const existingSecret = existsSync(keyPath) ? readFileSync(keyPath, "utf8").trim() : null;
+	const preHost = existingSecret ? readHostLeaseRecordForTest(canonical, existingSecret) : null;
+	planWorktreeDelegationGrant(canonical, options, parsedPreExisting ?? preHost);
+	ensureKernelDbGitIgnored(canonical);
+	const secret = ensureHostSecretKeyForTest();
+	return withKernelTransaction(
+		canonical,
 		(db) => {
-			writeStoreMetaKey(db, WORKTREE_DELEGATION_META_KEY, JSON.stringify(lease));
+			const rawSql = readStoreMetaKey(db, WORKTREE_DELEGATION_META_KEY);
+			let existingSql: WorktreeDelegationLeaseV1 | null = null;
+			if (rawSql) {
+				try {
+					existingSql = JSON.parse(rawSql) as WorktreeDelegationLeaseV1;
+				} catch {
+					existingSql = null;
+				}
+			}
+			const existingHost = readHostLeaseRecordForTest(canonical, secret);
+			const existing = existingSql ?? existingHost;
+			const planned = planWorktreeDelegationGrant(canonical, options, existing);
+			const signed: WorktreeDelegationLeaseV1 = {
+				...planned,
+				mac: computeWorktreeDelegationMac(planned, secret),
+			};
+			writeHostLeaseRecordForTest(canonical, signed);
+			writeStoreMetaKey(db, WORKTREE_DELEGATION_META_KEY, JSON.stringify(signed));
+			return signed;
 		},
-		{ now: options.now ?? lease.granted_at },
+		{ now: options.now },
 	);
-	return lease;
 }

@@ -27,7 +27,7 @@ import { canonicalIntentHash, classifyIntentRevision, isLocalIntentPath, localIn
 import { applyScopeRiskFloor, readRiskFloor } from "../kernel/risk_floor";
 import { inspectSpecBinding } from "../kernel/spec_binding";
 import { readTaskRecordRaw, readWorkspaceStateRaw, reconcileKernelAuthority, repairKernelAuthority } from "../kernel/storage";
-import { readWorktreeDelegation } from "../kernel/worktree_delegation";
+import { assertTrackerWriteAllowed, readWorktreeDelegation, WorktreeDelegationFenceError } from "../kernel/worktree_delegation";
 import { canonicalDescriptorBytes, expandVerificationShorthand } from "../verification_descriptor";
 import { normalizeInitiativeSlug, observeInitiative, planSerialInitiativeQueue, type SerialInitiativePlan } from "../local_initiative";
 import { currentReviewContractHash } from "../role_prompt_bridge";
@@ -783,9 +783,11 @@ export class HostRuntime extends HostRuntimeBase {
 		if (result === null || typeof result !== "object") return result;
 		if (!settledKernelResult(result)) return result;
 		this.reconcileWorkspaceReviewRefs();
-		const delegation = readWorktreeDelegation(this.cwd);
-		if (delegation?.unattended && delegation.no_tracker) {
-			return { ...(result as object), tracker: { skipped: true, reason: "delegation_no_tracker" } } as T;
+		try {
+			assertTrackerWriteAllowed(this.cwd);
+		} catch (error) {
+			const reason = error instanceof WorktreeDelegationFenceError ? error.code : "delegation_read_failed";
+			return { ...(result as object), tracker: { skipped: true, reason } } as T;
 		}
 		try {
 			// An observation after the commit, not an authority binding: it reads

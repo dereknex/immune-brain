@@ -14,7 +14,7 @@
  * surface: enrollment code and tests read the confirmation contract there.
  */
 
-import { hasActiveWorktreeDelegation } from "./worktree_delegation";
+import { hasActiveWorktreeDelegation, WorktreeDelegationFenceError } from "./worktree_delegation";
 
 /** One Enrollment confirmation request, as the caller states it. */
 export type EnrollmentConfirmationInput =
@@ -44,9 +44,16 @@ export function verifyEnrollmentConfirmation(
 			: { ok: false, reason: "external_approval_disabled" };
 	}
 	if (source === "delegated_worktree") {
-		return hasActiveWorktreeDelegation(root)
-			? { ok: true }
-			: { ok: false, reason: "delegated_worktree_inactive" };
+		try {
+			return hasActiveWorktreeDelegation(root)
+				? { ok: true }
+				: { ok: false, reason: "delegated_worktree_inactive" };
+		} catch (error) {
+			return {
+				ok: false,
+				reason: error instanceof WorktreeDelegationFenceError ? error.code : "delegation_read_failed",
+			};
+		}
 	}
 	return { ok: false, reason: `unknown_confirmation_source: ${String(source)}` };
 }

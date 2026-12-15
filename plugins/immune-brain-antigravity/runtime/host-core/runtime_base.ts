@@ -142,7 +142,12 @@ export function readPersistedSerialInitiative(root: string): SerialInitiativeSes
 	const delegationLeaseId = typeof raw.delegation_lease_id === "string" ? raw.delegation_lease_id : null;
 	const isDelegatedSession = raw.request_id.startsWith("delegated_worktree:") || delegationLeaseId !== null;
 	if (isDelegatedSession) {
-		const activeLease = readWorktreeDelegation(root);
+		let activeLease: ReturnType<typeof readWorktreeDelegation> = null;
+		try {
+			activeLease = readWorktreeDelegation(root);
+		} catch {
+			return null;
+		}
 		if (!activeLease?.unattended) return null;
 		if (delegationLeaseId !== null && activeLease.lease_id !== delegationLeaseId) return null;
 		if (raw.request_id !== `delegated_worktree:${activeLease.lease_id}`) return null;
@@ -315,7 +320,12 @@ export abstract class HostRuntimeBase {
 		const session = this.serialInitiative;
 		const isDelegated = Boolean(session.delegation_lease_id) || session.request_id.startsWith("delegated_worktree:");
 		if (isDelegated) {
-			const lease = readWorktreeDelegation(this.cwd);
+			let lease: ReturnType<typeof readWorktreeDelegation> = null;
+			try {
+				lease = readWorktreeDelegation(this.cwd);
+			} catch {
+				lease = null;
+			}
 			const matchesLease =
 				lease?.unattended === true
 				&& session.request_id === `delegated_worktree:${lease.lease_id}`
