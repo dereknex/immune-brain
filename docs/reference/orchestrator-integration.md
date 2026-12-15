@@ -38,8 +38,8 @@ An external orchestrator drives work inside an isolated feature-branch worktree 
 Behavior of `--expect commit`:
 - Missing Kernel Run (`no_run`) is **not** reported as an unmet reason.
 - Routine-only diffs (and empty `base..HEAD` diffs with a valid `.imm/risk-floor.json`) emit neither `uncovered_base_changes` nor `risk_floor_unsettled`, projecting `verdict: "pass"` when clean.
-- If `risk_floor.highest_risk` is `material` or `critical`, or `risk_floor.floor_invalid` is `true`, and `covered_by_settled_proof` is `false`, `inspect` emits `risk_floor_unsettled` and projects `verdict: "human_required"`.
-- Cleanliness and Git provenance checks still apply: a dirty working tree emits `dirty_working_tree` (`rework`), and an existing unsettled Run emits `unsettled_run` (`rework`).
+- When `risk_floor.base_valid` is `true` and worktree cleanliness checks pass (so `risk_floor.coverage_reason` is `no_settled_run`, `uncovered_base_changes`, `base_coverage_diff_failed`, or `base_not_ancestor` with uncovered paths, rather than `dirty_working_tree` or `worktree_status_unreadable`): if `risk_floor.highest_risk` is `material` or `critical`, or `risk_floor.floor_invalid` is `true`, and `covered_by_settled_proof` is `false`, `inspect` emits `risk_floor_unsettled` and projects `verdict: "human_required"`.
+- Cleanliness and Git provenance checks run before settled-proof coverage: a dirty working tree short-circuits coverage evaluation and emits `dirty_working_tree` (`rework`) without `risk_floor_unsettled` (even if committed `base..HEAD` changes touch a `material` or `critical` floor path), an unreadable worktree status emits `worktree_status_unreadable` (`human_required`) without `risk_floor_unsettled`, and an existing unsettled Run still emits `unsettled_run` (`rework`).
 
 Invalid CLI combinations (`--expect commit` without `--base`, `--expect commit --task <id>`, unknown `--expect` values, missing `--expect` value, or repeated `--expect`) exit with status `2` and JSON `{ "error": { "code": "invalid_command", "message": "..." } }`.
 
