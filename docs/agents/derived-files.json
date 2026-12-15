@@ -278,6 +278,30 @@
           "--check"
         ]
       }
+    },
+    {
+      "id": "inspect-contract-schema",
+      "sources": [
+        "scripts/inspect-contract-schema.ts",
+        "plugins/immune-brain/runtime/kernel/inspect_projection.ts",
+        "plugins/immune-brain/runtime/commands/kernel_core.ts"
+      ],
+      "outputs": [
+        "docs/reference/inspect-v1.schema.json"
+      ],
+      "generate": {
+        "executable": "bun",
+        "argv": [
+          "scripts/inspect-contract-schema.ts"
+        ]
+      },
+      "check": {
+        "executable": "bun",
+        "argv": [
+          "scripts/inspect-contract-schema.ts",
+          "--check"
+        ]
+      }
     }
   ]
 }

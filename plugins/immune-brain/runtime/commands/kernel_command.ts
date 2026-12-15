@@ -28,6 +28,7 @@ import { resolve } from "node:path";
 import process from "node:process";
 import { INTENT_SIDECAR_PREFIX, RUN_ID_PATTERN, TASK_ID_PATTERN, errorResult, intentSidecarPath, journalFor, jsonResult, runInspect, runStatus, sourceFailure } from "./kernel_core";
 import type { InspectTarget, KernelCommandResult, KernelExecution } from "./kernel_core";
+import type { InspectExpect } from "../kernel/inspect_projection";
 import { runIntentAuthor, runIntentOverlap } from "./kernel_intent_author";
 
 export function runIntentValidate(args: string[], root: string): KernelExecution {
@@ -352,6 +353,7 @@ export function parseInspectFlags(flags: string[]): InspectTarget | null {
 	let task: string | null = null;
 	let run: string | null = null;
 	let baseRef: string | null = null;
+	let expectMode: InspectExpect | null = null;
 	for (let i = 0; i < flags.length; i++) {
 		const flag = flags[i];
 		if (flag === "--json" && !json) json = true;
@@ -365,13 +367,22 @@ export function parseInspectFlags(flags: string[]): InspectTarget | null {
 			flags[i + 1].length > 0
 		) {
 			baseRef = flags[++i];
+		} else if (
+			flag === "--expect" &&
+			expectMode === null &&
+			flags[i + 1] !== undefined &&
+			(flags[i + 1] === "run" || flags[i + 1] === "commit")
+		) {
+			expectMode = flags[++i] as InspectExpect;
 		} else return null;
 	}
 	if (!json) return null;
 	if (run !== null && task === null) return null;
 	if (task !== null && !TASK_ID_PATTERN.test(task)) return null;
 	if (run !== null && !RUN_ID_PATTERN.test(run)) return null;
-	return { task_id: task, run_id: run, base_ref: baseRef };
+	const resolvedExpect: InspectExpect = expectMode ?? "run";
+	if (resolvedExpect === "commit" && (baseRef === null || task !== null)) return null;
+	return { task_id: task, run_id: run, base_ref: baseRef, expect: resolvedExpect };
 }
 
 export function executeKernelCommand(args: string[], root: string): KernelExecution {
@@ -417,7 +428,11 @@ export function executeKernelCommand(args: string[], root: string): KernelExecut
 		const target = parseInspectFlags(flags);
 		if (!target)
 			return {
-				result: errorResult("invalid_command", "inspect accepts only [--task <task-id> [--run <run-id>]] [--base <ref>] --json", 2),
+				result: errorResult(
+					"invalid_command",
+					"inspect accepts only [--task <task-id> [--run <run-id>]] [--base <ref>] [--expect run|commit] --json",
+					2,
+				),
 				journal: journalFor(
 					command,
 					null,

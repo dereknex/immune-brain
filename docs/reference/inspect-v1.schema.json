@@ -1,0 +1,382 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "contract": {
+      "type": "string",
+      "const": "assurance_kernel/inspect/v1"
+    },
+    "expect": {
+      "type": "string",
+      "enum": [
+        "run",
+        "commit"
+      ]
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "pass",
+        "rework",
+        "human_required"
+      ]
+    },
+    "delegation": {
+      "type": "object",
+      "properties": {
+        "unattended": {
+          "type": "boolean"
+        },
+        "no_push": {
+          "type": "boolean"
+        },
+        "no_tracker": {
+          "type": "boolean"
+        },
+        "granted_at": {
+          "type": "string"
+        },
+        "actor": {
+          "type": "string"
+        },
+        "branch": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lease_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "unattended",
+        "no_push",
+        "no_tracker"
+      ],
+      "additionalProperties": {}
+    },
+    "run": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "type": "string"
+            },
+            "run_id": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "settled": {
+              "type": "boolean"
+            },
+            "risk_class": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "routine",
+                    "material",
+                    "critical"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "intent_hash": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "head_sha": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "diff_hash": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "proof_ref": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "authority_source": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "task_id",
+            "run_id",
+            "status",
+            "settled",
+            "risk_class",
+            "intent_hash",
+            "head_sha",
+            "diff_hash",
+            "proof_ref",
+            "authority_source"
+          ],
+          "additionalProperties": {}
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "risk_floor": {
+      "type": "object",
+      "properties": {
+        "base_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "base_valid": {
+          "type": "boolean"
+        },
+        "highest_risk": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "routine",
+                "material",
+                "critical"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "floor_invalid": {
+          "type": "boolean"
+        },
+        "floor_prefixes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "changed_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "covered_by_settled_proof": {
+          "type": "boolean"
+        },
+        "uncovered_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "coverage_reason": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "base_ref",
+        "base_valid",
+        "highest_risk",
+        "floor_invalid",
+        "floor_prefixes",
+        "changed_paths",
+        "covered_by_settled_proof",
+        "uncovered_paths",
+        "coverage_reason"
+      ],
+      "additionalProperties": {}
+    },
+    "unmet_reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "feedback": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "rework_required"
+            },
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "summary": {
+              "type": "string"
+            },
+            "next_obligation": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "scope_drift_paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "failed_qa": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "acceptance_id": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "summary": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "acceptance_id",
+                  "summary"
+                ],
+                "additionalProperties": {}
+              }
+            },
+            "blocking_findings": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "acceptance_id": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "summary": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "kind",
+                  "acceptance_id",
+                  "summary"
+                ],
+                "additionalProperties": {}
+              }
+            },
+            "uncovered_paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "status",
+            "reasons",
+            "summary",
+            "next_obligation",
+            "scope_drift_paths",
+            "failed_qa",
+            "blocking_findings",
+            "uncovered_paths"
+          ],
+          "additionalProperties": {}
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "contract",
+    "expect",
+    "verdict",
+    "delegation",
+    "run",
+    "risk_floor",
+    "unmet_reasons",
+    "feedback"
+  ],
+  "additionalProperties": {},
+  "title": "Immune-Brain Inspect Projection v1",
+  "description": "Generated from scripts/inspect-contract-schema.ts. Consumers should read top-level `expect` and `verdict` and ignore unknown fields so v1 can grow additively."
+}

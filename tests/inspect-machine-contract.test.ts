@@ -7,7 +7,14 @@ import { AntigravityRuntime } from "../plugins/immune-brain/runtime/antigravity/
 import { runKernelCli } from "../plugins/immune-brain/runtime/v4_runtime";
 import { KERNEL_DB_RELATIVE, STATE_RELATIVE } from "../plugins/immune-brain/runtime/kernel/storage_paths";
 import { IN_SESSION_AGENT_ENV_VARS } from "../plugins/immune-brain/runtime/kernel/worktree_delegation";
-import { cleanupWorktreeDelegationForTest, kernelStoreDbForTest, seedWorktreeDelegationForTest } from "./fixtures/mutation-authority-test-seam";
+import { cleanupWorktreeDelegationForTest, kernelStoreDbForTest, seedKernelRunForTest, seedWorktreeDelegationForTest } from "./fixtures/mutation-authority-test-seam";
+import {
+	classifyInspectVerdict,
+	HUMAN_REQUIRED_INSPECT_REASONS,
+	REWORK_INSPECT_REASONS,
+} from "../plugins/immune-brain/runtime/kernel/inspect_projection";
+import { canonicalIntentHash, parseTaskIntentV1 } from "../plugins/immune-brain/runtime/kernel/intent";
+import { InspectV1Schema } from "../scripts/inspect-contract-schema";
 
 const BIN = resolve(import.meta.dir, "../plugins/immune-brain/bin/imm-kernel");
 const FAKE_HERDR_DIR = resolve(import.meta.dir, "fixtures/fake-herdr");
@@ -180,8 +187,10 @@ describe("imm-kernel inspect --json machine contract", () => {
 		});
 		expect(binOut.status).toBe(0);
 		expect(binOut.stderr).toBe("");
-		const parsed = JSON.parse(binOut.stdout);
+		const parsed = InspectV1Schema.parse(JSON.parse(binOut.stdout));
 		expect(parsed.contract).toBe("assurance_kernel/inspect/v1");
+		expect(parsed.expect).toBe("run");
+		expect(parsed.verdict).toBe("rework");
 		expect(parsed.delegation).toEqual({ unattended: false, no_push: false, no_tracker: false });
 		expect(parsed.run).toBeNull();
 		expect(parsed.risk_floor).toMatchObject({
@@ -207,7 +216,11 @@ describe("imm-kernel inspect --json machine contract", () => {
 			writeFileSync(join(root, "src/index.ts"), "export const v = 1;\n");
 			return ["src/index.ts"];
 		});
-		const afterRoutine = JSON.parse((await runKernelCli(["inspect", "--base", baseSha, "--json"], root)).stdout);
+		const afterRoutine = InspectV1Schema.parse(
+			JSON.parse((await runKernelCli(["inspect", "--base", baseSha, "--json"], root)).stdout),
+		);
+		expect(afterRoutine.expect).toBe("run");
+		expect(afterRoutine.verdict).toBe("pass");
 		expect(afterRoutine.delegation).toMatchObject({ unattended: true, no_push: true, no_tracker: true });
 		expect(afterRoutine.run).toMatchObject({
 			task_id: "task-routine",
@@ -231,7 +244,11 @@ describe("imm-kernel inspect --json machine contract", () => {
 			writeFileSync(join(root, "auth/session.ts"), "export const auth = 2;\n");
 			return ["auth/session.ts"];
 		});
-		const afterMaterial = JSON.parse((await runKernelCli(["inspect", "--base", baseSha, "--json"], root)).stdout);
+		const afterMaterial = InspectV1Schema.parse(
+			JSON.parse((await runKernelCli(["inspect", "--base", baseSha, "--json"], root)).stdout),
+		);
+		expect(afterMaterial.expect).toBe("run");
+		expect(afterMaterial.verdict).toBe("pass");
 		expect(afterMaterial.risk_floor).toMatchObject({
 			highest_risk: "material",
 			changed_paths: ["auth/session.ts", "src/index.ts"],
@@ -242,7 +259,11 @@ describe("imm-kernel inspect --json machine contract", () => {
 		writeFileSync(join(root, "security/key.ts"), "export const sec = 999;\n");
 		execFileSync("git", ["add", "security/key.ts"], { cwd: root });
 		execFileSync("git", ["commit", "-qm", "unattested edit"], { cwd: root });
-		const afterUncovered = JSON.parse((await runKernelCli(["inspect", "--base", baseSha, "--json"], root)).stdout);
+		const afterUncovered = InspectV1Schema.parse(
+			JSON.parse((await runKernelCli(["inspect", "--base", baseSha, "--json"], root)).stdout),
+		);
+		expect(afterUncovered.expect).toBe("run");
+		expect(afterUncovered.verdict).toBe("human_required");
 		expect(afterUncovered.risk_floor).toMatchObject({
 			highest_risk: "critical",
 			covered_by_settled_proof: false,
@@ -256,7 +277,11 @@ describe("imm-kernel inspect --json machine contract", () => {
 		expect(afterUncovered.feedback.uncovered_paths).toContain("security/key.ts");
 
 		// 4. Invalid --base ref fails cleanly inside structured inspect diagnostics
-		const badBase = JSON.parse((await runKernelCli(["inspect", "--base", "refs/heads/does-not-exist", "--json"], root)).stdout);
+		const badBase = InspectV1Schema.parse(
+			JSON.parse((await runKernelCli(["inspect", "--base", "refs/heads/does-not-exist", "--json"], root)).stdout),
+		);
+		expect(badBase.expect).toBe("run");
+		expect(badBase.verdict).toBe("human_required");
 		expect(badBase.risk_floor.base_valid).toBe(false);
 		expect(badBase.unmet_reasons).toContain("invalid_base_ref");
 	}, 60_000);
@@ -317,17 +342,25 @@ describe("imm-kernel inspect --json machine contract", () => {
 				})) as { state?: string };
 			}
 			expect(qaFailRes.state).toBeDefined();
-			const afterQaFail = JSON.parse((await runKernelCli(["inspect", "--base", baseSha, "--json"], root)).stdout);
-			expect(afterQaFail.run.settled).toBe(false);
+			const afterQaFail = InspectV1Schema.parse(
+				JSON.parse((await runKernelCli(["inspect", "--base", baseSha, "--json"], root)).stdout),
+			);
+			expect(afterQaFail.expect).toBe("run");
+			expect(afterQaFail.verdict).toBe("rework");
+			expect(afterQaFail.run?.settled).toBe(false);
 			expect(afterQaFail.unmet_reasons).toEqual(expect.arrayContaining(["unsettled_run", "qa_failed"]));
-			expect(afterQaFail.feedback.failed_qa.length).toBeGreaterThan(0);
+			expect(afterQaFail.feedback!.failed_qa.length).toBeGreaterThan(0);
 
 			// B. Scope drift (out-of-scope file staged) must surface in unmet_reasons rather than throwing
 			writeFileSync(join(root, "README.md"), "drifted outside scope\n");
 			execFileSync("git", ["add", "README.md"], { cwd: root });
-			const afterDrift = JSON.parse((await runKernelCli(["inspect", "--json"], root)).stdout);
+			const afterDrift = InspectV1Schema.parse(
+				JSON.parse((await runKernelCli(["inspect", "--json"], root)).stdout),
+			);
+			expect(afterDrift.expect).toBe("run");
+			expect(afterDrift.verdict).toBe("rework");
 			expect(afterDrift.unmet_reasons).toEqual(expect.arrayContaining(["unsettled_run", "scope_drift"]));
-			expect(afterDrift.feedback.scope_drift_paths).toContain("README.md");
+			expect(afterDrift.feedback!.scope_drift_paths).toContain("README.md");
 
 			// Clean drift, resolve open QA finding after fixing flag, advance through QA pass, then record blocking Reviewer rejection
 			execFileSync("git", ["reset", "HEAD", "--", "README.md"], { cwd: root });
@@ -380,13 +413,17 @@ describe("imm-kernel inspect --json machine contract", () => {
 				toolCallId: "c4",
 				taskId,
 			});
-			const afterReject = JSON.parse((await runKernelCli(["inspect", "--json"], root)).stdout);
+			const afterReject = InspectV1Schema.parse(
+				JSON.parse((await runKernelCli(["inspect", "--json"], root)).stdout),
+			);
+			expect(afterReject.expect).toBe("run");
+			expect(afterReject.verdict).toBe("rework");
 			expect(afterReject.unmet_reasons).toEqual(expect.arrayContaining(["unsettled_run", "reviewer_rejected"]));
-			expect(afterReject.feedback.blocking_findings[0]).toMatchObject({
+			expect(afterReject.feedback!.blocking_findings[0]).toMatchObject({
 				kind: "blocking",
 				acceptance_id: "A1",
 			});
-			expect(afterReject.feedback.blocking_findings[0].id).toContain("F1");
+			expect(afterReject.feedback!.blocking_findings[0].id).toContain("F1");
 		} finally {
 			await runtime.shutdown();
 		}
@@ -415,25 +452,39 @@ describe("imm-kernel inspect --json machine contract", () => {
 		});
 
 		// Defect 10: src/index.ts had an unreviewed commit after hist-task-1 settled -> MUST be uncovered!
-		const baseInspect = JSON.parse((await runKernelCli(["inspect", "--base", baseSha, "--json"], root)).stdout);
+		const baseInspect = InspectV1Schema.parse(
+			JSON.parse((await runKernelCli(["inspect", "--base", baseSha, "--json"], root)).stdout),
+		);
+		expect(baseInspect.expect).toBe("run");
+		expect(baseInspect.verdict).toBe("rework");
 		expect(baseInspect.risk_floor.covered_by_settled_proof).toBe(false);
 		expect(baseInspect.risk_floor.uncovered_paths).toContain("src/index.ts");
 		expect(baseInspect.risk_floor.uncovered_paths).not.toContain("auth/session.ts");
 
 		// Defect 12 (explicit historical inspect): head_sha must be null for historical hist-task-1
-		const histInspect = JSON.parse((await runKernelCli(["inspect", "--task", "hist-task-1", "--json"], root)).stdout);
-		expect(histInspect.run.task_id).toBe("hist-task-1");
-		expect(histInspect.run.head_sha).toBeNull();
-		expect(histInspect.run.proof_ref).toContain("sqlite:runs/hist-task-1/");
+		const histInspect = InspectV1Schema.parse(
+			JSON.parse((await runKernelCli(["inspect", "--task", "hist-task-1", "--json"], root)).stdout),
+		);
+		expect(histInspect.expect).toBe("run");
+		expect(histInspect.verdict).toBe("pass");
+		expect(histInspect.run!.task_id).toBe("hist-task-1");
+		expect(histInspect.run!.head_sha).toBeNull();
+		expect(histInspect.run!.proof_ref).toContain("sqlite:runs/hist-task-1/");
 
 		// Defect 11: inspect must not modify .git/index mtime/bytes, and dirty .imm/config.json must fail clean checks
 		const indexPath = join(root, ".git/index");
 		const beforeMtime = statSync(indexPath).mtimeMs;
-		await runKernelCli(["inspect", "--base", baseSha, "--json"], root);
+		const cleanCheck = InspectV1Schema.parse(
+			JSON.parse((await runKernelCli(["inspect", "--base", baseSha, "--json"], root)).stdout),
+		);
+		expect(cleanCheck.verdict).toBe("rework");
 		expect(statSync(indexPath).mtimeMs).toBe(beforeMtime);
 
 		writeFileSync(join(root, ".imm/config.json"), `${JSON.stringify({ contract: "immune_brain/project_config/v2", review_verifier: "off", dirty: true })}\n`);
-		const dirtyConfigInspect = JSON.parse((await runKernelCli(["inspect", "--base", baseSha, "--json"], root)).stdout);
+		const dirtyConfigInspect = InspectV1Schema.parse(
+			JSON.parse((await runKernelCli(["inspect", "--base", baseSha, "--json"], root)).stdout),
+		);
+		expect(dirtyConfigInspect.verdict).toBe("rework");
 		expect(dirtyConfigInspect.risk_floor.covered_by_settled_proof).toBe(false);
 		expect(dirtyConfigInspect.risk_floor.coverage_reason).toBe("dirty_working_tree");
 		expect(dirtyConfigInspect.risk_floor.uncovered_paths).toContain(".imm/config.json");
@@ -443,10 +494,13 @@ describe("imm-kernel inspect --json machine contract", () => {
 		writeFileSync(join(root, "auth/session.ts"), "export const auth = 3;\n");
 		execFileSync("git", ["add", "auth/session.ts"], { cwd: root });
 		execFileSync("git", ["commit", "-qm", "post-settle drift"], { cwd: root });
-		const driftedUntargeted = JSON.parse((await runKernelCli(["inspect", "--json"], root)).stdout);
-		expect(driftedUntargeted.run.task_id).toBe("hist-task-2");
-		expect(driftedUntargeted.run.settled).toBe(false);
-		expect(driftedUntargeted.run.head_sha).toBeNull();
+		const driftedUntargeted = InspectV1Schema.parse(
+			JSON.parse((await runKernelCli(["inspect", "--json"], root)).stdout),
+		);
+		expect(driftedUntargeted.verdict).toBe("human_required");
+		expect(driftedUntargeted.run!.task_id).toBe("hist-task-2");
+		expect(driftedUntargeted.run!.settled).toBe(false);
+		expect(driftedUntargeted.run!.head_sha).toBeNull();
 		expect(driftedUntargeted.unmet_reasons).toContain("settled_proof_hash_mismatch");
 
 		const db = kernelStoreDbForTest(root);
@@ -455,9 +509,12 @@ describe("imm-kernel inspect --json machine contract", () => {
 		} finally {
 			db.close();
 		}
-		const missingProofUntargeted = JSON.parse((await runKernelCli(["inspect", "--json"], root)).stdout);
-		expect(missingProofUntargeted.run.settled).toBe(false);
-		expect(missingProofUntargeted.run.head_sha).toBeNull();
+		const missingProofUntargeted = InspectV1Schema.parse(
+			JSON.parse((await runKernelCli(["inspect", "--json"], root)).stdout),
+		);
+		expect(missingProofUntargeted.verdict).toBe("human_required");
+		expect(missingProofUntargeted.run!.settled).toBe(false);
+		expect(missingProofUntargeted.run!.head_sha).toBeNull();
 		expect(missingProofUntargeted.unmet_reasons).toContain("terminal_proof_missing");
 	}, 60_000);
 
@@ -482,10 +539,17 @@ describe("imm-kernel inspect --json machine contract", () => {
 		});
 
 		// Against common ancestor, coverage is true; against diverged sibling branch, diff 2 -> 1 was never reviewed!
-		const ancestorInspect = JSON.parse((await runKernelCli(["inspect", "--base", baseSha, "--json"], root)).stdout);
+		const ancestorInspect = InspectV1Schema.parse(
+			JSON.parse((await runKernelCli(["inspect", "--base", baseSha, "--json"], root)).stdout),
+		);
+		expect(ancestorInspect.verdict).toBe("pass");
 		expect(ancestorInspect.risk_floor.covered_by_settled_proof).toBe(true);
 
-		const siblingInspect = JSON.parse((await runKernelCli(["inspect", "--base", siblingSha, "--json"], root)).stdout);
+		const siblingInspect = InspectV1Schema.parse(
+			JSON.parse((await runKernelCli(["inspect", "--base", siblingSha, "--json"], root)).stdout),
+		);
+		expect(siblingInspect.expect).toBe("run");
+		expect(siblingInspect.verdict).toBe("human_required");
 		expect(siblingInspect.risk_floor).toMatchObject({
 			base_ref: siblingSha,
 			base_valid: true,
@@ -498,4 +562,181 @@ describe("imm-kernel inspect --json machine contract", () => {
 			status: "rework_required",
 		});
 	}, 60_000);
+
+	test("verdict classification and --expect commit via real bin/imm-kernel (AC1)", () => {
+		const { root, baseSha } = createInspectFixtureRepo({
+			riskFloor: { material: ["auth"], critical: ["security"] },
+		});
+
+		// 1. Empty diff under --expect commit without a Run -> pass, no .imm/state created
+		const emptyCommitRes = spawnSync(BIN, ["inspect", "--base", baseSha, "--expect", "commit", "--json"], {
+			cwd: root,
+			env: cleanHostEnv(),
+			encoding: "utf8",
+		});
+		expect(emptyCommitRes.status).toBe(0);
+		const emptyCommit = InspectV1Schema.parse(JSON.parse(emptyCommitRes.stdout));
+		expect(emptyCommit.expect).toBe("commit");
+		expect(emptyCommit.verdict).toBe("pass");
+		expect(emptyCommit.unmet_reasons).toEqual([]);
+		expect(emptyCommit.feedback).toBeNull();
+		expect(existsSync(join(root, KERNEL_DB_RELATIVE))).toBe(false);
+		expect(existsSync(join(root, STATE_RELATIVE))).toBe(false);
+
+		// 2. Routine-only commit without a Run under --expect commit -> pass, no .imm/state created
+		writeFileSync(join(root, "src/index.ts"), "export const v = 10;\n");
+		execFileSync("git", ["add", "src/index.ts"], { cwd: root });
+		execFileSync("git", ["commit", "-qm", "routine cleanup commit"], { cwd: root });
+		const routineCommitRes = spawnSync(BIN, ["inspect", "--base", baseSha, "--expect", "commit", "--json"], {
+			cwd: root,
+			env: cleanHostEnv(),
+			encoding: "utf8",
+		});
+		expect(routineCommitRes.status).toBe(0);
+		const routineCommit = InspectV1Schema.parse(JSON.parse(routineCommitRes.stdout));
+		expect(routineCommit.expect).toBe("commit");
+		expect(routineCommit.verdict).toBe("pass");
+		expect(routineCommit.unmet_reasons).toEqual([]);
+		expect(routineCommit.feedback).toBeNull();
+		expect(existsSync(join(root, KERNEL_DB_RELATIVE))).toBe(false);
+		expect(existsSync(join(root, STATE_RELATIVE))).toBe(false);
+
+		// 3. Same routine commit under default --expect run still requires a Run (run-mode behavior unchanged)
+		const routineRunRes = spawnSync(BIN, ["inspect", "--base", baseSha, "--json"], {
+			cwd: root,
+			env: cleanHostEnv(),
+			encoding: "utf8",
+		});
+		expect(routineRunRes.status).toBe(0);
+		const routineRun = InspectV1Schema.parse(JSON.parse(routineRunRes.stdout));
+		expect(routineRun.expect).toBe("run");
+		expect(routineRun.verdict).toBe("rework");
+		expect(routineRun.unmet_reasons).toEqual(["no_run", "uncovered_base_changes"]);
+
+		// 4. Dirty tree under --expect commit -> rework
+		writeFileSync(join(root, "src/index.ts"), "export const v = 11;\n");
+		const dirtyCommitRes = spawnSync(BIN, ["inspect", "--base", baseSha, "--expect", "commit", "--json"], {
+			cwd: root,
+			env: cleanHostEnv(),
+			encoding: "utf8",
+		});
+		expect(dirtyCommitRes.status).toBe(0);
+		const dirtyCommit = InspectV1Schema.parse(JSON.parse(dirtyCommitRes.stdout));
+		expect(dirtyCommit.expect).toBe("commit");
+		expect(dirtyCommit.verdict).toBe("rework");
+		expect(dirtyCommit.unmet_reasons).toContain("dirty_working_tree");
+		expect(dirtyCommit.unmet_reasons).not.toContain("no_run");
+		execFileSync("git", ["checkout", "--", "src/index.ts"], { cwd: root });
+
+		// 5. Critical floor commit without settled proof under --expect commit -> human_required with risk_floor_unsettled
+		writeFileSync(join(root, "security/key.ts"), "export const sec = 42;\n");
+		execFileSync("git", ["add", "security/key.ts"], { cwd: root });
+		execFileSync("git", ["commit", "-qm", "critical path commit"], { cwd: root });
+		const criticalCommitRes = spawnSync(BIN, ["inspect", "--base", baseSha, "--expect", "commit", "--json"], {
+			cwd: root,
+			env: cleanHostEnv(),
+			encoding: "utf8",
+		});
+		expect(criticalCommitRes.status).toBe(0);
+		const criticalCommit = InspectV1Schema.parse(JSON.parse(criticalCommitRes.stdout));
+		expect(criticalCommit.expect).toBe("commit");
+		expect(criticalCommit.verdict).toBe("human_required");
+		expect(criticalCommit.unmet_reasons).toEqual(["risk_floor_unsettled"]);
+		expect(criticalCommit.unmet_reasons).not.toContain("no_run");
+		expect(criticalCommit.unmet_reasons).not.toContain("uncovered_base_changes");
+		expect(criticalCommit.feedback?.summary).toContain("critical risk floor");
+
+		// 6. Invalid --expect CLI combinations exit 2 with invalid_command
+		const invalidCases: string[][] = [
+			["inspect", "--expect", "commit", "--json"],
+			["inspect", "--base", baseSha, "--task", "some-task", "--expect", "commit", "--json"],
+			["inspect", "--base", baseSha, "--expect", "bogus", "--json"],
+			["inspect", "--base", baseSha, "--expect", "run", "--expect", "commit", "--json"],
+			["inspect", "--json", "--base", baseSha, "--expect"],
+			["inspect", "--base", baseSha, "--expect", "--json"],
+		];
+		for (const args of invalidCases) {
+			const res = spawnSync(BIN, args, { cwd: root, env: cleanHostEnv(), encoding: "utf8" });
+			expect(res.status).toBe(2);
+			expect(JSON.parse(res.stdout)).toMatchObject({ error: { code: "invalid_command" } });
+		}
+	});
+
+	test("open unresolved_user_decision projects verdict human_required via bin/imm-kernel", () => {
+		const { root } = createInspectFixtureRepo();
+		const intent = parseTaskIntentV1({
+			contract: "assurance_kernel/task_intent/v1",
+			task_id: "user-decision-task",
+			goal: "User decision fixture",
+			acceptance: [{ id: "A1", assertion: "passes", verification: "true" }],
+			scope_hint: ["src"],
+			risk: "routine",
+			revision: 1,
+			owner: "user",
+		});
+		const intentPath = "docs/plans/user-decision-task.intent.json";
+		mkdirSync(join(root, "docs/plans"), { recursive: true });
+		writeFileSync(join(root, intentPath), `${JSON.stringify(intent, null, 2)}\n`);
+		execFileSync("git", ["add", intentPath], { cwd: root });
+		execFileSync("git", ["commit", "-qm", "add intent"], { cwd: root });
+		const gitBaseHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+		seedKernelRunForTest(root, {
+			task_id: "user-decision-task",
+			record: {
+				contract: "assurance_kernel/task_record/v5",
+				task_id: "user-decision-task",
+				intent_snapshot: intent,
+				intent_ref: { path: intentPath, content_hash: canonicalIntentHash(intent) },
+				lifecycle: "active",
+				artifact_state: "active",
+				baseline: `sha256:${"a".repeat(64)}`,
+				git_base_head: gitBaseHead,
+				authority_source: "delegated_worktree",
+				attestations: [],
+				findings: [
+					{
+						id: "U1",
+						kind: "unresolved_user_decision",
+						source: "review",
+						review_round: 1,
+						acceptance_id: "A1",
+						summary: "Choose migration path",
+						status: "open",
+					},
+				],
+				history: [],
+			},
+		});
+
+		const res = spawnSync(BIN, ["inspect", "--json"], {
+			cwd: root,
+			env: cleanHostEnv(),
+			encoding: "utf8",
+		});
+		expect(res.status).toBe(0);
+		const parsed = InspectV1Schema.parse(JSON.parse(res.stdout));
+		expect(parsed.expect).toBe("run");
+		expect(parsed.verdict).toBe("human_required");
+		expect(parsed.unmet_reasons).toContain("unresolved_user_decision");
+	});
+
+	test("classifyInspectVerdict table covers pass, rework, human_required, obligations, and fail-closed unknown reasons", () => {
+		expect(classifyInspectVerdict([], null)).toBe("pass");
+		expect(classifyInspectVerdict([], "submit_assurance")).toBe("pass");
+
+		for (const reason of REWORK_INSPECT_REASONS) {
+			expect(classifyInspectVerdict([reason], null)).toBe("rework");
+		}
+		expect(classifyInspectVerdict(["no_run", "dirty_working_tree"], null)).toBe("rework");
+
+		for (const reason of HUMAN_REQUIRED_INSPECT_REASONS) {
+			expect(classifyInspectVerdict([reason], null)).toBe("human_required");
+			expect(classifyInspectVerdict(["unsettled_run", reason], null)).toBe("human_required");
+		}
+
+		expect(classifyInspectVerdict(["brand_new_unmapped_reason"], null)).toBe("human_required");
+		expect(classifyInspectVerdict(["unsettled_run", "brand_new_unmapped_reason"], null)).toBe("human_required");
+		expect(classifyInspectVerdict([], "revise_intent")).toBe("human_required");
+		expect(classifyInspectVerdict([], "resolve_user_decision")).toBe("human_required");
+	});
 });
