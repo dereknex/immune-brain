@@ -35,6 +35,123 @@ const NATIVE_FAILURE_LIMIT = 3;
 /** Recovery a paused native gate names: a plain reply in the same session resumes a suspended run. */
 export const PAUSED_GATE_GUIDANCE = "reply in this session to resume before another native gate";
 
+function parseJsonObjectText(text: string): Record<string, unknown> | null {
+	const trimmed = text.trim();
+	if (!trimmed) return null;
+	const tryObject = (candidate: string): Record<string, unknown> | null => {
+		try {
+			const parsed = JSON.parse(candidate);
+			return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+				? (parsed as Record<string, unknown>)
+				: null;
+		} catch {
+			return null;
+		}
+	};
+	const direct = tryObject(trimmed);
+	if (direct) return direct;
+	// Antigravity/host generic tool wrappers may prepend metadata headers
+	// (e.g. "Created At: ...\nDuration: 50s\n{...}") and append trailing lines.
+	const lines = trimmed.split(/\r?\n/);
+	const jsonLineIndex = lines.findIndex((line) => line.trimStart().startsWith("{"));
+	if (jsonLineIndex >= 0) {
+		const fromLine = lines.slice(jsonLineIndex).join("\n");
+		const parsed = tryObject(fromLine);
+		if (parsed) return parsed;
+		const lastBrace = fromLine.lastIndexOf("}");
+		if (lastBrace > 0) {
+			const sliced = tryObject(fromLine.slice(0, lastBrace + 1));
+			if (sliced) return sliced;
+		}
+	}
+	const firstBrace = trimmed.indexOf("{");
+	const lastBrace = trimmed.lastIndexOf("}");
+	if (firstBrace >= 0 && lastBrace > firstBrace) {
+		return tryObject(trimmed.slice(firstBrace, lastBrace + 1));
+	}
+	return null;
+}
+
+function parseJsonArrayText(text: string): unknown[] | null {
+	const trimmed = text.trim();
+	if (!trimmed) return null;
+	const tryArray = (candidate: string): unknown[] | null => {
+		try {
+			const parsed = JSON.parse(candidate);
+			return Array.isArray(parsed) ? parsed : null;
+		} catch {
+			return null;
+		}
+	};
+	const direct = tryArray(trimmed);
+	if (direct) return direct;
+	const lines = trimmed.split(/\r?\n/);
+	const arrayLineIndex = lines.findIndex((line) => line.trimStart().startsWith("["));
+	if (arrayLineIndex >= 0) {
+		const fromLine = lines.slice(arrayLineIndex).join("\n");
+		const parsed = tryArray(fromLine);
+		if (parsed) return parsed;
+		const lastBracket = fromLine.lastIndexOf("]");
+		if (lastBracket > 0) {
+			const sliced = tryArray(fromLine.slice(0, lastBracket + 1));
+			if (sliced) return sliced;
+		}
+	}
+	return null;
+}
+
+const MAX_TOOL_RESPONSE_UNWRAP_DEPTH = 3;
+
+function unwrapContentArray(items: unknown[], depth: number): Record<string, unknown> | null {
+	if (depth >= MAX_TOOL_RESPONSE_UNWRAP_DEPTH) return null;
+	const text = items
+		.filter((item) => {
+			const rec = item as { type?: unknown; text?: unknown } | null;
+			return rec?.type === "text" && typeof rec?.text === "string";
+		})
+		.map((item) => (item as { text: string }).text)
+		.join("");
+	return text ? parseToolResponsePayload(text, depth + 1) : null;
+}
+
+/**
+ * Shared Host tool-response parser across Antigravity, Claude Code, and Pi:
+ * extracts one plain JSON object from raw objects, MCP `{ content }` wrappers,
+ * text arrays, JSON strings (including stringified wrappers/arrays), or
+ * metadata-prefixed tool outputs.
+ */
+export function parseToolResponsePayload(raw: unknown, depth = 0): Record<string, unknown> | null {
+	if (depth > MAX_TOOL_RESPONSE_UNWRAP_DEPTH) return null;
+	if (typeof raw === "string") {
+		const lines = raw.trimStart().split(/\r?\n/);
+		const firstJsonLine = lines.find((line) => {
+			const s = line.trimStart();
+			return s.startsWith("{") || s.startsWith("[");
+		});
+		if (firstJsonLine?.trimStart().startsWith("[")) {
+			const arr = parseJsonArrayText(raw);
+			return arr ? unwrapContentArray(arr, depth) : null;
+		}
+		const obj = parseJsonObjectText(raw);
+		if (obj) {
+			return Array.isArray(obj.content) ? unwrapContentArray(obj.content, depth) : obj;
+		}
+		const arr = parseJsonArrayText(raw);
+		return arr ? unwrapContentArray(arr, depth) : null;
+	}
+	if (Array.isArray(raw)) {
+		return unwrapContentArray(raw, depth);
+	}
+	if (raw && typeof raw === "object") {
+		const obj = raw as Record<string, unknown>;
+		if (Array.isArray(obj.content)) {
+			return unwrapContentArray(obj.content, depth);
+		}
+		return obj;
+	}
+	return null;
+}
+
 interface Correlation { session_id: string; workspace: string; tool_use_id: string; operation: string; task_id: string | null }
 interface ContinuationMetadata {
 	state: RunContinuationState | null;
@@ -447,7 +564,7 @@ export async function applyRunContinuationEvent(host: RunContinuationHost, root:
 			const nextSlice = serial && !serial.halted && serial.cursor < serial.queue.length
 				? serial.queue[serial.cursor]
 				: null;
-			if (nextSlice && nextSlice.task_id !== taskId && (nextSlice.risk as string) !== "critical") {
+			if (nextSlice && nextSlice.task_id !== taskId) {
 				drop(host, statePath(host, sessionId, root), root);
 				return {
 					kind: "continue",

@@ -32,7 +32,7 @@ import { canonicalDescriptorBytes, expandVerificationShorthand } from "../verifi
 import { normalizeInitiativeSlug, observeInitiative, planSerialInitiativeQueue, type SerialInitiativePlan } from "../local_initiative";
 import { currentReviewContractHash } from "../role_prompt_bridge";
 import { captureStagedIntent, restoreStagedIntent as restoreStagedIntentShared } from "../staged_intent";
-import { enrollmentNonce, entryTokenRequestId, isPrivilegedOperation, NativeAuthorityError, type NativeConfirmationInput, type NativeConfirmationResult, type PrivilegedOperation } from "./interaction";
+import { ENTRY_TOKEN_REQUEST_PREFIX, enrollmentNonce, entryTokenRequestId, isPrivilegedOperation, NativeAuthorityError, type NativeConfirmationInput, type NativeConfirmationResult, type PrivilegedOperation } from "./interaction";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -255,6 +255,8 @@ export class HostRuntime extends HostRuntimeBase {
 		const now = new Date().toISOString();
 		const delegation = readWorktreeDelegation(this.cwd);
 		const delegated = delegation?.unattended === true;
+		const entryAuthorized = Boolean(meta.entryToken);
+		const allowCritical = delegated || entryAuthorized;
 		const stagedInline = this.prepareInlineLocalIntent(taskId, meta.inlineIntent);
 		let promotedInline = false;
 		try {
@@ -276,6 +278,13 @@ export class HostRuntime extends HostRuntimeBase {
 						"serial_initiative_delegation_revoked: delegated worktree lease is no longer active; re-enroll with interactive authority",
 					]);
 				}
+				if (existing && !delegated && !entryAuthorized && existing.request_id.startsWith(ENTRY_TOKEN_REQUEST_PREFIX)) {
+					this.serialInitiative = null;
+					this.persistSerialInitiative();
+					throw new EnrollmentRehearsalError([
+						"serial_initiative_entry_revoked: live drive entry token is no longer active; re-enter /drive to continue",
+					]);
+				}
 				if (existing && (existing.initiative_id !== slug || existing.workspace !== workspace)) {
 					throw new EnrollmentRehearsalError([
 						`serial_initiative_conflict: active serial session owns ${existing.initiative_id}; halt or finish it before starting ${slug}`,
@@ -289,7 +298,7 @@ export class HostRuntime extends HostRuntimeBase {
 						]);
 					}
 					const preflight = this.preflightSliceEnrollment(taskId, now, stagedInline);
-					if (preflight.projectedRisk === "critical" && !delegated) {
+					if (preflight.projectedRisk === "critical" && !allowCritical) {
 						existing.halted = {
 							reason: "critical_slice",
 							task_id: taskId,
@@ -340,7 +349,7 @@ export class HostRuntime extends HostRuntimeBase {
 				}
 
 				const observation = await observeInitiative(this.cwd, slug);
-				const plan = planSerialInitiativeQueue(this.cwd, observation, { allowCritical: delegated });
+				const plan = planSerialInitiativeQueue(this.cwd, observation, { allowCritical });
 				const untrackedRefusal = this.untrackedIntentRefusal(plan);
 				if (untrackedRefusal) return untrackedRefusal;
 				if (plan.queue.length === 0) {
@@ -349,14 +358,14 @@ export class HostRuntime extends HostRuntimeBase {
 							`critical_slice_requires_human: critical Slice ${plan.halted_at.slice_id} (${plan.halted_at.task_id}) requires explicit single-task human confirmation`,
 						]);
 					}
-					throw new EnrollmentRehearsalError([plan.halted_at?.reason ?? `Initiative ${slug} has no enrollable non-critical Slice`]);
+					throw new EnrollmentRehearsalError([plan.halted_at?.reason ?? `Initiative ${slug} has no enrollable Slice`]);
 				}
 				const first = plan.queue[0]!;
 				if (first.task_id !== taskId) {
 					throw new EnrollmentRehearsalError([`serial_initiative_order_mismatch: expected ${first.task_id}, got ${taskId}`]);
 				}
 				const preflight = this.preflightSliceEnrollment(taskId, now, stagedInline);
-				if (preflight.projectedRisk === "critical" && !delegated) {
+				if (preflight.projectedRisk === "critical" && !allowCritical) {
 					throw new EnrollmentRehearsalError([
 						`critical_slice_requires_human: critical Slice ${first.slice_id} (${taskId}) requires explicit single-task human confirmation`,
 					]);
@@ -367,6 +376,21 @@ export class HostRuntime extends HostRuntimeBase {
 					if (this.previewing) return null as never;
 					gateRequestId = `delegated_worktree:${delegation.lease_id}`;
 					gateConfirmationRef = `delegated_worktree:${delegation.lease_id}`;
+				} else if (entryAuthorized && meta.entryToken) {
+					if (this.previewing) return null as never;
+					gateRequestId = entryTokenRequestId(meta.entryToken);
+					gateConfirmationRef = this.profile.confirmationRef({
+						connectionId: meta.sessionId,
+						toolCallId: meta.toolCallId,
+						requestId: gateRequestId,
+						operation: "enroll",
+						taskId,
+						initiativeSlug: plan.initiative_id,
+						intentRevision: preflight.preparation.intent!.revision,
+						intentContentHash: preflight.preparation.intent!.content_hash,
+						bindingDigest: preflight.preparation.digest,
+						planDigest: plan.plan_digest,
+					});
 				} else {
 					this.emitGateWaitNotice("enroll", taskId);
 					const gate = await this.gate("enroll", { ...meta, taskId, initiativeSlug: plan.initiative_id }, {
@@ -526,10 +550,12 @@ export class HostRuntime extends HostRuntimeBase {
 		}
 		const delegation = readWorktreeDelegation(this.cwd);
 		const delegated = delegation?.unattended === true;
+		const entryAuthorized = Boolean(meta.entryToken);
+		const allowCritical = delegated || entryAuthorized;
 		const observation = callbacks.readInitiative
 			? await callbacks.readInitiative(this.cwd, slug)
 			: await observeInitiative(this.cwd, slug);
-		const plan = planSerialInitiativeQueue(this.cwd, observation, { allowCritical: delegated });
+		const plan = planSerialInitiativeQueue(this.cwd, observation, { allowCritical });
 		const remainingFrom = (completedIds: Set<string>) =>
 			plan.ordered.filter((item) => item.status !== "already_settled" && !completedIds.has(item.task_id));
 		const untrackedRefusal = this.untrackedIntentRefusal(plan);
@@ -606,6 +632,20 @@ export class HostRuntime extends HostRuntimeBase {
 		if (delegated && delegation) {
 			serialRequestId = `delegated_worktree:${delegation.lease_id}`;
 			serialConfirmationRef = `delegated_worktree:${delegation.lease_id}`;
+		} else if (entryAuthorized && meta.entryToken) {
+			serialRequestId = entryTokenRequestId(meta.entryToken);
+			serialConfirmationRef = this.profile.confirmationRef({
+				connectionId: meta.sessionId,
+				toolCallId: meta.toolCallId,
+				requestId: serialRequestId,
+				operation: "enroll",
+				taskId: firstSlice.task_id,
+				initiativeSlug: plan.initiative_id,
+				intentRevision: firstPreflight.preparation.intent!.revision,
+				intentContentHash: firstPreflight.preparation.intent!.content_hash,
+				bindingDigest: firstPreflight.preparation.digest,
+				planDigest: plan.plan_digest,
+			});
 		} else {
 			const gate = await this.gate("enroll", { ...meta, taskId: firstSlice.task_id, initiativeSlug: plan.initiative_id }, {
 				risk: firstPreflight.projectedRisk,
@@ -1092,9 +1132,8 @@ export class HostRuntime extends HostRuntimeBase {
 			const next = existing.queue[existing.cursor];
 			if (next) return next.task_id;
 		}
-		const delegated = readWorktreeDelegation(this.cwd)?.unattended === true;
 		const observation = await observeInitiative(this.cwd, slug);
-		const plan = planSerialInitiativeQueue(this.cwd, observation, { allowCritical: delegated });
+		const plan = planSerialInitiativeQueue(this.cwd, observation, { allowCritical: true });
 		if (plan.queue.length === 0) {
 			if (plan.halted_at?.status === "critical_stop") {
 				throw new EnrollmentRehearsalError([

@@ -54,6 +54,8 @@ export interface ReviewSessionSpec {
 	output_path: string;
 	/** Launch it; the printed JSON names the `handle` the other verbs take. */
 	create_command: string;
+	/** Single-step `create` + metadata record + `await`; omits separate handle piping when no startup dialog blocks entry. */
+	run_command?: string;
 	/**
 	 * Submit the entry a startup dialog held back: when `create_command` printed
 	 * `entry_submitted: false`, the user answers the dialog in the tab, then this runs once.
@@ -100,5 +102,7 @@ export interface AssuranceHostPort {
 	prepareReview?(request: ReviewRequest): HostReviewReservation;
 	prepareVerification?(request: VerificationRequest): HostReviewReservation;
 	inspectVerification?(reservation: HostReviewReservation): VerificationReceipt;
+	/** Return a lazy single-round stop callback captured while the reservation is still live; invoked only when a receipt is consumed. */
+	prepareSessionStop?(reservation: HostReviewReservation): (() => boolean) | null;
 	releaseReview(reservation: HostReviewReservation): void;
 }

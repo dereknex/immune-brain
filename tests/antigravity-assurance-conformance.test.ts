@@ -725,6 +725,22 @@ describe("Antigravity Harness Conformance", () => {
 				state: "review_ready",
 				review_session: { output_path: "/tmp/x.json" },
 			});
+			expect(parseToolResponse(JSON.stringify({
+				content: [{ type: "text", text: JSON.stringify({ state: "review_ready", review_session: { output_path: "/tmp/wrapped-str.json" } }) }],
+			}))).toEqual({
+				state: "review_ready",
+				review_session: { output_path: "/tmp/wrapped-str.json" },
+			});
+			expect(parseToolResponse(`Created At: 2026-12-16T08:00:00Z\nDuration: 5s\n${JSON.stringify({
+				content: [{ type: "text", text: JSON.stringify({ state: "review_ready", review_session: { output_path: "/tmp/prefixed-wrapped.json" } }) }],
+			})}\nLog: /tmp/x.log`)).toEqual({
+				state: "review_ready",
+				review_session: { output_path: "/tmp/prefixed-wrapped.json" },
+			});
+			expect(parseToolResponse(JSON.stringify([{ type: "text", text: JSON.stringify({ state: "review_ready", review_session: { output_path: "/tmp/arr-str.json" } }) }]))).toEqual({
+				state: "review_ready",
+				review_session: { output_path: "/tmp/arr-str.json" },
+			});
 			expect(parseToolResponse("not valid json noise")).toBeNull();
 
 			const h = antigravityContinuationFixture();
@@ -776,6 +792,25 @@ describe("Antigravity Harness Conformance", () => {
 				const doneStop = await h.stop({ fullyIdle: true });
 				expect(doneStop.decision).toBe("continue");
 				expect(doneStop.reason).toContain("submit_review");
+
+				// 4. Stringified MCP `{ content: [{ type: "text", text }] }` PostToolUse result also binds slot and honors 0B wait.
+				const slotDir2 = join(h.root, ".imm/state/sessions/review-s3-2");
+				mkdirSync(slotDir2, { recursive: true });
+				const outputPath2 = join(slotDir2, "result.json");
+				await h.preTool("call_mcp_tool", { ServerName: "immune-brain", ToolName: "advance_assurance", Arguments: { task_id: "slice-a" } }, 4);
+				await h.postTool(
+					"call_mcp_tool",
+					{ ServerName: "immune-brain", ToolName: "advance_assurance", Arguments: { task_id: "slice-a" } },
+					{
+						result: JSON.stringify({
+							content: [{ type: "text", text: JSON.stringify({ state: "review_ready", review_session: { output_path: outputPath2 } }) }],
+						}),
+					},
+					4,
+				);
+				expect(readSessionMetadata(antigravityContinuationHost(h.store), h.store, h.conversationId).review_session_output).toBe(outputPath2);
+				writeFileSync(join(slotDir2, "session-await.json"), "");
+				expect(await h.stop({ fullyIdle: true })).toEqual({});
 			} finally {
 				projection.mockRestore();
 				h.dispose();

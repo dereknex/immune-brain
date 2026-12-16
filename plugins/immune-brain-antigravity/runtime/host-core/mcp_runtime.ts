@@ -220,7 +220,8 @@ export function listMcpTools() {
 			type: "object",
 			properties: {
 				...(tool.name === "submit_session_result" ? {} : { task_id: { type: "string" } }),
-				...(tool.name === "enroll" ? { initiative_slug: { type: "string" }, intent: { type: "object" } } : {}),
+				...(tool.name === "enroll" || tool.name === "status" ? { initiative_slug: { type: "string" } } : {}),
+				...(tool.name === "enroll" ? { intent: { type: "object" } } : {}),
 				...(tool.name === "submit_session_result" ? { slot_id: { type: "string" }, result: { type: "string" } } : {}),
 				...(tool.name === "approve_breaking_intent_revision" || tool.name === "revise_intent" ? { next_intent: NEXT_INTENT_SCHEMA } : {}),
 				...(tool.name === "stop" || tool.name === "request_authorization" ? { reason: { type: "string" } } : {}),
@@ -538,6 +539,7 @@ export function createMcpRuntime(profile: McpHostProfile, options: McpRuntimeOpt
 			if (name === "status") {
 				refuseSuppliedAuthority(args);
 				const explicitTaskId = typeof args.task_id === "string" ? args.task_id.trim() : "";
+				const initiativeSlug = typeof args.initiative_slug === "string" ? args.initiative_slug.trim() : "";
 				const layoutPreflight = statusLayoutPreflight(await inspectStorageLayout(workspace));
 				const localIntents = listLocalCandidateIntents(workspace);
 				const activeTaskId = layoutPreflight.blocked_by || explicitTaskId ? null : runtime.resolveActiveTaskId();
@@ -552,6 +554,12 @@ export function createMcpRuntime(profile: McpHostProfile, options: McpRuntimeOpt
 							claim: null,
 							projection: null,
 						};
+				const enrollmentBlockers = !layoutPreflight.blocked_by && (explicitTaskId || initiativeSlug)
+					? await runtime.preflightEnrollmentBlockers({
+							...(explicitTaskId ? { taskId: explicitTaskId } : {}),
+							...(initiativeSlug ? { initiativeSlug } : {}),
+						})
+					: null;
 				const baseWarnings = deduplicateWarnings([
 					...("warnings" in baseResult && Array.isArray(baseResult.warnings) ? baseResult.warnings : []),
 					...layoutPreflight.warnings,
@@ -560,6 +568,7 @@ export function createMcpRuntime(profile: McpHostProfile, options: McpRuntimeOpt
 					plugin_version: PLUGIN_VERSION,
 					...baseResult,
 					...(!explicitTaskId && activeTaskId ? { active_task: activeTaskId } : {}),
+					...(enrollmentBlockers !== null ? { enrollment_blockers: enrollmentBlockers } : {}),
 					risk_floor: {
 						present: existsSync(join(workspace, RISK_FLOOR_DECLARATION_PATH)),
 						path: RISK_FLOOR_DECLARATION_PATH,

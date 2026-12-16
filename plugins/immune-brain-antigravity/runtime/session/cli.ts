@@ -7,6 +7,9 @@
 // through `closeWithProof(handle, session_key)`; the retired batch-record
 // `session_closes` close rule is gone (Spec unified-lane-sessions D11).
 
+import { randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { extractMarkedResult } from "./marked_result";
 import { createHerdrSessionProvider, createHerdrViewer } from "./herdr_provider";
 import { createHerdrCoreSessionProvider } from "./herdr_core_provider";
@@ -31,7 +34,7 @@ export const SESSION_VERBS = ["probe", "create", "run", "send", "await", "observ
 const USAGE = [
 	"imm-kernel session <verb> --provider herdr|herdr-core [options]",
 	"  probe",
-	"  create --cwd <lane_path> --label <name> --host claude-code|pi|antigravity --entry <drive entry> [--resume <handle>] [--env KEY=VALUE]... [-- <host arguments>]",
+	"  create --cwd <lane_path> --label <name> --host claude-code|pi|antigravity --entry <drive entry> [--resume <handle>] [--meta-out <path>] [--await-out <path>] [--env KEY=VALUE]... [-- <host arguments>]",
 	"  run --cwd <dir> --label <name> [--env KEY=VALUE]... -- <command> [args...]   (waits; prints exit_code)",
 	"  send <handle> --text <instruction>",
 	"  await <handle>... [--timeout-ms <ms>]   (several handles: the first transition, with its handle)",
@@ -59,7 +62,26 @@ function emit<T extends { ok: boolean }>(result: T): CliOutcome {
 
 interface Parsed { positional: string[]; flags: Map<string, string>; env: Record<string, string>; rest: string[] }
 
-const VALUE_FLAGS = new Set(["--provider", "--cwd", "--label", "--host", "--entry", "--resume", "--text", "--timeout-ms", "--source", "--lines", "--extract", "--session-key"]);
+const VALUE_FLAGS = new Set(["--provider", "--cwd", "--label", "--host", "--entry", "--resume", "--meta-out", "--await-out", "--text", "--timeout-ms", "--source", "--lines", "--extract", "--session-key"]);
+
+function writeSlotFileAtomically(filePath: string, content: string): void {
+	mkdirSync(dirname(filePath), { recursive: true });
+	try {
+		if (lstatSync(filePath).isSymbolicLink()) {
+			throw new Error(`refusing symlinked session output path: ${filePath}`);
+		}
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	const tmpPath = `${filePath}.${randomUUID()}.tmp`;
+	try {
+		writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+		renameSync(tmpPath, filePath);
+	} catch (error) {
+		try { rmSync(tmpPath, { force: true }); } catch { /* ignore cleanup */ }
+		throw error;
+	}
+}
 
 function parse(args: string[]): Parsed | string {
 	const positional: string[] = [];
@@ -105,6 +127,9 @@ export async function runSessionCli(
 	const { positional, flags, env: hostEnv, rest } = parsed;
 	if (rest.length > 0 && verb !== "create" && verb !== "run") return usage("only create and run take arguments after --");
 	if (Object.keys(hostEnv).length > 0 && verb !== "create" && verb !== "run") return usage("only create and run take --env");
+	if ((flags.has("--meta-out") || flags.has("--await-out")) && verb !== "create") {
+		return usage("only create takes --meta-out and --await-out");
+	}
 
 	const port = resolve(flags.get("--provider"), env);
 	if ("ok" in port && port.ok === false) return emit(port);
@@ -129,11 +154,33 @@ export async function runSessionCli(
 			const entry = flags.get("--entry");
 			if (!cwd || !label || !entry) return usage("create needs --cwd, --label and --entry");
 			const resume = flags.get("--resume");
-			return emit(await provider.createSession({
+			const metaOut = flags.get("--meta-out");
+			const awaitOut = flags.get("--await-out");
+			const created = await provider.createSession({
 				cwd, label, host: host as ExecutorHostKind, entry, hostArgs: rest,
 				...(resume ? { resume } : {}),
 				...(Object.keys(hostEnv).length > 0 ? { env: hostEnv } : {}),
-			}));
+			});
+			if (!created.ok) return emit(created);
+			if (metaOut) {
+				writeSlotFileAtomically(
+					metaOut,
+					`${JSON.stringify({ provider: provider.provider, handle: created.handle, created_at: new Date().toISOString() })}\n`,
+				);
+			}
+			if (awaitOut && created.entry_submitted !== false) {
+				// Record 0-byte await marker immediately before blocking on awaitTransition
+				// so continuation hooks observe an active await and yield `wait`.
+				writeSlotFileAtomically(awaitOut, "");
+				const awaited = await provider.awaitTransition(created.handle);
+				writeSlotFileAtomically(awaitOut, `${JSON.stringify(awaited)}\n`);
+				return emit({
+					...awaited,
+					handle: created.handle,
+					...(created.entry_submitted !== undefined ? { entry_submitted: created.entry_submitted } : {}),
+				});
+			}
+			return emit(created);
 		}
 		case "run": {
 			if (positional.length > 0) return usage("run takes the command after --");

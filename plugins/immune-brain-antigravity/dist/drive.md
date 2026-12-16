@@ -18,26 +18,29 @@ non-terminal TaskRecord holds the workspace, both Hosts add a read-only notice
 to ordinary input (Pi `before_agent_start`, Claude Code `UserPromptSubmit`)
 naming the task, its next obligation and its scope: before committing or
 modifying files inside that scope, read `status` and tell the user the task is
-active and what it waits for. The notice resumes nothing. Read the current Host's `status` projection first (pass `task_id`, or omit it to inspect the active workspace task) and verify the exact active backend claim,
-TaskIntent, and TaskRecord. If `status` reports `blocked_by: "plugin_bundle_stale"` (or a `plugin_bundle_stale` warning), halt immediately before exploring code, authoring an Intent, or calling `enroll` or any other authority tool and report the exact recovery action (`status.recovery_action`: `/mcp` reconnect on Claude, `/reload` or Pi restart on Pi). Likewise, if `status` reports `blocked_by: "layout_not_ready"`, `"layout_migration_required"`, or `"layout_recovery_required"`, halt immediately and report `status.storage_layout` plus `status.recovery_action` without spending turns exploring or authoring. Invalid or contradictory projections fail closed. A
+active and what it waits for. The notice resumes nothing. Read the current Host's zero-write `status` projection first (pass `initiative_slug` for `/drive <Initiative>`, `task_id` for a single-task entry, or omit both to inspect the active workspace task) and inspect `claim`, `TaskIntent`, `TaskRecord`, and `enrollment_blockers` (for validated TaskIntents, skip redundant pre-enrollment exploration). If `status` reports `blocked_by: "plugin_bundle_stale"` (or a `plugin_bundle_stale` warning), halt immediately before exploring code, authoring an Intent, or calling `enroll` or any other authority tool and report the exact recovery action (`status.recovery_action`: `/mcp` reconnect on Claude, `/reload` or Pi restart on Pi). Likewise, if `status` reports `blocked_by: "layout_not_ready"`, `"layout_migration_required"`, or `"layout_recovery_required"`, halt immediately and report `status.storage_layout` plus `status.recovery_action` without spending turns exploring or authoring. Invalid or contradictory projections fail closed. A
 candidate TaskIntent is not Enrollment authority. A Parent Issue is not a
 `drive` target: no batch runs inside Immune-Brain (ADR 0043 Slice 3), so for
 single-task routing name its first unblocked Child instead and drive each Child
 in dependency order. For explicit `/drive <Initiative>` serial execution
 (targeting a local `docs/initiatives/<slug>.md` or a GitHub Parent Issue, ADR
-0044 D7): resolve deterministic topological order over the carrier's Slices,
-queue unblocked non-`critical` Slices ahead of any `critical` Slice (without
-creating extra `git worktree` checkouts or switching branches), preflight clean
-scope before prompting, open **one** upfront native confirmation via `enroll`
-with parameter `initiative_slug`, then execute each queued Slice serially in
-place. After each Slice settles `done`, `commitSettledDelivery` creates one
+0044 D7) across Pi, Claude Code, and Antigravity: run zero-write `status`
+preflight with `initiative_slug` (halt immediately if `enrollment_blockers` is
+non-empty before code exploration or enrollment), resolve deterministic
+topological order over the carrier's Slices, queue all unblocked Slices
+(`routine`, `material`, and `critical` — without creating extra `git worktree`
+checkouts or switching branches), authorize the serial queue via `enroll` with
+parameter `initiative_slug` (entry-authorized without upfront or per-Slice
+confirmation popups and with zero `critical_slice` halts), then execute each
+queued Slice serially in place.
+After each Slice settles `done`, `commitSettledDelivery` creates one
 local path-scoped `imm(<slice-id>): settled delivery` commit advancing `HEAD`
-for the next Slice while running Git hooks normally, leaving unrelated unstaged
-baseline files untouched, and never pushing. Standalone single-task entries
-under `Git integration: manual` remain uncommitted by default. Serial execution
-halts immediately without enrolling downstream Slices if any Slice hits a QA
-failure, Review rework, commit hook rejection, a `critical` Slice (which
-requires an explicit single-task human turn), or a dirty conflict. A Child
+for the next Slice while running Git hooks normally, leaving unrelated staged
+and unstaged baseline files untouched (including Initiative planning drafts),
+and never pushing. Standalone single-task entries under `Git integration: manual`
+remain uncommitted by default. Serial execution halts immediately without
+enrolling downstream Slices if any Slice hits a QA failure, Review rework,
+commit hook rejection, or overlapping dirty conflicts. A Child
 entry verifies prerequisite settlement and integration before its single-task
 native gate; it starts no other Slice.
 
@@ -49,9 +52,10 @@ exactly one candidate fits), then call `enroll` with that `task_id` once. The
 current Host opens exactly one native gate, without chat pre-confirmation, and
 enrolls the task in this workspace: no Lane worktree and no Executor tab is
 created. `enroll` is admitted only under this live `drive` entry in the bound
-workspace. Enrollment requires a clean workspace: apart from the task's own
-TaskIntent and bound Spec, any tracked or untracked non-ignored dirty path
-refuses with `workspace_not_clean: <paths>` before the gate opens, and nothing
+workspace. Enrollment requires a non-conflicting baseline: pre-existing
+staged or unstaged files outside the task's `scope_hint` (including Initiative
+planning drafts) stay untouched and do not block, while any overlapping
+tracked, staged, or untracked dirty path refuses with `workspace_not_clean: <paths>` before the gate opens, and nothing
 is written. Never stash, discard or commit the user's changes to clear it. The
 task's diff, attribution and changed paths are taken from its Enrollment HEAD.
 Files beyond `scope_hint` are disclosed in Review evidence, not refused. Then
@@ -157,20 +161,26 @@ A Slice ends at its own terminal proof.
    runs all descriptors in the task's working directory. Content outside the
    scope, and untracked or ignored files, are the user's environment and are not
    compared. Do not dispatch a separate per-Step QA Agent.
-3. On `review_ready`, run the returned `review_session` once: `create_command`
-   opens one interactive reviewer in the task's working directory with the
-   profile it names (`review_profile`), the JSON it prints carries the `handle`,
-   and `await_command` waits once for that handle to finish writing the strict
-   JSON verdict to its `output_path` in the session's ignored result slot. When `create_command` prints
-   `entry_submitted: false`, a startup dialog (such as workspace trust) held the
-   entry back: relay it to the user, send nothing into the tab, and after they
-   answered run `resume_command` with that handle once, then `await_command`.
+3. On `review_ready`, run the returned `review_session` once: prefer
+   `run_command` when present (it opens one interactive reviewer in the task's
+   working directory with `review_profile`, records `session-meta.json` and
+   a 0-byte `session-await.json`, and awaits completion in one command), or fall
+   back to `create_command` (which prints JSON carrying `handle`) followed by
+   `await_command` to wait once for the reviewer to write its strict JSON
+   verdict to `output_path` in the session's ignored result slot. When
+   `entry_submitted: false` is reported, a startup dialog (such as workspace
+   trust) held the entry back: relay it to the user, send nothing into the tab,
+   and after they answered run `resume_command` with that handle once, then
+   `await_command`.
    Then call `submit_review` once. The receipt is a file, never terminal text, and `submit_review` is
    never polled. Never dispatch the authority Review as an Agent, and do not
    replace this snapshot-bound reviewer with a generic role dispatch. The Parent
-   cannot issue its own QA or Review pass. Run the `stop_command` that the
-   consuming `submit_review` result returns, with the same handle; a result
-   without `stop_command` is a failure and the tab stays open for inspection.
+   cannot issue its own QA or Review pass. Consuming `submit_review` and
+   `submit_verification` verdicts automatically stop the supervised session and
+   return `session_stopped: true`; run `stop_command` with the same handle only
+   when the consuming result explicitly returns a fallback `stop_command` (for
+   example `session_stopped: false` or legacy runtimes without auto-stop). A
+   failed, pending, or rejected round keeps the tab open for inspection.
    A session that stopped without writing the file returns
    `review_session_aborted` and releases the round. A `review_preparation_failed`
    result with `review_profile_required` means no profile binds the `reviewer` role:
@@ -187,9 +197,9 @@ A Slice ends at its own terminal proof.
    local herdr-core answered: run the task's session inside Herdr or Herdr.app,
    or start a local herdr-core, then call `advance_assurance`, which reuses the
    retained QA. On `verification_ready`
-   run its `verification_session` through the same create, await, submit and
-   stop sequence; a `verification result pending` answer means it has not
-   written its receipt yet. Without a session, invoke its exact `agent_params`
+   run its `verification_session` through the same single-step `run_command` (or
+   create, await, and fallback stop) sequence; a `verification result pending`
+   answer means it has not written its receipt yet. Without a session, invoke its exact `agent_params`
    as one foreground verifier, then call `submit_verification`
    without a result to use the Host-observed receipt.
    Follow a returned `review_ready` or `awaiting_user` through the same loop.
@@ -229,8 +239,14 @@ A Slice ends at its own terminal proof.
    continue from the returned projection. Stop on terminal `done` or `stopped`,
    explicit cancellation, or a failure without a safe projected action.
 
-Read `status` after interruption, ambiguous mutation results, absent
-projections, or suspected external changes. Do not poll or create detached jobs; when resuming an interrupted Review or Verification session, reattach with `imm-kernel session await` on the recorded handle instead of polling `imm-kernel session read` in a loop.
+Read zero-write `status` after interruption, ambiguous mutation results, absent
+projections, or suspected external changes; do not make duplicate
+post-settlement `status` calls once `submit_review` or `advance_assurance`
+already reports `state: "completed"`. Wait reactively on background commands and
+supervised sessions without creating redundant `schedule` polling timers or
+detached jobs; when resuming an interrupted Review or Verification session,
+reattach with `imm-kernel session await` on the recorded handle instead of
+polling `imm-kernel session read` in a loop.
 
 ## Decisions and Recovery
 
@@ -368,12 +384,12 @@ verdict.
 Authority Review is a separate explicit Code Agent session, not an Agent call.
 The runtime writes the review brief into the session's ignored result slot
 `.imm/state/sessions/review-<operation>/` inside the task's working directory
-and returns `review_session` with `review_profile`; `create_command` opens one
-interactive reviewer in that directory, loading the runtime
-`authority-review.md` contract (`runtime/prompts/authority-review.md` / `dist/role-prompts/authority-review.md`) and the brief. The brief names `base_head` and the
+and returns `review_session` with `review_profile`; `run_command` (or
+`create_command` + `await_command`) opens one interactive reviewer in that
+directory, loading the runtime `authority-review.md` contract (`runtime/prompts/authority-review.md` / `dist/role-prompts/authority-review.md`) and the brief, records `session-meta.json` and 0-byte `session-await.json`, and awaits completion. The brief names `base_head` and the
 immutable `review_commit`, and the reviewer reads the diff with read-only Git.
 The slot is inside the working directory, so the reviewer Host asks no
-directory-trust question. `await_command`
+directory-trust question. `run_command` / `await_command`
 waits once for the agent to write the strict JSON verdict or verification to
 `output_path`, the only path its write allowlist carries. Terminal text is never
 a receipt, and the same tree guard covers the interactive session. The hidden
@@ -381,12 +397,13 @@ background `--print` process transport is retired: with neither Herdr nor a
 local herdr-core, both Review and Verification preparation fail with
 `review_transport_unavailable`, naming both transports, and one same-Host
 recovery action that never falls back to a hidden process.
-`await_command` also copies its result to `session-await.json` beside the
+`run_command` / `await_command` also writes its result to `session-await.json` beside the
 receipt, so a session that ended or went idle without writing `output_path`
 releases the round as `review_session_aborted` / `verification_session_aborted`
-instead of reading as still running. `stop_command` closes the single round
-once the Kernel consumed a valid receipt into a pass, a rework,
-`verification_ready` or `awaiting_user`, and that consuming result carries it; a
+instead of reading as still running. `submit_review` / `submit_verification`
+auto-stops the single round (`session_stopped: true`) once the Kernel consumes a
+valid receipt into a pass, a rework, `verification_ready`, or `awaiting_user`,
+returning `stop_command` only as a fallback when auto-stop fails or cannot run; a
 failed round, an aborted session, a changed tree or a non-JSON output keeps the
 tab open and runs no stop.
 Releasing the reservation removes the brief and the output with the

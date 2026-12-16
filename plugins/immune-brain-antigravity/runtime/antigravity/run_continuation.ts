@@ -25,6 +25,7 @@ import {
 import {
 	applyRunContinuationEvent,
 	PAUSED_GATE_GUIDANCE,
+	parseToolResponsePayload,
 	readSessionMetadata,
 	readSessionToolCall,
 	type RunContinuationEvent,
@@ -139,26 +140,7 @@ export function parseImmuneBrainTool(
 }
 
 export function parseToolResponse(raw: unknown): Record<string, unknown> | null {
-	let value = raw;
-	if (typeof value === "string") {
-		try { value = JSON.parse(value); } catch { return null; }
-	}
-	if (Array.isArray(value)) {
-		const text = value.filter(item => item?.type === "text" && typeof item?.text === "string").map(item => item.text).join("");
-		try { return JSON.parse(text); } catch { return null; }
-	}
-	if (value && typeof value === "object" && !Array.isArray(value)) {
-		const obj = value as Record<string, unknown>;
-		if (Array.isArray(obj.content)) {
-			const text = obj.content.filter(item => item?.type === "text" && typeof item?.text === "string").map(item => item.text).join("");
-			try {
-				const inner = JSON.parse(text);
-				if (inner && typeof inner === "object" && !Array.isArray(inner)) return inner as Record<string, unknown>;
-			} catch { return null; }
-		}
-		return obj;
-	}
-	return null;
+	return parseToolResponsePayload(raw);
 }
 
 export function recordPreToolUseCorrelationSync(
@@ -286,6 +268,8 @@ export async function antigravityRunContinuationHook(
 	root = tmpdir(),
 ): Promise<{ decision?: "continue"; reason?: string; systemMessage?: string }> {
 	if (!payload.conversationId) return {};
+	// Yield immediately while Antigravity reports active background tools/subagents.
+	if (payload.fullyIdle === false) return {};
 	let workspace: string;
 	try {
 		workspace = realpathSync(payload.workspacePaths?.[0] ?? process.cwd());

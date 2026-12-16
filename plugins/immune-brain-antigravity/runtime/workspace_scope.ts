@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
 	existsSync,
 	lstatSync,
@@ -7,6 +7,8 @@ import {
 	readFileSync,
 	readlinkSync,
 	realpathSync,
+	renameSync,
+	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -18,6 +20,8 @@ export interface GitWorkspaceSnapshot {
 	repository_root: string;
 	head: string;
 	dirty_files: Record<string, string>;
+	/** Pre-existing staged index entries outside task scope, preserved byte-identical across delivery. */
+	staged_files?: Record<string, { mode: GitTaskIndexEntry["mode"]; oid: string | null }>;
 	/** Single-task Enrollment starts clean and owns the subsequent workspace delta. */
 	whole_workspace_delivery?: boolean;
 }
@@ -65,13 +69,29 @@ function isOtherTaskSidecar(path: string, taskId?: string): boolean {
  * Unchanged baseline unstaged/untracked dirt outside scope is tolerated under
  * ADR 0044 (`whole_workspace_delivery`).
  */
+function isUnchangedBaselineStaged(
+	root: string,
+	path: string,
+	baseline: GitWorkspaceSnapshot | null,
+): boolean {
+	if (!baseline?.whole_workspace_delivery || !baseline.staged_files) return false;
+	if (!Object.prototype.hasOwnProperty.call(baseline.staged_files, path)) return false;
+	const expected = baseline.staged_files[path];
+	if (!expected) return false;
+	const current = indexEntry(root, path);
+	if ((current?.mode ?? null) !== expected.mode || (current?.oid ?? null) !== expected.oid) return false;
+	return fileFingerprint(root, path) === baseline.dirty_files[path];
+}
+
 function isUnchangedBaselineDirt(
 	root: string,
 	path: string,
 	staged: ReadonlySet<string>,
 	baseline: GitWorkspaceSnapshot | null,
 ): boolean {
-	if (!baseline?.whole_workspace_delivery || staged.has(path)) return false;
+	if (!baseline?.whole_workspace_delivery) return false;
+	if (staged.has(path)) return isUnchangedBaselineStaged(root, path, baseline);
+	if (baseline.staged_files && Object.prototype.hasOwnProperty.call(baseline.staged_files, path)) return false;
 	const expected = baseline.dirty_files[path];
 	return expected !== undefined && fileFingerprint(root, path) === expected;
 }
@@ -85,9 +105,18 @@ function assertBaselineDirtUntouched(
 	const baseline = readEnrollmentBaseline(root);
 	if (!baseline?.whole_workspace_delivery) return;
 	const staged = new Set(stagedPaths);
-	const modified = Object.keys(baseline.dirty_files)
-		.filter((path) => !isNonDeliveryPath(path) && !isOwnPlanningSidecar(path, taskId) && !isPlanningNoise(path, taskId))
-		.filter((path) => staged.has(path) || fileFingerprint(root, path) !== baseline.dirty_files[path])
+	const trackedBaselinePaths = new Set([
+		...Object.keys(baseline.dirty_files),
+		...Object.keys(baseline.staged_files ?? {}),
+	]);
+	const modified = [...trackedBaselinePaths]
+		.filter((path) => !isNonDeliveryPath(path) && !isOwnPlanningSidecar(path, taskId))
+		.filter((path) => {
+			if (baseline.staged_files && Object.prototype.hasOwnProperty.call(baseline.staged_files, path)) {
+				return !staged.has(path) || !isUnchangedBaselineStaged(root, path, baseline);
+			}
+			return staged.has(path) || fileFingerprint(root, path) !== baseline.dirty_files[path];
+		})
 		.sort(comparePaths);
 	if (modified.length === 0) return;
 	if (outOfScope) {
@@ -124,18 +153,87 @@ function enrollmentBaselinePath(root: string): string {
 }
 
 /**
+ * Captures the pre-Enrollment workspace snapshot and strips `claimedPaths` so
+ * task-owned changes are tracked as delivery instead of withheld as baseline dirt.
+ */
+export function prepareEnrollmentBaseline(
+	root: string,
+	claimedPaths: readonly string[] = [],
+	wholeWorkspaceDelivery = false,
+): GitWorkspaceSnapshot | null {
+	const snapshot = captureGitWorkspaceSnapshot(root);
+	if (!snapshot) return null;
+	if (wholeWorkspaceDelivery) snapshot.whole_workspace_delivery = true;
+	for (const path of claimedPaths) {
+		delete snapshot.dirty_files[path];
+		if (snapshot.staged_files) delete snapshot.staged_files[path];
+	}
+	return snapshot;
+}
+
+function writeBaselineFileAtomically(path: string, content: string): void {
+	mkdirSync(dirname(path), { recursive: true });
+	try {
+		if (lstatSync(path).isSymbolicLink()) {
+			throw new Error(`refusing symlinked enrollment baseline path: ${path}`);
+		}
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	const tmpPath = `${path}.${randomUUID()}.tmp`;
+	try {
+		writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+		renameSync(tmpPath, path);
+	} catch (error) {
+		try {
+			rmSync(tmpPath, { force: true });
+		} catch {
+			// best-effort cleanup
+		}
+		throw error;
+	}
+}
+
+export function persistEnrollmentBaseline(
+	root: string,
+	snapshot: GitWorkspaceSnapshot,
+): { previous: string | null } {
+	const path = enrollmentBaselinePath(root);
+	let previous: string | null = null;
+	try {
+		if (lstatSync(path).isSymbolicLink()) {
+			throw new Error(`refusing symlinked enrollment baseline path: ${path}`);
+		}
+		previous = readFileSync(path, "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	writeBaselineFileAtomically(path, `${JSON.stringify(snapshot)}\n`);
+	return { previous };
+}
+
+export function restoreEnrollmentBaseline(root: string, previous: string | null): void {
+	const path = enrollmentBaselinePath(root);
+	try {
+		if (previous !== null) {
+			writeBaselineFileAtomically(path, previous);
+		} else {
+			rmSync(path, { force: true });
+		}
+	} catch {
+		// best-effort rollback after failed authority commit
+	}
+}
+
+/**
  * Records the dirt that predates the task. `claimedPaths` are the in-scope
  * paths the confirmed Enrollment gate listed: they are left out, so later
  * snapshots treat them as task work instead of withholding them.
  */
 export function writeEnrollmentBaseline(root: string, claimedPaths: readonly string[] = [], wholeWorkspaceDelivery = false): void {
-	const snapshot = captureGitWorkspaceSnapshot(root);
+	const snapshot = prepareEnrollmentBaseline(root, claimedPaths, wholeWorkspaceDelivery);
 	if (!snapshot) return;
-	if (wholeWorkspaceDelivery) snapshot.whole_workspace_delivery = true;
-	for (const path of claimedPaths) delete snapshot.dirty_files[path];
-	const path = enrollmentBaselinePath(root);
-	mkdirSync(dirname(path), { recursive: true });
-	writeFileSync(path, `${JSON.stringify(snapshot)}\n`);
+	persistEnrollmentBaseline(root, snapshot);
 }
 
 function readEnrollmentBaseline(root: string): GitWorkspaceSnapshot | null {
@@ -248,6 +346,16 @@ export function captureGitWorkspaceSnapshot(
 		return null;
 	const paths = dirtyPaths(root);
 	if (!paths) return null;
+	const stagedRaw = git(root, ["diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD", "--"]);
+	if (stagedRaw === null) return null;
+	const stagedList = [...new Set(splitNull(stagedRaw))]
+		.filter((path) => !isRuntimeAuthorityPath(path))
+		.sort(comparePaths);
+	const stagedFiles: Record<string, { mode: GitTaskIndexEntry["mode"]; oid: string | null }> = {};
+	for (const path of stagedList) {
+		const entry = indexEntry(root, path);
+		stagedFiles[path] = { mode: entry?.mode ?? null, oid: entry?.oid ?? null };
+	}
 	return {
 		kind: "git-workspace-v1",
 		repository_root: root,
@@ -255,6 +363,7 @@ export function captureGitWorkspaceSnapshot(
 		dirty_files: Object.fromEntries(
 			paths.map((path) => [path, fileFingerprint(root, path)]),
 		),
+		...(stagedList.length > 0 ? { staged_files: stagedFiles } : {}),
 	};
 }
 
@@ -492,11 +601,11 @@ function assertNoPreEnrollmentScopeChanges(root: string, scopedStagedPaths: read
 
 export interface ClassifiedDirtyWorkspacePaths {
 	all: string[];
-	staged_outside_task: string[];
+	staged_in_scope: string[];
 	unstaged_in_scope: string[];
 }
 
-/** Classify pre-existing staged dirt outside planning paths and unstaged/untracked dirt inside scope_hint (ADR 0044). */
+/** Classify pre-existing staged and unstaged/untracked dirt inside scope_hint; non-conflicting paths outside scope_hint do not block. */
 export function classifyDirtyWorkspacePaths(
 	root: string,
 	planningPaths: readonly string[],
@@ -508,18 +617,19 @@ export function classifyDirtyWorkspacePaths(
 	if (tracked === null || staged === null || untracked === null)
 		throw new Error("cannot inspect Enrollment workspace");
 	const scope = [...scopeHint];
-	const staged_outside_task = [...new Set(splitNull(staged).filter((path) => !planningPaths.includes(path)))].sort(comparePaths);
-	const stagedSet = new Set(staged_outside_task);
+	const inScope = (path: string) => !planningPaths.includes(path) && (scope.length === 0 || taskPathMatchesScope(path, scope));
+	const staged_in_scope = [...new Set(splitNull(staged).filter(inScope))].sort(comparePaths);
+	const stagedSet = new Set(staged_in_scope);
 	const unstaged_in_scope = [
 		...new Set(
 			[...splitNull(tracked), ...splitNull(untracked).filter((path) => !path.startsWith(".imm/state/"))]
-				.filter((path) => !planningPaths.includes(path) && !stagedSet.has(path) && (scope.length === 0 || taskPathMatchesScope(path, scope))),
+				.filter((path) => !stagedSet.has(path) && inScope(path)),
 		),
 	].sort(comparePaths);
 	// Enrollment creates its own store before this check, even in repositories
 	// that have not ignored it yet. Tracked authority changes still refuse.
-	const all = [...new Set([...staged_outside_task, ...unstaged_in_scope])].sort(comparePaths);
-	return { all, staged_outside_task, unstaged_in_scope };
+	const all = [...new Set([...staged_in_scope, ...unstaged_in_scope])].sort(comparePaths);
+	return { all, staged_in_scope, unstaged_in_scope };
 }
 
 /** Refuse pre-existing staged dirt outside planning paths and unstaged/untracked dirt inside scope_hint (ADR 0044). */
@@ -585,7 +695,7 @@ function taskSnapshotOnce(root: string, scope: string[], taskId?: string, tolera
 	}
 
 	const taskPaths = [...new Set(stagedPaths)]
-		.filter((path) => !isNonDeliveryPath(path) && (branchDelivery || taskPathMatchesScope(path, scope)))
+		.filter((path) => !isNonDeliveryPath(path) && !isUnchangedBaselineStaged(root, path, baseline) && (branchDelivery || taskPathMatchesScope(path, scope)))
 		.sort(comparePaths);
 	assertNoPreEnrollmentScopeChanges(root, taskPaths, taskId);
 	const stagedFiles: Record<string, GitTaskIndexEntry> = {};
@@ -720,7 +830,6 @@ function taskRevisionSnapshotOnce(
 	if (gitBytes(root, ["ls-files", "--unmerged", "-z"]).length > 0)
 		throw new Error("task revision does not support unmerged index entries");
 	const branchDelivery = usesBranchDelivery(root, taskId);
-	const delivered = (path: string) => !isNonDeliveryPath(path) && (branchDelivery || taskPathMatchesScope(path, scope));
 	assertNoScopedIndexFlags(root, branchDelivery ? ["**"] : scope, "task revision");
 
 	const stagedPaths = decodeNullPaths(
@@ -739,6 +848,10 @@ function taskRevisionSnapshotOnce(
 	assertBaselineDirtUntouched(root, stagedPaths, taskId, outOfScope);
 	const baseline = branchDelivery ? readEnrollmentBaseline(root) : null;
 	const stagedSet = new Set(stagedPaths);
+	const delivered = (path: string) =>
+		!isNonDeliveryPath(path) &&
+		!isUnchangedBaselineStaged(root, path, baseline) &&
+		(branchDelivery || taskPathMatchesScope(path, scope));
 	const scopedStagedPaths = stagedPaths.filter(delivered);
 	assertNoPreEnrollmentScopeChanges(root, scopedStagedPaths, taskId);
 	const scopedUnstagedPaths = unstagedPaths.filter((path) => blocksAsUncommitted(path, scope, branchDelivery, taskId, root, stagedSet, baseline));
@@ -946,16 +1059,29 @@ export function taskRevisionDiffHash(
 }
 
 function isGitWorkspaceSnapshot(value: unknown): value is GitWorkspaceSnapshot {
-	return (
-		typeof value === "object" &&
-		value !== null &&
-		!Array.isArray(value) &&
-		(value as Record<string, unknown>).kind === "git-workspace-v1" &&
-		typeof (value as Record<string, unknown>).repository_root === "string" &&
-		typeof (value as Record<string, unknown>).head === "string" &&
-		typeof (value as Record<string, unknown>).dirty_files === "object" &&
-		(value as Record<string, unknown>).dirty_files !== null
-	);
+	if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+	const obj = value as Record<string, unknown>;
+	if (
+		obj.kind !== "git-workspace-v1" ||
+		typeof obj.repository_root !== "string" ||
+		typeof obj.head !== "string" ||
+		typeof obj.dirty_files !== "object" ||
+		obj.dirty_files === null
+	) {
+		return false;
+	}
+	if (obj.staged_files !== undefined) {
+		if (typeof obj.staged_files !== "object" || obj.staged_files === null || Array.isArray(obj.staged_files)) {
+			return false;
+		}
+		for (const entry of Object.values(obj.staged_files as Record<string, unknown>)) {
+			if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+			const e = entry as Record<string, unknown>;
+			if (!(e.mode === null || TASK_GIT_MODES.has(e.mode as "100644" | "100755" | "120000"))) return false;
+			if (!(e.oid === null || typeof e.oid === "string")) return false;
+		}
+	}
+	return true;
 }
 
 function normalizeBoundaryPath(value: string): string {

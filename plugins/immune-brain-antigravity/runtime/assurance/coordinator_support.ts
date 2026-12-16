@@ -529,13 +529,30 @@ export type AssuranceRecoveryFields = {
 	 * explicit-port-review-session D5). A failed round never carries it.
 	 */
 	stop_command?: string;
+	/** Whether an auto-stop closed the consumed supervised session (`true` closed, `false` failed with `stop_command` fallback). */
+	session_stopped?: boolean;
 };
 
 /** The states a submission reaches only by consuming the session's receipt (D5). */
 export const RECEIPT_CONSUMED_STATES: ReadonlySet<string> = new Set(["verification_ready", "rework", "awaiting_user", "completed", "review_incomplete"]);
 
-export function withSessionStop<T extends { state: string }>(result: T, session: ReviewSessionSpec | undefined): T {
-	return session && RECEIPT_CONSUMED_STATES.has(result.state) ? { ...result, stop_command: session.stop_command } : result;
+export function withSessionStop<T extends { state: string }>(
+	result: T,
+	session: ReviewSessionSpec | undefined,
+	stopSession?: (() => boolean) | null,
+): T {
+	if (!session || !RECEIPT_CONSUMED_STATES.has(result.state)) return result;
+	if (stopSession) {
+		let stopped = false;
+		try {
+			stopped = stopSession() === true;
+		} catch {
+			stopped = false;
+		}
+		if (stopped) return { ...result, session_stopped: true };
+		return { ...result, session_stopped: false, stop_command: session.stop_command };
+	}
+	return { ...result, stop_command: session.stop_command };
 }
 
 export type AssuranceAdvanceResult = AssuranceRecoveryFields & (

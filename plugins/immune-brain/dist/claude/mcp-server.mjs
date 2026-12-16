@@ -5744,7 +5744,7 @@ function serializeTaskTombstone(tombstone) {
 }
 
 // plugins/immune-brain/runtime/host-core/mcp_runtime.ts
-import { randomUUID as randomUUID8 } from "node:crypto";
+import { randomUUID as randomUUID9 } from "node:crypto";
 import { existsSync as existsSync11, realpathSync as realpathSync11 } from "node:fs";
 import { dirname as dirname9, isAbsolute as isAbsolute8, join as join14, resolve as resolve12 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
@@ -5974,7 +5974,7 @@ function readGitIntegrationPreference(root) {
 
 // plugins/immune-brain/runtime/workspace_scope.ts
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash8, randomUUID as randomUUID4 } from "node:crypto";
 import {
   existsSync as existsSync5,
   lstatSync as lstatSync7,
@@ -5982,6 +5982,8 @@ import {
   readFileSync as readFileSync7,
   readlinkSync,
   realpathSync as realpathSync6,
+  renameSync as renameSync3,
+  rmSync as rmSync3,
   writeFileSync as writeFileSync3
 } from "node:fs";
 import { dirname as dirname4, join as join5, resolve as resolve6 } from "node:path";
@@ -6048,7 +6050,7 @@ function assertBaselineDirtUntouched(root, stagedPaths, taskId, outOfScope) {
     ...Object.keys(baseline.dirty_files),
     ...Object.keys(baseline.staged_files ?? {})
   ]);
-  const modified = [...trackedBaselinePaths].filter((path) => !isNonDeliveryPath(path) && !isOwnPlanningSidecar(path, taskId) && !isPlanningNoise(path, taskId)).filter((path) => {
+  const modified = [...trackedBaselinePaths].filter((path) => !isNonDeliveryPath(path) && !isOwnPlanningSidecar(path, taskId)).filter((path) => {
     if (baseline.staged_files && Object.prototype.hasOwnProperty.call(baseline.staged_files, path)) {
       return !staged.has(path) || !isUnchangedBaselineStaged(root, path, baseline);
     }
@@ -6080,10 +6082,10 @@ function isPlanningNoise(path, taskId) {
 function enrollmentBaselinePath(root) {
   return join5(root, ".imm/state/enrollment-baseline.json");
 }
-function writeEnrollmentBaseline(root, claimedPaths = [], wholeWorkspaceDelivery = false) {
+function prepareEnrollmentBaseline(root, claimedPaths = [], wholeWorkspaceDelivery = false) {
   const snapshot = captureGitWorkspaceSnapshot(root);
   if (!snapshot)
-    return;
+    return null;
   if (wholeWorkspaceDelivery)
     snapshot.whole_workspace_delivery = true;
   for (const path of claimedPaths) {
@@ -6091,10 +6093,54 @@ function writeEnrollmentBaseline(root, claimedPaths = [], wholeWorkspaceDelivery
     if (snapshot.staged_files)
       delete snapshot.staged_files[path];
   }
-  const path = enrollmentBaselinePath(root);
+  return snapshot;
+}
+function writeBaselineFileAtomically(path, content) {
   mkdirSync3(dirname4(path), { recursive: true });
-  writeFileSync3(path, `${JSON.stringify(snapshot)}
+  try {
+    if (lstatSync7(path).isSymbolicLink()) {
+      throw new Error(`refusing symlinked enrollment baseline path: ${path}`);
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      throw error;
+  }
+  const tmpPath = `${path}.${randomUUID4()}.tmp`;
+  try {
+    writeFileSync3(tmpPath, content, { encoding: "utf8", mode: 384 });
+    renameSync3(tmpPath, path);
+  } catch (error) {
+    try {
+      rmSync3(tmpPath, { force: true });
+    } catch {}
+    throw error;
+  }
+}
+function persistEnrollmentBaseline(root, snapshot) {
+  const path = enrollmentBaselinePath(root);
+  let previous = null;
+  try {
+    if (lstatSync7(path).isSymbolicLink()) {
+      throw new Error(`refusing symlinked enrollment baseline path: ${path}`);
+    }
+    previous = readFileSync7(path, "utf8");
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      throw error;
+  }
+  writeBaselineFileAtomically(path, `${JSON.stringify(snapshot)}
 `);
+  return { previous };
+}
+function restoreEnrollmentBaseline(root, previous) {
+  const path = enrollmentBaselinePath(root);
+  try {
+    if (previous !== null) {
+      writeBaselineFileAtomically(path, previous);
+    } else {
+      rmSync3(path, { force: true });
+    }
+  } catch {}
 }
 function readEnrollmentBaseline(root) {
   const baselinePath = enrollmentBaselinePath(root);
@@ -8507,8 +8553,8 @@ function acceptanceRepeatSeries(findings, latestRound) {
 
 // plugins/immune-brain/runtime/assurance/review_evidence.ts
 import { execFileSync as execFileSync8 } from "node:child_process";
-import { createHash as createHash16, randomUUID as randomUUID4 } from "node:crypto";
-import { mkdtempSync, realpathSync as realpathSync9, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "node:fs";
+import { createHash as createHash16, randomUUID as randomUUID5 } from "node:crypto";
+import { mkdtempSync, realpathSync as realpathSync9, rmSync as rmSync5, writeFileSync as writeFileSync5 } from "node:fs";
 
 // plugins/immune-brain/runtime/assurance/review_packet.ts
 import { createHash as createHash14 } from "node:crypto";
@@ -8644,7 +8690,7 @@ function readDerivedFilesAt(root, commit) {
 
 // plugins/immune-brain/runtime/session_result_slot.ts
 import { createHash as createHash15 } from "node:crypto";
-import { existsSync as existsSync8, lstatSync as lstatSync8, mkdirSync as mkdirSync4, readFileSync as readFileSync12, readdirSync as readdirSync4, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { existsSync as existsSync8, lstatSync as lstatSync8, mkdirSync as mkdirSync4, readFileSync as readFileSync12, readdirSync as readdirSync4, rmSync as rmSync4, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join10 } from "node:path";
 var SLOT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 var RESULT_NAME = "result.json";
@@ -8658,7 +8704,7 @@ function freshSlotDirectory(cwd, id) {
     writeFileSync4(ignore, `*
 `);
   const directory = join10(sessions, id);
-  rmSync3(directory, { recursive: true, force: true });
+  rmSync4(directory, { recursive: true, force: true });
   mkdirSync4(directory);
   return directory;
 }
@@ -8678,7 +8724,7 @@ function readSlotResult(slot) {
   }
 }
 function releaseResultSlot(slot) {
-  rmSync3(slot.directory, { recursive: true, force: true });
+  rmSync4(slot.directory, { recursive: true, force: true });
 }
 function isStrictJsonObject(bytes) {
   const trimmed = bytes.trim();
@@ -8863,7 +8909,7 @@ function publishReviewRevision(root, snapshot, diffHash, taskId) {
       diff_hash: diffHash
     };
   } finally {
-    rmSync4(indexDirectory, { recursive: true, force: true });
+    rmSync5(indexDirectory, { recursive: true, force: true });
   }
 }
 function publishInput(root, input) {
@@ -8988,21 +9034,21 @@ function createReviewPacketWriter(root) {
     writePacket(name, content) {
       if (!/^[A-Za-z0-9._-]+$/.test(name))
         throw new Error("invalid review packet name");
-      directory ??= freshSlotDirectory(root, `packets-${randomUUID4()}`);
+      directory ??= freshSlotDirectory(root, `packets-${randomUUID5()}`);
       const path = join11(directory, `review-packet-${name}.md`);
       writeFileSync5(path, content, { encoding: "utf8", mode: 420, flag: "wx" });
       return { path, sha256: packetDigest(content) };
     },
     remove() {
       if (directory)
-        rmSync4(directory, { recursive: true, force: true });
+        rmSync5(directory, { recursive: true, force: true });
       directory = null;
     }
   };
 }
 
 // plugins/immune-brain/runtime/assurance/verdict_authority.ts
-import { randomUUID as randomUUID5 } from "node:crypto";
+import { randomUUID as randomUUID6 } from "node:crypto";
 import { execFileSync as execFileSync9 } from "node:child_process";
 import { existsSync as existsSync9 } from "node:fs";
 import { join as join12, resolve as resolve10 } from "node:path";
@@ -9860,7 +9906,7 @@ function createVerdictAuthority(options, registry = createMutationAuthorityRegis
         throw new Error("all-refuted Review requires recordVerification");
       const advisories = verdict.decision === "pass" ? reviewAdvisoryRecords(verdict) : [];
       const approval = verdict.decision === "pass" ? {
-        id: `approval-${snapshot.role}-${randomUUID5().slice(0, 8)}`,
+        id: `approval-${snapshot.role}-${randomUUID6().slice(0, 8)}`,
         kind: snapshot.role,
         authority_role: snapshot.role === "qa" ? "qa" : "reviewer",
         task_revision: snapshot.intent_revision,
@@ -9995,7 +10041,7 @@ function createVerdictAuthority(options, registry = createMutationAuthorityRegis
 }
 
 // plugins/immune-brain/runtime/assurance/coordinator_core.ts
-import { randomUUID as randomUUID6 } from "node:crypto";
+import { randomUUID as randomUUID7 } from "node:crypto";
 class AssuranceCoordinator {
   ports;
   activeOperations = new Map;
@@ -10195,7 +10241,7 @@ class AssuranceCoordinator {
     const refreshed = this.active(taskId);
     if (refreshed?.state === "running")
       return { state: "blocked", reason: `assurance operation ${refreshed.operation_id} is already running` };
-    const operationId = randomUUID6();
+    const operationId = randomUUID7();
     const operationGeneration = this.sessionGeneration;
     const operationController = new AbortController;
     const relayExternalAbort = () => operationController.abort(signal?.reason instanceof Error ? signal.reason : new Error("assurance operation cancelled"));
@@ -10757,7 +10803,7 @@ class AssuranceCoordinator {
       return { state: "blocked", reason: receiptError.reason, recovery_action: receiptError.recovery_action };
     }
     const counterPath = prior.find((refutation) => refutation.anchor === finding.anchor).counter_path;
-    const decisionId = `user-decision-verifier-${randomUUID6()}`;
+    const decisionId = `user-decision-verifier-${randomUUID7()}`;
     const invocation = this.openInvocation(taskId);
     this.releaseReviewReservation(taskId, review);
     try {
@@ -10821,7 +10867,7 @@ Counter-path: ${counterPath}`
         verdictSha256: options.reviewer_verdict_sha256,
         reviewerModel: options.reviewer_model,
         offeredModels: options.offered_models ?? [],
-        operationId: randomUUID6(),
+        operationId: randomUUID7(),
         writePacket: review.evidence.writePacket,
         securityBoundaries,
         ...review.hostReservation.review_profile ? { profile: review.hostReservation.review_profile } : {}
@@ -10962,7 +11008,7 @@ Counter-path: ${counterPath}`
         const refutation = refutations[0];
         const finding = verdict.findings.find((item) => item.id === refutation.finding_id);
         exhaustedDispute = {
-          decision_id: `user-decision-verifier-${randomUUID6()}`,
+          decision_id: `user-decision-verifier-${randomUUID7()}`,
           finding: { id: finding.id, acceptance_id: finding.acceptance_id, summary: finding.summary, anchor: finding.anchor, evidence: finding.evidence },
           counter_path: refutation.counter_path,
           verdict_sha256: verdictSha256,
@@ -11123,7 +11169,7 @@ Counter-path: ${exhaustedDispute.counter_path}`
 }
 // plugins/immune-brain/runtime/kernel/worktree_delegation.ts
 import { execFileSync as execFileSync10 } from "node:child_process";
-import { createHash as createHash18, createHmac, randomBytes as randomBytes2, randomUUID as randomUUID7, timingSafeEqual } from "node:crypto";
+import { createHash as createHash18, createHmac, randomBytes as randomBytes2, randomUUID as randomUUID8, timingSafeEqual } from "node:crypto";
 import {
   closeSync as closeSync5,
   constants as constants4,
@@ -11136,8 +11182,8 @@ import {
   readFileSync as readFileSync13,
   readSync,
   realpathSync as realpathSync10,
-  renameSync as renameSync3,
-  rmSync as rmSync5,
+  renameSync as renameSync4,
+  rmSync as rmSync6,
   writeFileSync as writeFileSync6,
   writeSync
 } from "node:fs";
@@ -11835,7 +11881,7 @@ function createMcpRuntime(profile, options = {}) {
   let negotiatedRoots = false;
   let rootsWorkspace;
   let rootsProvider = options.rootsProvider;
-  const connectionId = randomUUID8();
+  const connectionId = randomUUID9();
   const resolveWorkspace = async (meta, signal) => {
     let workspace = typeof meta.workspace === "string" && isAbsolute8(meta.workspace) ? meta.workspace : undefined;
     if (!workspace && rootsProvider && (negotiatedRoots || options.rootsProvider)) {
@@ -12779,13 +12825,13 @@ var CLAUDE_CAPABILITY = validateHostCapabilityDeclaration({
 });
 
 // plugins/immune-brain/runtime/host-core/hook_event_log.ts
-import { lstatSync as lstatSync11, readdirSync as readdirSync5, rmSync as rmSync7 } from "node:fs";
+import { lstatSync as lstatSync11, readdirSync as readdirSync5, rmSync as rmSync8 } from "node:fs";
 import { dirname as dirname10, join as join16 } from "node:path";
 import { tmpdir as tmpdir2 } from "node:os";
 
 // plugins/immune-brain/runtime/host-core/private_file.ts
 import { createHash as createHash19 } from "node:crypto";
-import { constants as constants5, closeSync as closeSync6, fstatSync as fstatSync5, ftruncateSync, lstatSync as lstatSync10, mkdirSync as mkdirSync6, openSync as openSync6, readSync as readSync2, rmSync as rmSync6, writeSync as writeSync2 } from "node:fs";
+import { constants as constants5, closeSync as closeSync6, fstatSync as fstatSync5, ftruncateSync, lstatSync as lstatSync10, mkdirSync as mkdirSync6, openSync as openSync6, readSync as readSync2, rmSync as rmSync7, writeSync as writeSync2 } from "node:fs";
 import { join as join15 } from "node:path";
 function sessionHash(sessionId) {
   return createHash19("sha256").update(sessionId).digest("hex");
@@ -12844,7 +12890,7 @@ function dropPrivate(path) {
   try {
     const stat = lstatSync10(path);
     if (ownedByUs(stat) && stat.isFile())
-      rmSync6(path, { force: true });
+      rmSync7(path, { force: true });
   } catch {}
 }
 function readPrivate(path, maxBytes = Number.POSITIVE_INFINITY) {
@@ -12951,7 +12997,7 @@ class FileHookEventLog {
       const stat = lstatSync11(path);
       if (!ownedByUs(stat) || stat.isSymbolicLink() || !stat.isFile() || (stat.mode & 511) !== 384)
         return;
-      rmSync7(path, { force: true });
+      rmSync8(path, { force: true });
     } catch {}
   }
 }
@@ -13463,7 +13509,7 @@ function parseHookStdin(raw) {
 
 // plugins/immune-brain/runtime/claude/lane_guard.ts
 import { lstatSync as lstatSync12, realpathSync as realpathSync13 } from "node:fs";
-import { randomUUID as randomUUID9 } from "node:crypto";
+import { randomUUID as randomUUID10 } from "node:crypto";
 import { homedir as homedir3, tmpdir as tmpdir4 } from "node:os";
 import { join as join19 } from "node:path";
 
@@ -13742,7 +13788,7 @@ function recordPhaseEntryPrompt(payload, locations = {}) {
       workspace = realpathSync13(cwdOf(payload));
     } catch {}
   }
-  const line = phaseEntryLogLine(entry, workspace ? { token: randomUUID9(), workspace } : undefined);
+  const line = phaseEntryLogLine(entry, workspace ? { token: randomUUID10(), workspace } : undefined);
   return appendPhaseEntry(sessionId, line, locations.root ?? tmpdir4(), locations);
 }
 function gatedOperation(payload) {
@@ -13941,18 +13987,18 @@ async function submitMediatedReview(coordinator, ctx, taskId, verdictInput, insp
 }
 
 // plugins/immune-brain/runtime/host-core/run_continuation_session.ts
-import { existsSync as existsSync14, lstatSync as lstatSync18, realpathSync as realpathSync18, renameSync as renameSync5, rmSync as rmSync12 } from "node:fs";
-import { randomUUID as randomUUID12 } from "node:crypto";
+import { existsSync as existsSync14, lstatSync as lstatSync18, realpathSync as realpathSync18, renameSync as renameSync6, rmSync as rmSync13 } from "node:fs";
+import { randomUUID as randomUUID13 } from "node:crypto";
 import { basename as basename5, dirname as dirname15, isAbsolute as isAbsolute12, join as join26, relative as relative6, resolve as resolve21 } from "node:path";
 
 // plugins/immune-brain/runtime/host-core/runtime_base.ts
-import { createHash as createHash27, randomUUID as randomUUID11 } from "node:crypto";
-import { lstatSync as lstatSync17, mkdirSync as mkdirSync9, readFileSync as readFileSync19, realpathSync as realpathSync17, renameSync as renameSync4, rmSync as rmSync11, writeFileSync as writeFileSync11 } from "node:fs";
+import { createHash as createHash27, randomUUID as randomUUID12 } from "node:crypto";
+import { lstatSync as lstatSync17, mkdirSync as mkdirSync9, readFileSync as readFileSync19, realpathSync as realpathSync17, renameSync as renameSync5, rmSync as rmSync12, writeFileSync as writeFileSync11 } from "node:fs";
 import { dirname as dirname14, join as join25 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/cli_review.ts
 import { execFileSync as execFileSync11 } from "node:child_process";
-import { accessSync as accessSync2, closeSync as closeSync8, constants as constants7, existsSync as existsSync12, fstatSync as fstatSync7, lstatSync as lstatSync13, openSync as openSync8, readFileSync as readFileSync14, readSync as readSync4, realpathSync as realpathSync14, rmSync as rmSync8, writeFileSync as writeFileSync7 } from "node:fs";
+import { accessSync as accessSync2, closeSync as closeSync8, constants as constants7, existsSync as existsSync12, fstatSync as fstatSync7, lstatSync as lstatSync13, openSync as openSync8, readFileSync as readFileSync14, readSync as readSync4, realpathSync as realpathSync14, rmSync as rmSync9, writeFileSync as writeFileSync7 } from "node:fs";
 import { createHash as createHash22 } from "node:crypto";
 import { delimiter as delimiter2, dirname as dirname12, join as join20, resolve as resolve13 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
@@ -14171,7 +14217,7 @@ function restoreReviewedTree(root, recorded, paths) {
   for (const path of paths) {
     if (live.has(path) || preexisting(path) || path.startsWith("/") || path.split("/").includes(".."))
       continue;
-    rmSync8(join20(top, path), { force: true });
+    rmSync9(join20(top, path), { force: true });
   }
   if (git2(top, ["rev-parse", "HEAD"]).trim() !== recorded.head)
     git2(top, ["reset", "--soft", recorded.head]);
@@ -14579,7 +14625,7 @@ import { execFileSync as execFileSync13 } from "node:child_process";
 // plugins/immune-brain/runtime/assurance/delivery_workspace.ts
 import { execFileSync as execFileSync12 } from "node:child_process";
 import { createHash as createHash23 } from "node:crypto";
-import { chmodSync, lstatSync as lstatSync14, mkdirSync as mkdirSync7, mkdtempSync as mkdtempSync2, readdirSync as readdirSync6, readFileSync as readFileSync15, readlinkSync as readlinkSync2, realpathSync as realpathSync15, rmSync as rmSync9 } from "node:fs";
+import { chmodSync, lstatSync as lstatSync14, mkdirSync as mkdirSync7, mkdtempSync as mkdtempSync2, readdirSync as readdirSync6, readFileSync as readFileSync15, readlinkSync as readlinkSync2, realpathSync as realpathSync15, rmSync as rmSync10 } from "node:fs";
 import { tmpdir as tmpdir5 } from "node:os";
 import { dirname as dirname13, isAbsolute as isAbsolute10, join as join21, parse, relative as relative4, resolve as resolve14, sep as sep6 } from "node:path";
 
@@ -14606,7 +14652,7 @@ function removeTaskOwnedTree(root) {
       makeDirectoriesWritable(join21(path, name));
   };
   makeDirectoriesWritable(root);
-  rmSync9(root, { recursive: true, force: true });
+  rmSync10(root, { recursive: true, force: true });
 }
 var GIT_OBJECT_ID3 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 function isolatedGitEnv(extra = {}) {
@@ -14713,7 +14759,7 @@ function writeDeliveryTree(sourceRoot, snapshot) {
     assertTree(next);
     return next;
   } finally {
-    rmSync9(indexDirectory, { recursive: true, force: true });
+    rmSync10(indexDirectory, { recursive: true, force: true });
   }
 }
 function workspaceFiles(root, dir = root, result = Object.create(null)) {
@@ -14808,7 +14854,7 @@ function materializeDeliveryWorkspace(sourceRoot, tree, parent = tmpdir5()) {
 }
 
 // plugins/immune-brain/runtime/assurance/qa_findings.ts
-import { randomUUID as randomUUID10 } from "node:crypto";
+import { randomUUID as randomUUID11 } from "node:crypto";
 function qaFindingId(acceptanceId, snapshotDigest) {
   return `qa-${acceptanceId}-${attemptRef(snapshotDigest)}`;
 }
@@ -14818,7 +14864,7 @@ function qaBaselineFindingId(checkId, snapshotDigest) {
 }
 function attemptRef(snapshotDigest) {
   const digest8 = snapshotDigest.slice("sha256:".length, "sha256:".length + 8);
-  return `${digest8}-${randomUUID10().slice(0, 6)}`;
+  return `${digest8}-${randomUUID11().slice(0, 6)}`;
 }
 
 // plugins/immune-brain/runtime/assurance/qa.ts
@@ -15097,7 +15143,7 @@ async function runDeterministicQa(snapshot, descriptors, options = {}) {
 
 // plugins/immune-brain/runtime/assurance/workflow_autocommit.ts
 import { execFileSync as execFileSync14, spawnSync as spawnSync6 } from "node:child_process";
-import { accessSync as accessSync3, chmodSync as chmodSync2, constants as constants8, lstatSync as lstatSync15, mkdirSync as mkdirSync8, mkdtempSync as mkdtempSync3, readdirSync as readdirSync7, realpathSync as realpathSync16, readlinkSync as readlinkSync3, rmSync as rmSync10, writeFileSync as writeFileSync8 } from "node:fs";
+import { accessSync as accessSync3, chmodSync as chmodSync2, constants as constants8, lstatSync as lstatSync15, mkdirSync as mkdirSync8, mkdtempSync as mkdtempSync3, readdirSync as readdirSync7, realpathSync as realpathSync16, readlinkSync as readlinkSync3, rmSync as rmSync11, writeFileSync as writeFileSync8 } from "node:fs";
 import { isAbsolute as isAbsolute11, join as join22, resolve as resolve15 } from "node:path";
 import { tmpdir as tmpdir6 } from "node:os";
 function identityEnv(root) {
@@ -15319,7 +15365,7 @@ exec ${quote(process.execPath)} ${quote(guard)} "$@"
     chmodSync2(hook, 493);
     git4(root, ["-c", `core.hooksPath=${hooks}`, "commit", "--quiet", "--only", "-m", subject, "--", ...dirty], identityEnv(root));
   } finally {
-    rmSync10(temporary, { recursive: true, force: true });
+    rmSync11(temporary, { recursive: true, force: true });
   }
 }
 function commitWorkflowPaths(projectRoot, input) {
@@ -16057,7 +16103,10 @@ function enrollCanaryTask(root, input, registry) {
       throw new Error("intent content hash mismatch");
     if (checks.gitBaseHead !== gitBaseHead)
       throw new Error("Git HEAD moved after the enrollment confirmation");
-    registry.consume(input.capability, input.capability_binding);
+    const baseline = prepareEnrollmentBaseline(root, checks.claimedScopePaths, true);
+    if (!baseline)
+      throw new Error("enrollment baseline cannot be captured because Git workspace is unreadable");
+    const persistedBaseline = persistEnrollmentBaseline(root, baseline);
     if (!gitBaseHead)
       throw new Error("enrollment requires a committed Git HEAD");
     const record = buildTaskRecordForEnrollment(input, checks.intent, gitBaseHead);
@@ -16076,17 +16125,23 @@ function enrollCanaryTask(root, input, registry) {
       created_at: input.now,
       updated_at: input.now
     };
-    const mutation = commitEnrollmentLocked(root, input.task_id, {
-      contract: "assurance_kernel/workspace_transaction/v2",
-      task_id: input.task_id,
-      expected_record_hash: checks.current.revision,
-      next_record_content: `${JSON.stringify(record, null, 2)}
+    let mutation;
+    try {
+      registry.consume(input.capability, input.capability_binding);
+      mutation = commitEnrollmentLocked(root, input.task_id, {
+        contract: "assurance_kernel/workspace_transaction/v2",
+        task_id: input.task_id,
+        expected_record_hash: checks.current.revision,
+        next_record_content: `${JSON.stringify(record, null, 2)}
 `,
-      expected_workspace_hash: checks.workspace.revision,
-      next_workspace_content: `${JSON.stringify(nextWorkspace, null, 2)}
+        expected_workspace_hash: checks.workspace.revision,
+        next_workspace_content: `${JSON.stringify(nextWorkspace, null, 2)}
 `
-    }, claim, digest);
-    writeEnrollmentBaseline(root, checks.claimedScopePaths, true);
+      }, claim, digest);
+    } catch (error) {
+      restoreEnrollmentBaseline(root, persistedBaseline.previous);
+      throw error;
+    }
     return {
       record: mutation.record,
       backend_claim: claim,
@@ -18075,7 +18130,7 @@ function writePersistedSerialInitiative(root, session) {
     try {
       const stat = lstatSync17(filePath);
       if (!stat.isSymbolicLink() && stat.isFile())
-        rmSync11(filePath);
+        rmSync12(filePath);
     } catch {}
     return;
   }
@@ -18091,14 +18146,14 @@ function writePersistedSerialInitiative(root, session) {
     contract: SERIAL_INITIATIVE_STATE_CONTRACT,
     ...session
   };
-  const tmpPath = `${filePath}.${randomUUID11()}.tmp`;
+  const tmpPath = `${filePath}.${randomUUID12()}.tmp`;
   try {
     writeFileSync11(tmpPath, `${JSON.stringify(payload, null, 2)}
 `, { encoding: "utf8", mode: 384 });
-    renameSync4(tmpPath, filePath);
+    renameSync5(tmpPath, filePath);
   } catch (error) {
     try {
-      rmSync11(tmpPath, { force: true });
+      rmSync12(tmpPath, { force: true });
     } catch {}
     throw error;
   }
@@ -18285,7 +18340,8 @@ class HostRuntimeBase {
     return Boolean(readTaskRecordRaw(this.cwd, taskId).record || readTaskTombstone(this.cwd, taskId));
   }
   async preflightEnrollmentBlockers(options) {
-    if (readBackendClaim(this.cwd) !== null)
+    const cwd = this.cwd;
+    if (readBackendClaim(cwd) !== null)
       return [];
     const explicitTaskId = options.taskId?.trim() ?? "";
     const initiativeSlug = options.initiativeSlug?.trim() ?? "";
@@ -18293,8 +18349,8 @@ class HostRuntimeBase {
     if (!targetTaskId && initiativeSlug) {
       try {
         const slug = normalizeInitiativeSlug(initiativeSlug);
-        const observation = await observeInitiative(this.cwd, slug);
-        const plan = planSerialInitiativeQueue(this.cwd, observation, { allowCritical: true });
+        const observation = await observeInitiative(cwd, slug);
+        const plan = planSerialInitiativeQueue(cwd, observation, { allowCritical: true });
         targetTaskId = plan.queue[0]?.task_id ?? plan.halted_at?.task_id ?? "";
         if (!targetTaskId)
           return [];
@@ -18304,18 +18360,18 @@ class HostRuntimeBase {
     }
     if (!targetTaskId)
       return [];
-    if (this.hasTaskRecordOrTombstone(targetTaskId))
+    if (Boolean(readTaskRecordRaw(cwd, targetTaskId).record || readTaskTombstone(cwd, targetTaskId)))
       return [];
     let candidate;
     try {
-      candidate = readTaskIntent(this.cwd, targetTaskId);
+      candidate = readTaskIntent(cwd, targetTaskId);
     } catch (error) {
       if (initiativeSlug && !explicitTaskId) {
         return [error instanceof Error ? error.message : String(error)];
       }
       return [];
     }
-    const classified = classifySingleTaskEnrollmentDirt(this.cwd, candidate.intent_ref.path, candidate.intent);
+    const classified = classifySingleTaskEnrollmentDirt(cwd, candidate.intent_ref.path, candidate.intent);
     return classified.all.length > 0 ? [formatEnrollmentDirtMessage(classified)] : [];
   }
   async project(taskId, nextScope) {
@@ -18464,18 +18520,75 @@ function parseJsonObjectText(text) {
   }
   return null;
 }
-function parseToolResponsePayload(raw) {
-  if (typeof raw === "string")
-    return parseJsonObjectText(raw);
+function parseJsonArrayText(text) {
+  const trimmed = text.trim();
+  if (!trimmed)
+    return null;
+  const tryArray = (candidate) => {
+    try {
+      const parsed = JSON.parse(candidate);
+      return Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+  const direct = tryArray(trimmed);
+  if (direct)
+    return direct;
+  const lines = trimmed.split(/\r?\n/);
+  const arrayLineIndex = lines.findIndex((line) => line.trimStart().startsWith("["));
+  if (arrayLineIndex >= 0) {
+    const fromLine = lines.slice(arrayLineIndex).join(`
+`);
+    const parsed = tryArray(fromLine);
+    if (parsed)
+      return parsed;
+    const lastBracket = fromLine.lastIndexOf("]");
+    if (lastBracket > 0) {
+      const sliced = tryArray(fromLine.slice(0, lastBracket + 1));
+      if (sliced)
+        return sliced;
+    }
+  }
+  return null;
+}
+var MAX_TOOL_RESPONSE_UNWRAP_DEPTH = 3;
+function unwrapContentArray(items, depth) {
+  if (depth >= MAX_TOOL_RESPONSE_UNWRAP_DEPTH)
+    return null;
+  const text = items.filter((item) => {
+    const rec = item;
+    return rec?.type === "text" && typeof rec?.text === "string";
+  }).map((item) => item.text).join("");
+  return text ? parseToolResponsePayload(text, depth + 1) : null;
+}
+function parseToolResponsePayload(raw, depth = 0) {
+  if (depth > MAX_TOOL_RESPONSE_UNWRAP_DEPTH)
+    return null;
+  if (typeof raw === "string") {
+    const lines = raw.trimStart().split(/\r?\n/);
+    const firstJsonLine = lines.find((line) => {
+      const s = line.trimStart();
+      return s.startsWith("{") || s.startsWith("[");
+    });
+    if (firstJsonLine?.trimStart().startsWith("[")) {
+      const arr = parseJsonArrayText(raw);
+      return arr ? unwrapContentArray(arr, depth) : null;
+    }
+    const obj = parseJsonObjectText(raw);
+    if (obj) {
+      return Array.isArray(obj.content) ? unwrapContentArray(obj.content, depth) : obj;
+    }
+    const arr = parseJsonArrayText(raw);
+    return arr ? unwrapContentArray(arr, depth) : null;
+  }
   if (Array.isArray(raw)) {
-    const text = raw.filter((item) => item?.type === "text" && typeof item?.text === "string").map((item) => item.text).join("");
-    return parseJsonObjectText(text);
+    return unwrapContentArray(raw, depth);
   }
   if (raw && typeof raw === "object") {
     const obj = raw;
     if (Array.isArray(obj.content)) {
-      const text = obj.content.filter((item) => item?.type === "text" && typeof item?.text === "string").map((item) => item.text).join("");
-      return parseJsonObjectText(text);
+      return unwrapContentArray(obj.content, depth);
     }
     return obj;
   }
@@ -18505,7 +18618,7 @@ function drop(host, path, root) {
   try {
     const stat = lstatSync18(path);
     if (stat.isFile() && ownedByUs(stat))
-      rmSync12(path);
+      rmSync13(path);
   } catch {}
 }
 function readLast(path, dir) {
@@ -18551,12 +18664,12 @@ function readMetadata(host, sessionId, root) {
 }
 function save(host, sessionId, root, value) {
   const path = statePath(host, sessionId, root);
-  const temporary = `${path}.${randomUUID12()}`;
+  const temporary = `${path}.${randomUUID13()}`;
   if (!appendPrivate(temporary, cacheDir(root, host.cache_name), JSON.stringify(value) + `
 `))
     throw new Error("continuation metadata could not be written");
   try {
-    renameSync5(temporary, path);
+    renameSync6(temporary, path);
   } finally {
     drop(host, temporary, root);
   }
@@ -19065,8 +19178,8 @@ function deriveAuthorizationOperation(input) {
 
 // plugins/immune-brain/runtime/host-core/runtime.ts
 import { execFileSync as execFileSync19 } from "node:child_process";
-import { randomUUID as randomUUID13 } from "node:crypto";
-import { closeSync as closeSync10, existsSync as existsSync15, fsyncSync as fsyncSync4, mkdirSync as mkdirSync10, openSync as openSync10, readFileSync as readFileSync20, realpathSync as realpathSync20, renameSync as renameSync6, rmSync as rmSync13, writeFileSync as writeFileSync12 } from "node:fs";
+import { randomUUID as randomUUID14 } from "node:crypto";
+import { closeSync as closeSync10, existsSync as existsSync15, fsyncSync as fsyncSync4, mkdirSync as mkdirSync10, openSync as openSync10, readFileSync as readFileSync20, realpathSync as realpathSync20, renameSync as renameSync7, rmSync as rmSync14, writeFileSync as writeFileSync12 } from "node:fs";
 import { dirname as dirname16, join as join27, resolve as resolve22 } from "node:path";
 class HostRuntime extends HostRuntimeBase {
   gateWaitListener;
@@ -19161,7 +19274,7 @@ ${divergence.notice}` : base;
     let tmpPath = null;
     if (!this.previewing) {
       mkdirSync10(dirname16(localIntentPath), { recursive: true });
-      tmpPath = resolve22(dirname16(localIntentPath), `.${taskId}.${randomUUID13()}.intent.tmp`);
+      tmpPath = resolve22(dirname16(localIntentPath), `.${taskId}.${randomUUID14()}.intent.tmp`);
       const fd = openSync10(tmpPath, "wx", 384);
       try {
         writeFileSync12(fd, serialized, "utf8");
@@ -19184,7 +19297,7 @@ ${divergence.notice}` : base;
     if (existsSync15(staged.targetPath)) {
       throw new EnrollmentRehearsalError([`inline intent destination already exists: ${staged.relativePath}`]);
     }
-    renameSync6(staged.tmpPath, staged.targetPath);
+    renameSync7(staged.tmpPath, staged.targetPath);
     staged.tmpPath = null;
     return true;
   }
@@ -19193,13 +19306,13 @@ ${divergence.notice}` : base;
       return;
     if (staged.tmpPath) {
       try {
-        rmSync13(staged.tmpPath, { force: true });
+        rmSync14(staged.tmpPath, { force: true });
       } catch {}
       staged.tmpPath = null;
     }
     if (removePromoted && promoted) {
       try {
-        rmSync13(staged.targetPath, { force: true });
+        rmSync14(staged.targetPath, { force: true });
       } catch {}
     }
   }

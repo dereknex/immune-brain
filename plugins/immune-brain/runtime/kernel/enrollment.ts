@@ -17,7 +17,13 @@ import {
 } from "./enrollment_authority";
 import type { BackendClaim } from "./backend_claim";
 import { preparePiCanary, readGitHead } from "./pi_canary_prepare";
-import { classifyDirtyWorkspacePaths, type ClassifiedDirtyWorkspacePaths, writeEnrollmentBaseline } from "../workspace_scope";
+import {
+	classifyDirtyWorkspacePaths,
+	type ClassifiedDirtyWorkspacePaths,
+	persistEnrollmentBaseline,
+	prepareEnrollmentBaseline,
+	restoreEnrollmentBaseline,
+} from "../workspace_scope";
 import { enrollmentRequestDigest } from "./run_identity";
 import {
 	commitEnrollmentLocked,
@@ -542,8 +548,14 @@ export function enrollCanaryTask(
 			if (checks.gitBaseHead !== gitBaseHead)
 				throw new Error("Git HEAD moved after the enrollment confirmation");
 
-			// consume immediately before the store transaction
-			registry.consume(input.capability, input.capability_binding);
+			// Capture and atomically persist the pre-enrollment baseline BEFORE
+			// consuming capability or publishing Kernel authority so unsupported
+			// index entries (e.g. gitlink 160000) fail closed cleanly without leaving
+			// an orphaned active enrollment.
+			const baseline = prepareEnrollmentBaseline(root, checks.claimedScopePaths, true);
+			if (!baseline)
+				throw new Error("enrollment baseline cannot be captured because Git workspace is unreadable");
+			const persistedBaseline = persistEnrollmentBaseline(root, baseline);
 
 			// Set by beforeLock above, which throws when the repository has no
 			// committed HEAD. Re-assert it here: the compiler cannot carry a
@@ -565,21 +577,27 @@ export function enrollCanaryTask(
 				created_at: input.now,
 				updated_at: input.now,
 			};
-			const mutation = commitEnrollmentLocked(
-				root,
-				input.task_id,
-				{
-					contract: "assurance_kernel/workspace_transaction/v2",
-					task_id: input.task_id,
-					expected_record_hash: checks.current.revision,
-					next_record_content: `${JSON.stringify(record, null, 2)}\n`,
-					expected_workspace_hash: checks.workspace.revision,
-					next_workspace_content: `${JSON.stringify(nextWorkspace, null, 2)}\n`,
-				},
-				claim as unknown as Record<string, unknown>,
-				digest,
-			);
-			writeEnrollmentBaseline(root, checks.claimedScopePaths, true);
+			let mutation: ReturnType<typeof commitEnrollmentLocked>;
+			try {
+				registry.consume(input.capability, input.capability_binding);
+				mutation = commitEnrollmentLocked(
+					root,
+					input.task_id,
+					{
+						contract: "assurance_kernel/workspace_transaction/v2",
+						task_id: input.task_id,
+						expected_record_hash: checks.current.revision,
+						next_record_content: `${JSON.stringify(record, null, 2)}\n`,
+						expected_workspace_hash: checks.workspace.revision,
+						next_workspace_content: `${JSON.stringify(nextWorkspace, null, 2)}\n`,
+					},
+					claim as unknown as Record<string, unknown>,
+					digest,
+				);
+			} catch (error) {
+				restoreEnrollmentBaseline(root, persistedBaseline.previous);
+				throw error;
+			}
 			return {
 				record: mutation.record,
 				backend_claim: claim,

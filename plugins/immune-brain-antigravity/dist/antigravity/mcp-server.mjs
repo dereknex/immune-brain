@@ -4,7 +4,7 @@ import { stdin as stdin2, stdout as stdout2 } from "node:process";
 import { fileURLToPath as fileURLToPath5 } from "node:url";
 
 // plugins/immune-brain/runtime/host-core/mcp_runtime.ts
-import { randomUUID as randomUUID8 } from "node:crypto";
+import { randomUUID as randomUUID9 } from "node:crypto";
 import { existsSync as existsSync11, realpathSync as realpathSync11 } from "node:fs";
 import { dirname as dirname9, isAbsolute as isAbsolute8, join as join14, resolve as resolve12 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
@@ -5963,7 +5963,7 @@ function serializeTaskTombstone(tombstone) {
 
 // plugins/immune-brain/runtime/workspace_scope.ts
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash8, randomUUID as randomUUID4 } from "node:crypto";
 import {
   existsSync as existsSync5,
   lstatSync as lstatSync7,
@@ -5971,6 +5971,8 @@ import {
   readFileSync as readFileSync7,
   readlinkSync,
   realpathSync as realpathSync6,
+  renameSync as renameSync3,
+  rmSync as rmSync3,
   writeFileSync as writeFileSync3
 } from "node:fs";
 import { dirname as dirname4, join as join5, resolve as resolve6 } from "node:path";
@@ -6005,8 +6007,25 @@ function isOwnPlanningSidecar(path, taskId) {
 function isOtherTaskSidecar(path, taskId) {
   return /^docs\/plans\/(?:archive\/)?[^/]+\.intent\.json$/.test(path) && !isOwnPlanningSidecar(path, taskId);
 }
+function isUnchangedBaselineStaged(root, path, baseline) {
+  if (!baseline?.whole_workspace_delivery || !baseline.staged_files)
+    return false;
+  if (!Object.prototype.hasOwnProperty.call(baseline.staged_files, path))
+    return false;
+  const expected = baseline.staged_files[path];
+  if (!expected)
+    return false;
+  const current = indexEntry(root, path);
+  if ((current?.mode ?? null) !== expected.mode || (current?.oid ?? null) !== expected.oid)
+    return false;
+  return fileFingerprint(root, path) === baseline.dirty_files[path];
+}
 function isUnchangedBaselineDirt(root, path, staged, baseline) {
-  if (!baseline?.whole_workspace_delivery || staged.has(path))
+  if (!baseline?.whole_workspace_delivery)
+    return false;
+  if (staged.has(path))
+    return isUnchangedBaselineStaged(root, path, baseline);
+  if (baseline.staged_files && Object.prototype.hasOwnProperty.call(baseline.staged_files, path))
     return false;
   const expected = baseline.dirty_files[path];
   return expected !== undefined && fileFingerprint(root, path) === expected;
@@ -6016,7 +6035,16 @@ function assertBaselineDirtUntouched(root, stagedPaths, taskId, outOfScope) {
   if (!baseline?.whole_workspace_delivery)
     return;
   const staged = new Set(stagedPaths);
-  const modified = Object.keys(baseline.dirty_files).filter((path) => !isNonDeliveryPath(path) && !isOwnPlanningSidecar(path, taskId) && !isPlanningNoise(path, taskId)).filter((path) => staged.has(path) || fileFingerprint(root, path) !== baseline.dirty_files[path]).sort(comparePaths);
+  const trackedBaselinePaths = new Set([
+    ...Object.keys(baseline.dirty_files),
+    ...Object.keys(baseline.staged_files ?? {})
+  ]);
+  const modified = [...trackedBaselinePaths].filter((path) => !isNonDeliveryPath(path) && !isOwnPlanningSidecar(path, taskId)).filter((path) => {
+    if (baseline.staged_files && Object.prototype.hasOwnProperty.call(baseline.staged_files, path)) {
+      return !staged.has(path) || !isUnchangedBaselineStaged(root, path, baseline);
+    }
+    return staged.has(path) || fileFingerprint(root, path) !== baseline.dirty_files[path];
+  }).sort(comparePaths);
   if (modified.length === 0)
     return;
   if (outOfScope) {
@@ -6043,18 +6071,65 @@ function isPlanningNoise(path, taskId) {
 function enrollmentBaselinePath(root) {
   return join5(root, ".imm/state/enrollment-baseline.json");
 }
-function writeEnrollmentBaseline(root, claimedPaths = [], wholeWorkspaceDelivery = false) {
+function prepareEnrollmentBaseline(root, claimedPaths = [], wholeWorkspaceDelivery = false) {
   const snapshot = captureGitWorkspaceSnapshot(root);
   if (!snapshot)
-    return;
+    return null;
   if (wholeWorkspaceDelivery)
     snapshot.whole_workspace_delivery = true;
-  for (const path of claimedPaths)
+  for (const path of claimedPaths) {
     delete snapshot.dirty_files[path];
-  const path = enrollmentBaselinePath(root);
+    if (snapshot.staged_files)
+      delete snapshot.staged_files[path];
+  }
+  return snapshot;
+}
+function writeBaselineFileAtomically(path, content) {
   mkdirSync3(dirname4(path), { recursive: true });
-  writeFileSync3(path, `${JSON.stringify(snapshot)}
+  try {
+    if (lstatSync7(path).isSymbolicLink()) {
+      throw new Error(`refusing symlinked enrollment baseline path: ${path}`);
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      throw error;
+  }
+  const tmpPath = `${path}.${randomUUID4()}.tmp`;
+  try {
+    writeFileSync3(tmpPath, content, { encoding: "utf8", mode: 384 });
+    renameSync3(tmpPath, path);
+  } catch (error) {
+    try {
+      rmSync3(tmpPath, { force: true });
+    } catch {}
+    throw error;
+  }
+}
+function persistEnrollmentBaseline(root, snapshot) {
+  const path = enrollmentBaselinePath(root);
+  let previous = null;
+  try {
+    if (lstatSync7(path).isSymbolicLink()) {
+      throw new Error(`refusing symlinked enrollment baseline path: ${path}`);
+    }
+    previous = readFileSync7(path, "utf8");
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      throw error;
+  }
+  writeBaselineFileAtomically(path, `${JSON.stringify(snapshot)}
 `);
+  return { previous };
+}
+function restoreEnrollmentBaseline(root, previous) {
+  const path = enrollmentBaselinePath(root);
+  try {
+    if (previous !== null) {
+      writeBaselineFileAtomically(path, previous);
+    } else {
+      rmSync3(path, { force: true });
+    }
+  } catch {}
 }
 function readEnrollmentBaseline(root) {
   const baselinePath = enrollmentBaselinePath(root);
@@ -6131,11 +6206,21 @@ function captureGitWorkspaceSnapshot(projectRoot) {
   const paths = dirtyPaths(root);
   if (!paths)
     return null;
+  const stagedRaw = git(root, ["diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD", "--"]);
+  if (stagedRaw === null)
+    return null;
+  const stagedList = [...new Set(splitNull(stagedRaw))].filter((path) => !isRuntimeAuthorityPath(path)).sort(comparePaths);
+  const stagedFiles = {};
+  for (const path of stagedList) {
+    const entry = indexEntry(root, path);
+    stagedFiles[path] = { mode: entry?.mode ?? null, oid: entry?.oid ?? null };
+  }
   return {
     kind: "git-workspace-v1",
     repository_root: root,
     head,
-    dirty_files: Object.fromEntries(paths.map((path) => [path, fileFingerprint(root, path)]))
+    dirty_files: Object.fromEntries(paths.map((path) => [path, fileFingerprint(root, path)])),
+    ...stagedList.length > 0 ? { staged_files: stagedFiles } : {}
   };
 }
 var GIT_OBJECT_ID2 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -6304,13 +6389,14 @@ function classifyDirtyWorkspacePaths(root, planningPaths, scopeHint = []) {
   if (tracked === null || staged === null || untracked === null)
     throw new Error("cannot inspect Enrollment workspace");
   const scope = [...scopeHint];
-  const staged_outside_task = [...new Set(splitNull(staged).filter((path) => !planningPaths.includes(path)))].sort(comparePaths);
-  const stagedSet = new Set(staged_outside_task);
+  const inScope = (path) => !planningPaths.includes(path) && (scope.length === 0 || taskPathMatchesScope(path, scope));
+  const staged_in_scope = [...new Set(splitNull(staged).filter(inScope))].sort(comparePaths);
+  const stagedSet = new Set(staged_in_scope);
   const unstaged_in_scope = [
-    ...new Set([...splitNull(tracked), ...splitNull(untracked).filter((path) => !path.startsWith(".imm/state/"))].filter((path) => !planningPaths.includes(path) && !stagedSet.has(path) && (scope.length === 0 || taskPathMatchesScope(path, scope))))
+    ...new Set([...splitNull(tracked), ...splitNull(untracked).filter((path) => !path.startsWith(".imm/state/"))].filter((path) => !stagedSet.has(path) && inScope(path)))
   ].sort(comparePaths);
-  const all = [...new Set([...staged_outside_task, ...unstaged_in_scope])].sort(comparePaths);
-  return { all, staged_outside_task, unstaged_in_scope };
+  const all = [...new Set([...staged_in_scope, ...unstaged_in_scope])].sort(comparePaths);
+  return { all, staged_in_scope, unstaged_in_scope };
 }
 function taskSnapshotOnce(root, scope, taskId, tolerated, outOfScope) {
   const mergedRevParse = git(root, ["rev-parse", "--show-toplevel", "HEAD^{commit}"]);
@@ -6345,7 +6431,7 @@ function taskSnapshotOnce(root, scope, taskId, tolerated, outOfScope) {
       throw new Error(`task scope contains unstaged or untracked changes: ${uncommittedInScope.join(", ")}`);
     tolerated.splice(0, tolerated.length, ...uncommittedInScope);
   }
-  const taskPaths = [...new Set(stagedPaths)].filter((path) => !isNonDeliveryPath(path) && (branchDelivery || taskPathMatchesScope(path, scope))).sort(comparePaths);
+  const taskPaths = [...new Set(stagedPaths)].filter((path) => !isNonDeliveryPath(path) && !isUnchangedBaselineStaged(root, path, baseline) && (branchDelivery || taskPathMatchesScope(path, scope))).sort(comparePaths);
   assertNoPreEnrollmentScopeChanges(root, taskPaths, taskId);
   const stagedFiles = {};
   for (const path of taskPaths) {
@@ -6430,7 +6516,6 @@ function taskRevisionSnapshotOnce(root, scope, baseHead, taskId, tolerated, outO
   if (gitBytes(root, ["ls-files", "--unmerged", "-z"]).length > 0)
     throw new Error("task revision does not support unmerged index entries");
   const branchDelivery = usesBranchDelivery(root, taskId);
-  const delivered = (path) => !isNonDeliveryPath(path) && (branchDelivery || taskPathMatchesScope(path, scope));
   assertNoScopedIndexFlags(root, branchDelivery ? ["**"] : scope, "task revision");
   const stagedPaths = decodeNullPaths(gitBytes(root, ["diff", "--cached", "--no-renames", "--name-only", "-z", baseHead, "--"]), "task revision paths");
   const unstagedPaths = decodeNullPaths(gitBytes(root, ["diff", "--no-renames", "--name-only", "-z", "--"]), "unstaged task revision paths");
@@ -6439,6 +6524,7 @@ function taskRevisionSnapshotOnce(root, scope, baseHead, taskId, tolerated, outO
   assertBaselineDirtUntouched(root, stagedPaths, taskId, outOfScope);
   const baseline = branchDelivery ? readEnrollmentBaseline(root) : null;
   const stagedSet = new Set(stagedPaths);
+  const delivered = (path) => !isNonDeliveryPath(path) && !isUnchangedBaselineStaged(root, path, baseline) && (branchDelivery || taskPathMatchesScope(path, scope));
   const scopedStagedPaths = stagedPaths.filter(delivered);
   assertNoPreEnrollmentScopeChanges(root, scopedStagedPaths, taskId);
   const scopedUnstagedPaths = unstagedPaths.filter((path) => blocksAsUncommitted(path, scope, branchDelivery, taskId, root, stagedSet, baseline));
@@ -6573,7 +6659,27 @@ function taskCommitRevisionIdentity(projectRoot, scopeHint, baseHead, commit) {
   return { diff_hash: hashTaskSnapshot(snapshot), changed_paths: paths };
 }
 function isGitWorkspaceSnapshot(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value) && value.kind === "git-workspace-v1" && typeof value.repository_root === "string" && typeof value.head === "string" && typeof value.dirty_files === "object" && value.dirty_files !== null;
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return false;
+  const obj = value;
+  if (obj.kind !== "git-workspace-v1" || typeof obj.repository_root !== "string" || typeof obj.head !== "string" || typeof obj.dirty_files !== "object" || obj.dirty_files === null) {
+    return false;
+  }
+  if (obj.staged_files !== undefined) {
+    if (typeof obj.staged_files !== "object" || obj.staged_files === null || Array.isArray(obj.staged_files)) {
+      return false;
+    }
+    for (const entry of Object.values(obj.staged_files)) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry))
+        return false;
+      const e = entry;
+      if (!(e.mode === null || TASK_GIT_MODES.has(e.mode)))
+        return false;
+      if (!(e.oid === null || typeof e.oid === "string"))
+        return false;
+    }
+  }
+  return true;
 }
 function normalizeBoundaryPath(value) {
   return value.trim().replace(/^\.\//, "").replace(/\\/g, "/").replace(/\/+$/, "");
@@ -7471,8 +7577,21 @@ function reviewDispatchFailure(error) {
   return error instanceof ReviewPreparationError ? { code: error.code, recovery_action: error.recovery_action } : undefined;
 }
 var RECEIPT_CONSUMED_STATES = new Set(["verification_ready", "rework", "awaiting_user", "completed", "review_incomplete"]);
-function withSessionStop(result, session) {
-  return session && RECEIPT_CONSUMED_STATES.has(result.state) ? { ...result, stop_command: session.stop_command } : result;
+function withSessionStop(result, session, stopSession) {
+  if (!session || !RECEIPT_CONSUMED_STATES.has(result.state))
+    return result;
+  if (stopSession) {
+    let stopped = false;
+    try {
+      stopped = stopSession() === true;
+    } catch {
+      stopped = false;
+    }
+    if (stopped)
+      return { ...result, session_stopped: true };
+    return { ...result, session_stopped: false, stop_command: session.stop_command };
+  }
+  return { ...result, stop_command: session.stop_command };
 }
 function deliveryOf(diffHash, settleCommit) {
   return {
@@ -8423,8 +8542,8 @@ function acceptanceRepeatSeries(findings, latestRound) {
 
 // plugins/immune-brain/runtime/assurance/review_evidence.ts
 import { execFileSync as execFileSync8 } from "node:child_process";
-import { createHash as createHash16, randomUUID as randomUUID4 } from "node:crypto";
-import { mkdtempSync, realpathSync as realpathSync9, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "node:fs";
+import { createHash as createHash16, randomUUID as randomUUID5 } from "node:crypto";
+import { mkdtempSync, realpathSync as realpathSync9, rmSync as rmSync5, writeFileSync as writeFileSync5 } from "node:fs";
 
 // plugins/immune-brain/runtime/assurance/review_packet.ts
 import { createHash as createHash14 } from "node:crypto";
@@ -8560,7 +8679,7 @@ function readDerivedFilesAt(root, commit) {
 
 // plugins/immune-brain/runtime/session_result_slot.ts
 import { createHash as createHash15 } from "node:crypto";
-import { existsSync as existsSync8, lstatSync as lstatSync8, mkdirSync as mkdirSync4, readFileSync as readFileSync12, readdirSync as readdirSync4, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { existsSync as existsSync8, lstatSync as lstatSync8, mkdirSync as mkdirSync4, readFileSync as readFileSync12, readdirSync as readdirSync4, rmSync as rmSync4, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join10 } from "node:path";
 var SLOT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 var RESULT_NAME = "result.json";
@@ -8574,7 +8693,7 @@ function freshSlotDirectory(cwd, id) {
     writeFileSync4(ignore, `*
 `);
   const directory = join10(sessions, id);
-  rmSync3(directory, { recursive: true, force: true });
+  rmSync4(directory, { recursive: true, force: true });
   mkdirSync4(directory);
   return directory;
 }
@@ -8594,7 +8713,7 @@ function readSlotResult(slot) {
   }
 }
 function releaseResultSlot(slot) {
-  rmSync3(slot.directory, { recursive: true, force: true });
+  rmSync4(slot.directory, { recursive: true, force: true });
 }
 function isStrictJsonObject(bytes) {
   const trimmed = bytes.trim();
@@ -8779,7 +8898,7 @@ function publishReviewRevision(root, snapshot, diffHash, taskId) {
       diff_hash: diffHash
     };
   } finally {
-    rmSync4(indexDirectory, { recursive: true, force: true });
+    rmSync5(indexDirectory, { recursive: true, force: true });
   }
 }
 function publishInput(root, input) {
@@ -8904,21 +9023,21 @@ function createReviewPacketWriter(root) {
     writePacket(name, content) {
       if (!/^[A-Za-z0-9._-]+$/.test(name))
         throw new Error("invalid review packet name");
-      directory ??= freshSlotDirectory(root, `packets-${randomUUID4()}`);
+      directory ??= freshSlotDirectory(root, `packets-${randomUUID5()}`);
       const path = join11(directory, `review-packet-${name}.md`);
       writeFileSync5(path, content, { encoding: "utf8", mode: 420, flag: "wx" });
       return { path, sha256: packetDigest(content) };
     },
     remove() {
       if (directory)
-        rmSync4(directory, { recursive: true, force: true });
+        rmSync5(directory, { recursive: true, force: true });
       directory = null;
     }
   };
 }
 
 // plugins/immune-brain/runtime/assurance/verdict_authority.ts
-import { randomUUID as randomUUID5 } from "node:crypto";
+import { randomUUID as randomUUID6 } from "node:crypto";
 import { execFileSync as execFileSync9 } from "node:child_process";
 import { existsSync as existsSync9 } from "node:fs";
 import { join as join12, resolve as resolve10 } from "node:path";
@@ -9776,7 +9895,7 @@ function createVerdictAuthority(options, registry = createMutationAuthorityRegis
         throw new Error("all-refuted Review requires recordVerification");
       const advisories = verdict.decision === "pass" ? reviewAdvisoryRecords(verdict) : [];
       const approval = verdict.decision === "pass" ? {
-        id: `approval-${snapshot.role}-${randomUUID5().slice(0, 8)}`,
+        id: `approval-${snapshot.role}-${randomUUID6().slice(0, 8)}`,
         kind: snapshot.role,
         authority_role: snapshot.role === "qa" ? "qa" : "reviewer",
         task_revision: snapshot.intent_revision,
@@ -9911,7 +10030,7 @@ function createVerdictAuthority(options, registry = createMutationAuthorityRegis
 }
 
 // plugins/immune-brain/runtime/assurance/coordinator_core.ts
-import { randomUUID as randomUUID6 } from "node:crypto";
+import { randomUUID as randomUUID7 } from "node:crypto";
 class AssuranceCoordinator {
   ports;
   activeOperations = new Map;
@@ -10111,7 +10230,7 @@ class AssuranceCoordinator {
     const refreshed = this.active(taskId);
     if (refreshed?.state === "running")
       return { state: "blocked", reason: `assurance operation ${refreshed.operation_id} is already running` };
-    const operationId = randomUUID6();
+    const operationId = randomUUID7();
     const operationGeneration = this.sessionGeneration;
     const operationController = new AbortController;
     const relayExternalAbort = () => operationController.abort(signal?.reason instanceof Error ? signal.reason : new Error("assurance operation cancelled"));
@@ -10497,9 +10616,11 @@ class AssuranceCoordinator {
     }
   }
   async submitReview(taskId, ctx, verdictInput, options) {
-    const session = this.reviewReservations.get(taskId)?.hostReservation.review_session;
+    const reservation = this.reviewReservations.get(taskId);
+    const session = reservation?.hostReservation.review_session;
+    const stopSession = reservation ? this.ports.host.prepareSessionStop?.(reservation.hostReservation) ?? null : null;
     const result = await this.submitReviewOnce(taskId, ctx, verdictInput, options);
-    return this.withRecovery(taskId, ctx, withSessionStop(result, session));
+    return this.withRecovery(taskId, ctx, withSessionStop(result, session, stopSession));
   }
   async submitReviewOnce(taskId, ctx, verdictInput, options) {
     const unknown = this.unknownOperations.get(taskId);
@@ -10671,7 +10792,7 @@ class AssuranceCoordinator {
       return { state: "blocked", reason: receiptError.reason, recovery_action: receiptError.recovery_action };
     }
     const counterPath = prior.find((refutation) => refutation.anchor === finding.anchor).counter_path;
-    const decisionId = `user-decision-verifier-${randomUUID6()}`;
+    const decisionId = `user-decision-verifier-${randomUUID7()}`;
     const invocation = this.openInvocation(taskId);
     this.releaseReviewReservation(taskId, review);
     try {
@@ -10735,7 +10856,7 @@ Counter-path: ${counterPath}`
         verdictSha256: options.reviewer_verdict_sha256,
         reviewerModel: options.reviewer_model,
         offeredModels: options.offered_models ?? [],
-        operationId: randomUUID6(),
+        operationId: randomUUID7(),
         writePacket: review.evidence.writePacket,
         securityBoundaries,
         ...review.hostReservation.review_profile ? { profile: review.hostReservation.review_profile } : {}
@@ -10809,6 +10930,8 @@ Counter-path: ${counterPath}`
       this.releaseVerificationReservation(taskId, pending);
       return { state: "blocked", reason: projection.error ?? "assurance snapshot changed before verification submission" };
     }
+    const session = pending.dispatch.reservation.verification_session;
+    const stopSession = this.ports.host.prepareSessionStop?.(pending.dispatch.reservation) ?? null;
     const consumed = consumeReviewVerification({
       host: this.ports.host,
       dispatch: pending.dispatch,
@@ -10826,8 +10949,19 @@ Counter-path: ${counterPath}`
     this.verificationReservations.delete(taskId);
     this.removeEvidence(pending.review);
     const result = await this.applyVerifiedReview(taskId, ctx, pending.review, pending.verdict, pending.verdictSha256, consumed.attestation, pending.dispatchedAt);
-    const session = pending.dispatch.reservation.verification_session;
-    return session && consumed.attestation.valid && result.state !== "blocked" && result.state !== "settlement_unknown" ? { ...result, stop_command: session.stop_command } : result;
+    if (session && consumed.attestation.valid && result.state !== "blocked" && result.state !== "settlement_unknown") {
+      if (stopSession) {
+        let stopped = false;
+        try {
+          stopped = stopSession() === true;
+        } catch {
+          stopped = false;
+        }
+        return stopped ? { ...result, session_stopped: true } : { ...result, session_stopped: false, stop_command: session.stop_command };
+      }
+      return { ...result, stop_command: session.stop_command };
+    }
+    return result;
   }
   async applyVerifiedReview(taskId, ctx, review, verdict, verdictSha256, attestation, dispatchedAt) {
     const refutations = attestation.results.filter((result) => result.verdict === "refuted").map((result) => ({
@@ -10863,7 +10997,7 @@ Counter-path: ${counterPath}`
         const refutation = refutations[0];
         const finding = verdict.findings.find((item) => item.id === refutation.finding_id);
         exhaustedDispute = {
-          decision_id: `user-decision-verifier-${randomUUID6()}`,
+          decision_id: `user-decision-verifier-${randomUUID7()}`,
           finding: { id: finding.id, acceptance_id: finding.acceptance_id, summary: finding.summary, anchor: finding.anchor, evidence: finding.evidence },
           counter_path: refutation.counter_path,
           verdict_sha256: verdictSha256,
@@ -11024,7 +11158,7 @@ Counter-path: ${exhaustedDispute.counter_path}`
 }
 // plugins/immune-brain/runtime/kernel/worktree_delegation.ts
 import { execFileSync as execFileSync10 } from "node:child_process";
-import { createHash as createHash18, createHmac, randomBytes as randomBytes2, randomUUID as randomUUID7, timingSafeEqual } from "node:crypto";
+import { createHash as createHash18, createHmac, randomBytes as randomBytes2, randomUUID as randomUUID8, timingSafeEqual } from "node:crypto";
 import {
   closeSync as closeSync5,
   constants as constants4,
@@ -11037,8 +11171,8 @@ import {
   readFileSync as readFileSync13,
   readSync,
   realpathSync as realpathSync10,
-  renameSync as renameSync3,
-  rmSync as rmSync5,
+  renameSync as renameSync4,
+  rmSync as rmSync6,
   writeFileSync as writeFileSync6,
   writeSync
 } from "node:fs";
@@ -11609,7 +11743,8 @@ function listMcpTools() {
       type: "object",
       properties: {
         ...tool.name === "submit_session_result" ? {} : { task_id: { type: "string" } },
-        ...tool.name === "enroll" ? { initiative_slug: { type: "string" }, intent: { type: "object" } } : {},
+        ...tool.name === "enroll" || tool.name === "status" ? { initiative_slug: { type: "string" } } : {},
+        ...tool.name === "enroll" ? { intent: { type: "object" } } : {},
         ...tool.name === "submit_session_result" ? { slot_id: { type: "string" }, result: { type: "string" } } : {},
         ...tool.name === "approve_breaking_intent_revision" || tool.name === "revise_intent" ? { next_intent: NEXT_INTENT_SCHEMA } : {},
         ...tool.name === "stop" || tool.name === "request_authorization" ? { reason: { type: "string" } } : {},
@@ -11735,7 +11870,7 @@ function createMcpRuntime(profile, options = {}) {
   let negotiatedRoots = false;
   let rootsWorkspace;
   let rootsProvider = options.rootsProvider;
-  const connectionId = randomUUID8();
+  const connectionId = randomUUID9();
   const resolveWorkspace = async (meta, signal) => {
     let workspace = typeof meta.workspace === "string" && isAbsolute8(meta.workspace) ? meta.workspace : undefined;
     if (!workspace && rootsProvider && (negotiatedRoots || options.rootsProvider)) {
@@ -11851,6 +11986,7 @@ function createMcpRuntime(profile, options = {}) {
       if (name === "status") {
         refuseSuppliedAuthority(args);
         const explicitTaskId = typeof args.task_id === "string" ? args.task_id.trim() : "";
+        const initiativeSlug = typeof args.initiative_slug === "string" ? args.initiative_slug.trim() : "";
         const layoutPreflight = statusLayoutPreflight(await inspectStorageLayout(workspace));
         const localIntents = listLocalCandidateIntents(workspace);
         const activeTaskId = layoutPreflight.blocked_by || explicitTaskId ? null : runtime.resolveActiveTaskId();
@@ -11863,6 +11999,10 @@ function createMcpRuntime(profile, options = {}) {
           claim: null,
           projection: null
         };
+        const enrollmentBlockers = !layoutPreflight.blocked_by && (explicitTaskId || initiativeSlug) ? await runtime.preflightEnrollmentBlockers({
+          ...explicitTaskId ? { taskId: explicitTaskId } : {},
+          ...initiativeSlug ? { initiativeSlug } : {}
+        }) : null;
         const baseWarnings = deduplicateWarnings([
           ..."warnings" in baseResult && Array.isArray(baseResult.warnings) ? baseResult.warnings : [],
           ...layoutPreflight.warnings
@@ -11871,6 +12011,7 @@ function createMcpRuntime(profile, options = {}) {
           plugin_version: PLUGIN_VERSION,
           ...baseResult,
           ...!explicitTaskId && activeTaskId ? { active_task: activeTaskId } : {},
+          ...enrollmentBlockers !== null ? { enrollment_blockers: enrollmentBlockers } : {},
           risk_floor: {
             present: existsSync11(join14(workspace, RISK_FLOOR_DECLARATION_PATH)),
             path: RISK_FLOOR_DECLARATION_PATH
@@ -12518,13 +12659,13 @@ import { tmpdir as tmpdir3 } from "node:os";
 import { basename as basename3, join as join17, resolve as resolve13 } from "node:path";
 
 // plugins/immune-brain/runtime/host-core/hook_event_log.ts
-import { lstatSync as lstatSync11, readdirSync as readdirSync5, rmSync as rmSync7 } from "node:fs";
+import { lstatSync as lstatSync11, readdirSync as readdirSync5, rmSync as rmSync8 } from "node:fs";
 import { dirname as dirname10, join as join16 } from "node:path";
 import { tmpdir as tmpdir2 } from "node:os";
 
 // plugins/immune-brain/runtime/host-core/private_file.ts
 import { createHash as createHash19 } from "node:crypto";
-import { constants as constants5, closeSync as closeSync6, fstatSync as fstatSync5, ftruncateSync, lstatSync as lstatSync10, mkdirSync as mkdirSync6, openSync as openSync6, readSync as readSync2, rmSync as rmSync6, writeSync as writeSync2 } from "node:fs";
+import { constants as constants5, closeSync as closeSync6, fstatSync as fstatSync5, ftruncateSync, lstatSync as lstatSync10, mkdirSync as mkdirSync6, openSync as openSync6, readSync as readSync2, rmSync as rmSync7, writeSync as writeSync2 } from "node:fs";
 import { join as join15 } from "node:path";
 function sessionHash(sessionId) {
   return createHash19("sha256").update(sessionId).digest("hex");
@@ -12605,7 +12746,7 @@ function dropPrivate(path) {
   try {
     const stat = lstatSync10(path);
     if (ownedByUs(stat) && stat.isFile())
-      rmSync6(path, { force: true });
+      rmSync7(path, { force: true });
   } catch {}
 }
 function readPrivate(path, maxBytes = Number.POSITIVE_INFINITY) {
@@ -12712,7 +12853,7 @@ class FileHookEventLog {
       const stat = lstatSync11(path);
       if (!ownedByUs(stat) || stat.isSymbolicLink() || !stat.isFile() || (stat.mode & 511) !== 384)
         return;
-      rmSync7(path, { force: true });
+      rmSync8(path, { force: true });
     } catch {}
   }
 }
@@ -13171,8 +13312,8 @@ class AntigravityReviewHost {
 }
 
 // plugins/immune-brain/runtime/antigravity/lane_guard.ts
-import { existsSync as existsSync16, lstatSync as lstatSync18, readdirSync as readdirSync9, realpathSync as realpathSync19 } from "node:fs";
-import { randomUUID as randomUUID13 } from "node:crypto";
+import { existsSync as existsSync16, lstatSync as lstatSync19, readdirSync as readdirSync9, realpathSync as realpathSync19 } from "node:fs";
+import { randomUUID as randomUUID14 } from "node:crypto";
 import { homedir as homedir4, tmpdir as tmpdir7 } from "node:os";
 import { join as join28 } from "node:path";
 
@@ -14956,9 +15097,9 @@ function planSerialInitiativeQueue(root, observation, options = {}) {
 }
 
 // plugins/immune-brain/runtime/host-core/run_continuation_session.ts
-import { existsSync as existsSync14, lstatSync as lstatSync17, realpathSync as realpathSync16, renameSync as renameSync5, rmSync as rmSync12 } from "node:fs";
-import { randomUUID as randomUUID11 } from "node:crypto";
-import { basename as basename5, dirname as dirname14, isAbsolute as isAbsolute11, join as join25, relative as relative6, resolve as resolve21 } from "node:path";
+import { existsSync as existsSync14, lstatSync as lstatSync18, realpathSync as realpathSync16, renameSync as renameSync6, rmSync as rmSync13 } from "node:fs";
+import { randomUUID as randomUUID12 } from "node:crypto";
+import { basename as basename5, dirname as dirname14, isAbsolute as isAbsolute11, join as join25, relative as relative6, resolve as resolve22 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/review_mediation.ts
 import { createHash as createHash22 } from "node:crypto";
@@ -15050,13 +15191,13 @@ async function submitMediatedReview(coordinator, ctx, taskId, verdictInput, insp
 }
 
 // plugins/immune-brain/runtime/host-core/runtime_base.ts
-import { createHash as createHash26, randomUUID as randomUUID10 } from "node:crypto";
-import { lstatSync as lstatSync16, mkdirSync as mkdirSync9, readFileSync as readFileSync19, realpathSync as realpathSync15, renameSync as renameSync4, rmSync as rmSync11, writeFileSync as writeFileSync11 } from "node:fs";
+import { createHash as createHash27, randomUUID as randomUUID11 } from "node:crypto";
+import { lstatSync as lstatSync17, mkdirSync as mkdirSync9, readFileSync as readFileSync19, realpathSync as realpathSync15, renameSync as renameSync5, rmSync as rmSync12, writeFileSync as writeFileSync11 } from "node:fs";
 import { dirname as dirname13, join as join24 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/cli_review.ts
 import { execFileSync as execFileSync12 } from "node:child_process";
-import { accessSync as accessSync2, closeSync as closeSync9, constants as constants8, existsSync as existsSync13, fstatSync as fstatSync8, openSync as openSync9, readFileSync as readFileSync15, readSync as readSync5, realpathSync as realpathSync12, rmSync as rmSync8, writeFileSync as writeFileSync7 } from "node:fs";
+import { accessSync as accessSync2, closeSync as closeSync9, constants as constants8, existsSync as existsSync13, fstatSync as fstatSync8, lstatSync as lstatSync14, openSync as openSync9, readFileSync as readFileSync15, readSync as readSync5, realpathSync as realpathSync12, rmSync as rmSync9, writeFileSync as writeFileSync7 } from "node:fs";
 import { createHash as createHash23 } from "node:crypto";
 import { delimiter as delimiter2, dirname as dirname11, join as join19, resolve as resolve18 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
@@ -15275,7 +15416,7 @@ function restoreReviewedTree(root, recorded, paths) {
   for (const path of paths) {
     if (live.has(path) || preexisting(path) || path.startsWith("/") || path.split("/").includes(".."))
       continue;
-    rmSync8(join19(top, path), { force: true });
+    rmSync9(join19(top, path), { force: true });
   }
   if (git2(top, ["rev-parse", "HEAD"]).trim() !== recorded.head)
     git2(top, ["reset", "--soft", recorded.head]);
@@ -15312,10 +15453,11 @@ function withSlot(slot, build) {
 }
 function sessionSpec(transport, label, input) {
   const command = (verb, ...argv) => [transport.runner, "session", verb, "--provider", transport.provider, ...argv].map(shellQuote).join(" ");
-  const create = (...resume) => command("create", "--cwd", input.root, "--label", label, "--host", input.host, "--entry", input.entry, ...resume, ...input.hostArgs.length ? ["--", ...input.hostArgs] : []);
+  const create = (...extra) => command("create", "--cwd", input.root, "--label", label, "--host", input.host, "--entry", input.entry, "--meta-out", input.metaRecord, ...extra, ...input.hostArgs.length ? ["--", ...input.hostArgs] : []);
   return {
     output_path: input.output,
     create_command: create(),
+    run_command: create("--await-out", input.awaitRecord),
     resume_command: create("--resume", "<handle>"),
     await_command: `${command("await", "<handle>")} | tee ${shellQuote(input.awaitRecord)}`,
     stop_command: command("stop", "<handle>")
@@ -15462,6 +15604,7 @@ class CliReviewHost {
     requireReviewBinary(profile);
     const slotId = `verify-${request.operationId}`;
     const slot = allocateResultSlot(review.root, slotId, request.prompt, "verify-packet.md");
+    const metaRecord = join19(slot.directory, "session-meta.json");
     const awaitRecord = join19(slot.directory, "session-await.json");
     const label = `verify ${request.taskId}`.slice(0, 32);
     const actorId = `cli-verifier:${profile.host}:${request.operationId}`;
@@ -15473,9 +15616,10 @@ class CliReviewHost {
 ${receiptInstruction(profile.host, slotId, slot.result)}`,
       hostArgs: sessionHostArguments(profile, { model: request.model, pluginDir: runtimeClaudePluginDir() }),
       output: slot.result,
+      metaRecord,
       awaitRecord
     }));
-    this.verifications.set(request.operationId, { taskId: request.taskId, actorId, model: request.model, slot, awaitRecord });
+    this.verifications.set(request.operationId, { taskId: request.taskId, actorId, model: request.model, slot, metaRecord, awaitRecord, transport });
     return {
       id: request.operationId,
       dispatch: { verification_session: session, verifier_model: request.model },
@@ -15536,6 +15680,7 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
   reserveReview(request, root, profile, transport, tree) {
     const slotId = `review-${request.operationId}`;
     const slot = allocateResultSlot(root, slotId, request.snapshotPrompt);
+    const metaRecord = join19(slot.directory, "session-meta.json");
     const awaitRecord = join19(slot.directory, "session-await.json");
     const actorId = `cli:${profile.host}:${request.operationId}`;
     const session = withSlot(slot, () => sessionSpec(transport, `review ${request.taskId}`.slice(0, 32), {
@@ -15546,6 +15691,7 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
 ${receiptInstruction(profile.host, slotId, slot.result)}`,
       hostArgs: sessionHostArguments(profile, { pluginDir: runtimeClaudePluginDir() }),
       output: slot.result,
+      metaRecord,
       awaitRecord
     }));
     this.reservations.set(request.operationId, {
@@ -15555,7 +15701,9 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
       profile,
       actorId,
       slot,
+      metaRecord,
       awaitRecord,
+      transport,
       tree
     });
     return {
@@ -15619,6 +15767,39 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
   inspectReviewForTask(taskId) {
     return this.inspectReview(taskId);
   }
+  prepareSessionStop(reservation) {
+    const owned = this.verifications.get(reservation.id) ?? this.reservations.get(reservation.id);
+    if (!owned)
+      return null;
+    let meta = null;
+    try {
+      if (lstatSync14(owned.metaRecord).isSymbolicLink())
+        return null;
+      meta = JSON.parse(readFileSync15(owned.metaRecord, "utf8"));
+    } catch {
+      return null;
+    }
+    const provider = typeof meta?.provider === "string" && meta.provider === owned.transport.provider ? meta.provider : null;
+    const handle = typeof meta?.handle === "string" && meta.handle ? meta.handle : null;
+    if (!provider || !handle)
+      return null;
+    const runner = owned.transport.runner;
+    const env = this.env;
+    return () => {
+      try {
+        const out = execFileSync12(runner, ["session", "stop", "--provider", provider, handle], {
+          env,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+          timeout: 15000
+        });
+        const parsed = JSON.parse(out.trim());
+        return parsed?.ok === true;
+      } catch {
+        return false;
+      }
+    };
+  }
   releaseReview(reservation) {
     const verification = this.verifications.get(reservation.id);
     if (verification) {
@@ -15643,7 +15824,7 @@ import { execFileSync as execFileSync14 } from "node:child_process";
 // plugins/immune-brain/runtime/assurance/delivery_workspace.ts
 import { execFileSync as execFileSync13 } from "node:child_process";
 import { createHash as createHash24 } from "node:crypto";
-import { chmodSync, lstatSync as lstatSync14, mkdirSync as mkdirSync7, mkdtempSync as mkdtempSync2, readdirSync as readdirSync7, readFileSync as readFileSync16, readlinkSync as readlinkSync2, realpathSync as realpathSync13, rmSync as rmSync9 } from "node:fs";
+import { chmodSync, lstatSync as lstatSync15, mkdirSync as mkdirSync7, mkdtempSync as mkdtempSync2, readdirSync as readdirSync7, readFileSync as readFileSync16, readlinkSync as readlinkSync2, realpathSync as realpathSync13, rmSync as rmSync10 } from "node:fs";
 import { tmpdir as tmpdir4 } from "node:os";
 import { dirname as dirname12, isAbsolute as isAbsolute9, join as join20, parse, relative as relative5, resolve as resolve19, sep as sep7 } from "node:path";
 
@@ -15657,7 +15838,7 @@ function removeTaskOwnedTree(root) {
   const makeDirectoriesWritable = (path) => {
     let stat;
     try {
-      stat = lstatSync14(path);
+      stat = lstatSync15(path);
     } catch (error) {
       if (error.code === "ENOENT")
         return;
@@ -15670,7 +15851,7 @@ function removeTaskOwnedTree(root) {
       makeDirectoriesWritable(join20(path, name));
   };
   makeDirectoriesWritable(root);
-  rmSync9(root, { recursive: true, force: true });
+  rmSync10(root, { recursive: true, force: true });
 }
 var GIT_OBJECT_ID3 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 function isolatedGitEnv(extra = {}) {
@@ -15720,7 +15901,7 @@ function resolvedSymlinkTarget(path) {
     }
     const next = join20(current, part);
     try {
-      if (!lstatSync14(next).isSymbolicLink()) {
+      if (!lstatSync15(next).isSymbolicLink()) {
         current = next;
         continue;
       }
@@ -15742,7 +15923,7 @@ function assertNoEscapingSymlinks(root, dir = root) {
   const realRoot = realpathSync13(root);
   for (const name of readdirSync7(dir)) {
     const path = join20(dir, name);
-    const stat = lstatSync14(path);
+    const stat = lstatSync15(path);
     if (stat.isSymbolicLink()) {
       assertInside(realRoot, resolvedSymlinkTarget(path), `symlink ${relative5(root, path)}`);
     } else if (stat.isDirectory()) {
@@ -15777,15 +15958,15 @@ function writeDeliveryTree(sourceRoot, snapshot) {
     assertTree(next);
     return next;
   } finally {
-    rmSync9(indexDirectory, { recursive: true, force: true });
+    rmSync10(indexDirectory, { recursive: true, force: true });
   }
 }
 function workspaceFiles(root, dir = root, result = Object.create(null)) {
   if (dir === root)
-    result["."] = `${lstatSync14(root).mode & 4095}:directory`;
+    result["."] = `${lstatSync15(root).mode & 4095}:directory`;
   for (const name of readdirSync7(dir).sort()) {
     const path = join20(dir, name), rel = relative5(root, path);
-    const stat = lstatSync14(path);
+    const stat = lstatSync15(path);
     if (stat.isSymbolicLink())
       result[rel] = `link:${stat.mode & 4095}:${readlinkSync2(path)}`;
     else if (stat.isDirectory()) {
@@ -15812,7 +15993,7 @@ function assertDeliveryClean(root, tree, seal, writablePaths = []) {
   }
   if (seal === "[]") {
     for (const name of readdirSync7(root)) {
-      const stat = lstatSync14(join20(root, name));
+      const stat = lstatSync15(join20(root, name));
       if (!stat.isDirectory() || name !== ".git")
         throw new DeliveryWorkspaceError("delivery workspace was contaminated");
     }
@@ -15872,7 +16053,7 @@ function materializeDeliveryWorkspace(sourceRoot, tree, parent = tmpdir4()) {
 }
 
 // plugins/immune-brain/runtime/assurance/qa_findings.ts
-import { randomUUID as randomUUID9 } from "node:crypto";
+import { randomUUID as randomUUID10 } from "node:crypto";
 function qaFindingId(acceptanceId, snapshotDigest) {
   return `qa-${acceptanceId}-${attemptRef(snapshotDigest)}`;
 }
@@ -15882,7 +16063,7 @@ function qaBaselineFindingId(checkId, snapshotDigest) {
 }
 function attemptRef(snapshotDigest) {
   const digest8 = snapshotDigest.slice("sha256:".length, "sha256:".length + 8);
-  return `${digest8}-${randomUUID9().slice(0, 6)}`;
+  return `${digest8}-${randomUUID10().slice(0, 6)}`;
 }
 
 // plugins/immune-brain/runtime/assurance/qa.ts
@@ -16161,7 +16342,7 @@ async function runDeterministicQa(snapshot, descriptors, options = {}) {
 
 // plugins/immune-brain/runtime/assurance/workflow_autocommit.ts
 import { execFileSync as execFileSync15, spawnSync as spawnSync6 } from "node:child_process";
-import { accessSync as accessSync3, chmodSync as chmodSync2, constants as constants9, lstatSync as lstatSync15, mkdirSync as mkdirSync8, mkdtempSync as mkdtempSync3, readdirSync as readdirSync8, realpathSync as realpathSync14, readlinkSync as readlinkSync3, rmSync as rmSync10, writeFileSync as writeFileSync8 } from "node:fs";
+import { accessSync as accessSync3, chmodSync as chmodSync2, constants as constants9, lstatSync as lstatSync16, mkdirSync as mkdirSync8, mkdtempSync as mkdtempSync3, readdirSync as readdirSync8, realpathSync as realpathSync14, readlinkSync as readlinkSync3, rmSync as rmSync11, writeFileSync as writeFileSync8 } from "node:fs";
 import { isAbsolute as isAbsolute10, join as join21, resolve as resolve20 } from "node:path";
 import { tmpdir as tmpdir5 } from "node:os";
 function identityEnv(root) {
@@ -16211,7 +16392,7 @@ function assertListedPath(root, path) {
     current = join21(current, part);
     let stat;
     try {
-      stat = lstatSync15(current);
+      stat = lstatSync16(current);
     } catch {
       return;
     }
@@ -16223,7 +16404,7 @@ function snapshotWorktreeBlobs(root, paths) {
   const result = Object.create(null);
   for (const path of paths) {
     const full = join21(root, path);
-    const stat = lstatSync15(full, { throwIfNoEntry: false });
+    const stat = lstatSync16(full, { throwIfNoEntry: false });
     if (!stat) {
       result[path] = null;
       continue;
@@ -16383,7 +16564,7 @@ exec ${quote(process.execPath)} ${quote(guard)} "$@"
     chmodSync2(hook, 493);
     git4(root, ["-c", `core.hooksPath=${hooks}`, "commit", "--quiet", "--only", "-m", subject, "--", ...dirty], identityEnv(root));
   } finally {
-    rmSync10(temporary, { recursive: true, force: true });
+    rmSync11(temporary, { recursive: true, force: true });
   }
 }
 function commitWorkflowPaths(projectRoot, input) {
@@ -16465,7 +16646,7 @@ function settledRunAuditPaths(root, taskId, evidence) {
   })();
   return candidates.filter((path) => {
     try {
-      return lstatSync15(join21(root, path)).isFile();
+      return lstatSync16(join21(root, path)).isFile();
     } catch {
       return false;
     }
@@ -16777,6 +16958,397 @@ function createEnrollmentAuthorityRegistry() {
   }, "enrollment");
 }
 
+// plugins/immune-brain/runtime/kernel/pi_canary_prepare.ts
+import { createHash as createHash26 } from "node:crypto";
+import { spawnSync as spawnSync7 } from "node:child_process";
+import { resolve as resolve21 } from "node:path";
+var SOURCE_PATH = stateDatabasePath();
+var GIT_OBJECT_ID4 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+function readGitHead(root) {
+  const result = spawnSync7("git", ["-C", root, "rev-parse", "--verify", "HEAD^{commit}"], {
+    encoding: "utf8"
+  });
+  const head = typeof result.stdout === "string" ? result.stdout.trim() : "";
+  if (result.status !== 0 || !GIT_OBJECT_ID4.test(head))
+    throw new Error("enrollment requires a committed Git HEAD in the project root");
+  return head.toLowerCase();
+}
+function sha256Hex2(bytes) {
+  return createHash26("sha256").update(bytes).digest("hex");
+}
+function stableStringify2(value) {
+  if (value === null || typeof value !== "object")
+    return JSON.stringify(value);
+  if (Array.isArray(value))
+    return `[${value.map((entry) => stableStringify2(entry)).join(",")}]`;
+  const record = value;
+  return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${stableStringify2(record[key])}`).join(",")}}`;
+}
+function preparePiCanary(root, input) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(input.task_id))
+    throw new Error("task id must match [A-Za-z0-9][A-Za-z0-9._-]{0,127}");
+  const canonicalRoot = resolve21(root);
+  const statePath = resolve21(canonicalRoot, SOURCE_PATH);
+  let intent = null;
+  if (input.inline_intent) {
+    intent = {
+      path: input.inline_intent.path,
+      revision: input.inline_intent.revision,
+      content_hash: input.inline_intent.content_hash
+    };
+  } else {
+    try {
+      const read = readTaskIntent(canonicalRoot, input.task_id);
+      intent = {
+        path: read.intent_ref.path,
+        revision: read.intent_ref.revision,
+        content_hash: read.content_hash
+      };
+    } catch {
+      intent = null;
+    }
+  }
+  const claim = readBackendClaim(canonicalRoot);
+  const backend = claim ? {
+    present: true,
+    task_id: claim.task_id,
+    lifecycle_status: claim.lifecycle_status
+  } : { present: false, task_id: null, lifecycle_status: null };
+  if (claim && claim.task_id !== input.task_id)
+    throw new Error(`backend claim belongs to task ${claim.task_id}, not ${input.task_id}`);
+  const tombstone = readTaskTombstone(canonicalRoot, input.task_id);
+  const taskTombstone = tombstone ? {
+    present: true,
+    terminal_lifecycle: tombstone.terminal_lifecycle
+  } : { present: false, terminal_lifecycle: null };
+  if (tombstone && claim)
+    throw new Error(`task ${input.task_id} has both an active backend claim and a terminal tombstone`);
+  const current = readTaskRecordRaw(canonicalRoot, input.task_id);
+  const record = current.record ? { present: true, lifecycle: current.record.lifecycle, artifact_state: current.record.artifact_state } : { present: false, lifecycle: null, artifact_state: null };
+  if (claim && !current.record)
+    throw new Error(`backend claim exists for task ${input.task_id} but its TaskRecord v3 is absent`);
+  if (claim && !intent)
+    throw new Error(`backend claim exists for task ${input.task_id} but its intent sidecar is unreadable`);
+  if (current.record && current.record.task_id !== input.task_id)
+    throw new Error(`task record identity is inconsistent for ${input.task_id}`);
+  const state = readWorkspaceStateRaw(canonicalRoot);
+  const workspace = {
+    current_working: state.state.current_working,
+    revision: state.revision
+  };
+  if (claim && state.state.current_working !== claim.task_id)
+    throw new Error(`workspace owner ${state.state.current_working} contradicts backend claim task ${claim.task_id}`);
+  let gitBaseHead = null;
+  let gitError = null;
+  try {
+    gitBaseHead = readGitHead(canonicalRoot);
+  } catch (error) {
+    gitError = error instanceof Error ? error.message : String(error);
+  }
+  const preparation = {
+    contract: "assurance_kernel/pi_canary_preparation/v1",
+    task_id: input.task_id,
+    generated_at: input.now,
+    root_state_path: statePath,
+    intent,
+    backend_claim: backend,
+    task_tombstone: taskTombstone,
+    task_record_v3: record,
+    git_base_head: gitBaseHead,
+    git_error: gitError,
+    workspace,
+    digest: ""
+  };
+  const { generated_at: _observedAt, ...bound } = preparation;
+  preparation.digest = `sha256:${sha256Hex2(stableStringify2(bound))}`;
+  return preparation;
+}
+
+// plugins/immune-brain/runtime/kernel/enrollment.ts
+function classifySingleTaskEnrollmentDirt(root, intentPath, intent) {
+  const binding = inspectSpecBinding(intent);
+  return classifyDirtyWorkspacePaths(root, [intentPath, ...binding.ok && binding.binding ? [binding.binding.active] : []], intent.scope_hint);
+}
+function formatEnrollmentDirtMessage(classified) {
+  const parts = [];
+  if (classified.staged_in_scope.length > 0) {
+    parts.push(`staged_in_scope: ${classified.staged_in_scope.join(", ")} (unstage with \`git reset HEAD -- ${classified.staged_in_scope.join(" ")}\`)`);
+  }
+  if (classified.unstaged_in_scope.length > 0) {
+    parts.push(`unstaged_in_scope: ${classified.unstaged_in_scope.join(", ")} (inspect in-scope working-tree changes or adjust scope_hint before enrolling)`);
+  }
+  const detail = parts.length > 0 ? ` [${parts.join("; ")}]` : "";
+  return `workspace_not_clean: ${classified.all.join(", ")}${detail}`;
+}
+class EnrollmentRehearsalError extends Error {
+  blockers;
+  constructor(blockers) {
+    super(`Kernel enrollment rehearsal failed: ${blockers.join("; ")}`);
+    this.name = "EnrollmentRehearsalError";
+    this.blockers = blockers;
+  }
+}
+function runEnrollmentPreconditionChecks(root, input, capability, registry, mode, beforeLock, onReady) {
+  const blockers = [];
+  let validated = null;
+  try {
+    validated = registry.inspect(capability, input.capability_binding);
+    if (mode === "fail_fast" && validated.task_id !== input.task_id)
+      throw new Error("enrollment capability task mismatch");
+  } catch (error) {
+    if (mode === "fail_fast")
+      throw error;
+    blockers.push(`capability: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  beforeLock(validated);
+  return withKernelStoreLock(root, () => {
+    let current = null;
+    let workspace = null;
+    let intent = null;
+    let gitBaseHead = null;
+    let claimedScopePaths = [];
+    const fail = (report, error) => {
+      if (mode === "fail_fast")
+        throw error instanceof Error ? error : new Error(String(error));
+      blockers.push(report);
+    };
+    const localRun = reconcileKernelAuthority(root, input.task_id);
+    const localTerminal = localRun.state === "terminal_owner" && withKernelRead(root, (db) => readRunRowByTask(db, input.task_id)) !== null;
+    if (localTerminal) {
+      fail("local run is terminal; same-task re-enrollment is forbidden", new Error(`task ${input.task_id} is terminal; same-task re-enrollment is forbidden`));
+    } else {
+      current = readTaskRecordRaw(root, input.task_id);
+      if (current.record)
+        fail("task record already exists", new Error(`task ${input.task_id} already has a TaskRecord`));
+    }
+    workspace = readWorkspaceStateRaw(root);
+    if (workspace.state.current_working !== null)
+      fail(`workspace already owned by ${workspace.state.current_working}`, new Error(`workspace is already owned by ${workspace.state.current_working}`));
+    try {
+      intent = readTaskIntent(root, input.task_id);
+    } catch (error) {
+      fail(`intent: ${error instanceof Error ? error.message : String(error)}`, error);
+    }
+    if (intent) {
+      const binding = inspectSpecBinding(intent.intent);
+      if (!binding.ok)
+        fail(binding.message, new Error(binding.message));
+      if (input.confirmation) {
+        const verdict = verifyEnrollmentConfirmation(root, input.confirmation, {
+          risk: intent.intent.risk,
+          scope_hint: intent.intent.scope_hint
+        });
+        if (!verdict.ok) {
+          const message = `confirmation: ${verdict.reason}`;
+          fail(message, new Error(message));
+        }
+      }
+    }
+    try {
+      gitBaseHead = readGitHead(root);
+    } catch (error) {
+      fail(`git base: ${error instanceof Error ? error.message : String(error)}`, error);
+    }
+    if (intent && gitBaseHead) {
+      try {
+        const binding = inspectSpecBinding(intent.intent);
+        claimedScopePaths = [input.intent_path, ...binding.ok && binding.binding ? [binding.binding.active] : []];
+        const dirty = classifySingleTaskEnrollmentDirt(root, input.intent_path, intent.intent);
+        if (dirty.all.length > 0) {
+          const message = formatEnrollmentDirtMessage(dirty);
+          fail(message, new Error(message));
+        }
+      } catch (error) {
+        fail(`scope: ${error instanceof Error ? error.message : String(error)}`, error);
+      }
+    }
+    const state = {
+      validated,
+      current,
+      workspace,
+      intent,
+      gitBaseHead,
+      claimedScopePaths
+    };
+    return onReady ? onReady(state) : { ...state, blockers };
+  });
+}
+function buildTaskRecordForEnrollment(input, intent, gitBaseHead) {
+  const base = {
+    task_id: input.task_id,
+    intent_snapshot: intent.intent,
+    intent_ref: {
+      path: input.intent_path,
+      content_hash: intent.content_hash
+    },
+    lifecycle: "active",
+    artifact_state: "active",
+    baseline: intent.content_hash,
+    git_base_head: gitBaseHead,
+    attestations: [],
+    findings: [],
+    history: []
+  };
+  if (input.confirmation?.source === "delegated_worktree") {
+    return {
+      contract: TASK_RECORD_CONTRACT_V5,
+      ...base,
+      confirmation_source: "delegated_worktree",
+      authority_source: "delegated_worktree"
+    };
+  }
+  return {
+    contract: TASK_RECORD_CONTRACT_V4,
+    ...base,
+    ...input.confirmation?.source === "external_approval" ? { confirmation_source: "external_approval" } : {}
+  };
+}
+function runEnrollmentRehearsal(root, input, capability, registry) {
+  const preconditions = runEnrollmentPreconditionChecks(root, input, capability, registry, "report", () => {
+    return;
+  });
+  return {
+    rehearsed: true,
+    writes_performed: false,
+    evidence: {
+      contract: "assurance_kernel/enrollment_rehearsal/v1",
+      task_id: input.task_id,
+      outcome: preconditions.blockers.length === 0 ? "ready" : "not_ready",
+      blockers: preconditions.blockers,
+      claimed_scope_paths: preconditions.claimedScopePaths,
+      generated_at: input.now
+    }
+  };
+}
+function enrollmentEventId(taskId, now) {
+  return enrollmentEventIdFor(taskId, now);
+}
+var CANCELLATION_BOUNDARY = Promise.resolve();
+async function enrollTask(root, registry, request) {
+  const { binding, now, checkpoint, confirmation } = request;
+  const capability = registry.issue(binding);
+  const input = {
+    task_id: binding.task_id,
+    intent_path: binding.intent_path,
+    intent_revision: binding.intent_revision,
+    preparation_digest: binding.preparation_digest,
+    capability,
+    capability_binding: binding,
+    ...confirmation ? { confirmation } : {},
+    now
+  };
+  const { eventId, digest } = digestForEnrollment(input);
+  const committed = readCommittedEnrollmentResult(root, input.task_id, eventId, digest);
+  if (committed) {
+    const result = {
+      record: committed.record,
+      backend_claim: committed.claim,
+      workspace: { revision: "", state: committed.workspace }
+    };
+    return checkpoint ? { outcome: "enrolled", result } : result;
+  }
+  const rehearsal = runEnrollmentRehearsal(root, input, capability, registry);
+  if (!rehearsal.rehearsed || rehearsal.evidence.outcome !== "ready")
+    throw new EnrollmentRehearsalError(rehearsal.evidence.blockers);
+  await CANCELLATION_BOUNDARY;
+  if (checkpoint && !checkpoint())
+    return { outcome: "cancelled" };
+  const result = enrollCanaryTask(root, input, registry);
+  return checkpoint ? { outcome: "enrolled", result } : result;
+}
+function digestForEnrollment(input) {
+  const eventId = enrollmentEventId(input.task_id, input.now);
+  return {
+    eventId,
+    digest: enrollmentRequestDigest({
+      task_id: input.task_id,
+      intent_path: input.intent_path,
+      intent_revision: input.intent_revision,
+      intent_content_hash: input.capability_binding.intent_content_hash,
+      preparation_digest: input.preparation_digest,
+      enrollment_event_id: eventId,
+      actor_id: input.capability_binding.actor_id,
+      confirmation_ref: input.capability_binding.confirmation_ref,
+      nonce: input.capability_binding.nonce
+    })
+  };
+}
+function enrollCanaryTask(root, input, registry) {
+  const { eventId, digest } = digestForEnrollment(input);
+  const replayed = readCommittedEnrollmentResult(root, input.task_id, eventId, digest);
+  if (replayed)
+    return {
+      record: replayed.record,
+      backend_claim: replayed.claim,
+      workspace: { revision: "", state: replayed.workspace }
+    };
+  let gitBaseHead = null;
+  return runEnrollmentPreconditionChecks(root, input, input.capability, registry, "fail_fast", () => {
+    const recomputed = preparePiCanary(root, { task_id: input.task_id, now: input.now });
+    if (recomputed.digest !== input.preparation_digest)
+      throw new Error("enrollment preparation digest mismatch");
+    gitBaseHead = recomputed.git_base_head;
+    if (!gitBaseHead)
+      throw new Error(recomputed.git_error ?? "enrollment requires a committed Git HEAD");
+  }, (checks) => {
+    if (!checks.validated || !checks.intent || !checks.workspace || !checks.current)
+      throw new Error("enrollment precondition state incomplete");
+    const locked = preparePiCanary(root, { task_id: input.task_id, now: input.now });
+    if (locked.digest !== input.preparation_digest)
+      throw new Error("enrollment preparation digest mismatch");
+    if (checks.intent.intent.revision !== input.intent_revision)
+      throw new Error("intent revision mismatch");
+    if (checks.intent.content_hash !== checks.validated.intent_content_hash)
+      throw new Error("intent content hash mismatch");
+    if (checks.gitBaseHead !== gitBaseHead)
+      throw new Error("Git HEAD moved after the enrollment confirmation");
+    const baseline = prepareEnrollmentBaseline(root, checks.claimedScopePaths, true);
+    if (!baseline)
+      throw new Error("enrollment baseline cannot be captured because Git workspace is unreadable");
+    const persistedBaseline = persistEnrollmentBaseline(root, baseline);
+    if (!gitBaseHead)
+      throw new Error("enrollment requires a committed Git HEAD");
+    const record = buildTaskRecordForEnrollment(input, checks.intent, gitBaseHead);
+    const nextWorkspace = {
+      ...checks.workspace.state,
+      current_working: input.task_id
+    };
+    const claim = {
+      contract: "assurance_kernel/backend_claim/v2",
+      backend: "kernel",
+      task_id: input.task_id,
+      intent_revision: input.intent_revision,
+      intent_content_hash: checks.intent.content_hash,
+      enrollment_event_id: eventId,
+      lifecycle_status: "active",
+      created_at: input.now,
+      updated_at: input.now
+    };
+    let mutation;
+    try {
+      registry.consume(input.capability, input.capability_binding);
+      mutation = commitEnrollmentLocked(root, input.task_id, {
+        contract: "assurance_kernel/workspace_transaction/v2",
+        task_id: input.task_id,
+        expected_record_hash: checks.current.revision,
+        next_record_content: `${JSON.stringify(record, null, 2)}
+`,
+        expected_workspace_hash: checks.workspace.revision,
+        next_workspace_content: `${JSON.stringify(nextWorkspace, null, 2)}
+`
+      }, claim, digest);
+    } catch (error) {
+      restoreEnrollmentBaseline(root, persistedBaseline.previous);
+      throw error;
+    }
+    return {
+      record: mutation.record,
+      backend_claim: claim,
+      workspace: { revision: "", state: mutation.workspace }
+    };
+  });
+}
+
 // plugins/immune-brain/runtime/staged_intent.ts
 import { execFileSync as execFileSync16 } from "node:child_process";
 import { readFileSync as readFileSync17, writeFileSync as writeFileSync9 } from "node:fs";
@@ -17008,7 +17580,7 @@ function serialInitiativeStatePath(root) {
   return join24(root, SERIAL_INITIATIVE_STATE_RELATIVE);
 }
 function computeSerialPlanDigest(session) {
-  return `sha256:${createHash26("sha256").update(JSON.stringify({
+  return `sha256:${createHash27("sha256").update(JSON.stringify({
     initiative_id: session.initiative_id,
     carrier: session.carrier,
     queue: session.queue.map((item) => ({
@@ -17046,7 +17618,7 @@ function readPersistedSerialInitiative(root) {
   const filePath = serialInitiativeStatePath(root);
   let stat;
   try {
-    stat = lstatSync16(filePath);
+    stat = lstatSync17(filePath);
   } catch {
     return null;
   }
@@ -17077,6 +17649,7 @@ function readPersistedSerialInitiative(root) {
   }
   const delegationLeaseId = typeof raw.delegation_lease_id === "string" ? raw.delegation_lease_id : null;
   const isDelegatedSession = raw.request_id.startsWith("delegated_worktree:") || delegationLeaseId !== null;
+  const isEntryAuthorizedSession = raw.request_id.startsWith(ENTRY_TOKEN_REQUEST_PREFIX);
   if (isDelegatedSession) {
     let activeLease = null;
     try {
@@ -17093,7 +17666,8 @@ function readPersistedSerialInitiative(root) {
   }
   if (typeof raw.plan_digest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(raw.plan_digest))
     return null;
-  if (!Array.isArray(raw.queue) || !raw.queue.every((entry) => isValidQueueItem(entry, isDelegatedSession)))
+  const allowCriticalQueue = isDelegatedSession || isEntryAuthorizedSession;
+  if (!Array.isArray(raw.queue) || !raw.queue.every((entry) => isValidQueueItem(entry, allowCriticalQueue)))
     return null;
   const sessionCandidate = {
     initiative_id: raw.initiative_id,
@@ -17155,15 +17729,15 @@ function writePersistedSerialInitiative(root, session) {
   const filePath = serialInitiativeStatePath(root);
   if (session === null) {
     try {
-      const stat = lstatSync16(filePath);
+      const stat = lstatSync17(filePath);
       if (!stat.isSymbolicLink() && stat.isFile())
-        rmSync11(filePath);
+        rmSync12(filePath);
     } catch {}
     return;
   }
   mkdirSync9(dirname13(filePath), { recursive: true });
   try {
-    if (lstatSync16(filePath).isSymbolicLink())
+    if (lstatSync17(filePath).isSymbolicLink())
       throw new Error("refusing symlinked serial initiative state file");
   } catch (error) {
     if (error.code !== "ENOENT")
@@ -17173,14 +17747,14 @@ function writePersistedSerialInitiative(root, session) {
     contract: SERIAL_INITIATIVE_STATE_CONTRACT,
     ...session
   };
-  const tmpPath = `${filePath}.${randomUUID10()}.tmp`;
+  const tmpPath = `${filePath}.${randomUUID11()}.tmp`;
   try {
     writeFileSync11(tmpPath, `${JSON.stringify(payload, null, 2)}
 `, { encoding: "utf8", mode: 384 });
-    renameSync4(tmpPath, filePath);
+    renameSync5(tmpPath, filePath);
   } catch (error) {
     try {
-      rmSync11(tmpPath, { force: true });
+      rmSync12(tmpPath, { force: true });
     } catch {}
     throw error;
   }
@@ -17363,6 +17937,44 @@ class HostRuntimeBase {
   async status(taskId, nextScope) {
     return nextScope ? this.project(taskId, nextScope) : projectTaskStatus(this.cwd, taskId);
   }
+  hasTaskRecordOrTombstone(taskId) {
+    return Boolean(readTaskRecordRaw(this.cwd, taskId).record || readTaskTombstone(this.cwd, taskId));
+  }
+  async preflightEnrollmentBlockers(options) {
+    const cwd = this.cwd;
+    if (readBackendClaim(cwd) !== null)
+      return [];
+    const explicitTaskId = options.taskId?.trim() ?? "";
+    const initiativeSlug = options.initiativeSlug?.trim() ?? "";
+    let targetTaskId = explicitTaskId;
+    if (!targetTaskId && initiativeSlug) {
+      try {
+        const slug = normalizeInitiativeSlug(initiativeSlug);
+        const observation = await observeInitiative(cwd, slug);
+        const plan = planSerialInitiativeQueue(cwd, observation, { allowCritical: true });
+        targetTaskId = plan.queue[0]?.task_id ?? plan.halted_at?.task_id ?? "";
+        if (!targetTaskId)
+          return [];
+      } catch (error) {
+        return [error instanceof Error ? error.message : String(error)];
+      }
+    }
+    if (!targetTaskId)
+      return [];
+    if (Boolean(readTaskRecordRaw(cwd, targetTaskId).record || readTaskTombstone(cwd, targetTaskId)))
+      return [];
+    let candidate;
+    try {
+      candidate = readTaskIntent(cwd, targetTaskId);
+    } catch (error) {
+      if (initiativeSlug && !explicitTaskId) {
+        return [error instanceof Error ? error.message : String(error)];
+      }
+      return [];
+    }
+    const classified = classifySingleTaskEnrollmentDirt(cwd, candidate.intent_ref.path, candidate.intent);
+    return classified.all.length > 0 ? [formatEnrollmentDirtMessage(classified)] : [];
+  }
   async project(taskId, nextScope) {
     return projectAssurance(this.cwd, taskId, nextScope ? nextScopeDiffProvider(nextScope) : diffSnapshotOf);
   }
@@ -17472,6 +18084,117 @@ var SUSPENDED_REVIEW_OPERATIONS = new Set(["advance_assurance", "submit_review",
 var MAX_METADATA_BYTES = 256 * 1024;
 var NATIVE_FAILURE_LIMIT = 3;
 var PAUSED_GATE_GUIDANCE = "reply in this session to resume before another native gate";
+function parseJsonObjectText(text) {
+  const trimmed = text.trim();
+  if (!trimmed)
+    return null;
+  const tryObject = (candidate) => {
+    try {
+      const parsed = JSON.parse(candidate);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+  const direct = tryObject(trimmed);
+  if (direct)
+    return direct;
+  const lines = trimmed.split(/\r?\n/);
+  const jsonLineIndex = lines.findIndex((line) => line.trimStart().startsWith("{"));
+  if (jsonLineIndex >= 0) {
+    const fromLine = lines.slice(jsonLineIndex).join(`
+`);
+    const parsed = tryObject(fromLine);
+    if (parsed)
+      return parsed;
+    const lastBrace = fromLine.lastIndexOf("}");
+    if (lastBrace > 0) {
+      const sliced = tryObject(fromLine.slice(0, lastBrace + 1));
+      if (sliced)
+        return sliced;
+    }
+  }
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    return tryObject(trimmed.slice(firstBrace, lastBrace + 1));
+  }
+  return null;
+}
+function parseJsonArrayText(text) {
+  const trimmed = text.trim();
+  if (!trimmed)
+    return null;
+  const tryArray = (candidate) => {
+    try {
+      const parsed = JSON.parse(candidate);
+      return Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+  const direct = tryArray(trimmed);
+  if (direct)
+    return direct;
+  const lines = trimmed.split(/\r?\n/);
+  const arrayLineIndex = lines.findIndex((line) => line.trimStart().startsWith("["));
+  if (arrayLineIndex >= 0) {
+    const fromLine = lines.slice(arrayLineIndex).join(`
+`);
+    const parsed = tryArray(fromLine);
+    if (parsed)
+      return parsed;
+    const lastBracket = fromLine.lastIndexOf("]");
+    if (lastBracket > 0) {
+      const sliced = tryArray(fromLine.slice(0, lastBracket + 1));
+      if (sliced)
+        return sliced;
+    }
+  }
+  return null;
+}
+var MAX_TOOL_RESPONSE_UNWRAP_DEPTH = 3;
+function unwrapContentArray(items, depth) {
+  if (depth >= MAX_TOOL_RESPONSE_UNWRAP_DEPTH)
+    return null;
+  const text = items.filter((item) => {
+    const rec = item;
+    return rec?.type === "text" && typeof rec?.text === "string";
+  }).map((item) => item.text).join("");
+  return text ? parseToolResponsePayload(text, depth + 1) : null;
+}
+function parseToolResponsePayload(raw, depth = 0) {
+  if (depth > MAX_TOOL_RESPONSE_UNWRAP_DEPTH)
+    return null;
+  if (typeof raw === "string") {
+    const lines = raw.trimStart().split(/\r?\n/);
+    const firstJsonLine = lines.find((line) => {
+      const s = line.trimStart();
+      return s.startsWith("{") || s.startsWith("[");
+    });
+    if (firstJsonLine?.trimStart().startsWith("[")) {
+      const arr = parseJsonArrayText(raw);
+      return arr ? unwrapContentArray(arr, depth) : null;
+    }
+    const obj = parseJsonObjectText(raw);
+    if (obj) {
+      return Array.isArray(obj.content) ? unwrapContentArray(obj.content, depth) : obj;
+    }
+    const arr = parseJsonArrayText(raw);
+    return arr ? unwrapContentArray(arr, depth) : null;
+  }
+  if (Array.isArray(raw)) {
+    return unwrapContentArray(raw, depth);
+  }
+  if (raw && typeof raw === "object") {
+    const obj = raw;
+    if (Array.isArray(obj.content)) {
+      return unwrapContentArray(obj.content, depth);
+    }
+    return obj;
+  }
+  return null;
+}
 var blank = () => ({
   state: null,
   sequence: 0,
@@ -17494,9 +18217,9 @@ function drop(host, path, root) {
   if (!ensurePrivateDir(cacheDir(root, host.cache_name)))
     return;
   try {
-    const stat = lstatSync17(path);
+    const stat = lstatSync18(path);
     if (stat.isFile() && ownedByUs(stat))
-      rmSync12(path);
+      rmSync13(path);
   } catch {}
 }
 function readLast(path, dir) {
@@ -17504,7 +18227,7 @@ function readLast(path, dir) {
     throw new Error("continuation directory could not be verified");
   let stat;
   try {
-    stat = lstatSync17(path);
+    stat = lstatSync18(path);
   } catch (error) {
     if (error.code === "ENOENT")
       return null;
@@ -17545,12 +18268,12 @@ function readSessionMetadata(host, root, sessionId) {
 }
 function save(host, sessionId, root, value) {
   const path = statePath(host, sessionId, root);
-  const temporary = `${path}.${randomUUID11()}`;
+  const temporary = `${path}.${randomUUID12()}`;
   if (!appendPrivate(temporary, cacheDir(root, host.cache_name), JSON.stringify(value) + `
 `))
     throw new Error("continuation metadata could not be written");
   try {
-    renameSync5(temporary, path);
+    renameSync6(temporary, path);
   } finally {
     drop(host, temporary, root);
   }
@@ -17585,9 +18308,9 @@ function observeSessionSlot(workspace, outputPath) {
   let realSlotDir;
   try {
     realWorkspace = realpathSync16(workspace);
-    const resolvedOutput = isAbsolute11(outputPath) ? outputPath : resolve21(realWorkspace, outputPath);
+    const resolvedOutput = isAbsolute11(outputPath) ? outputPath : resolve22(realWorkspace, outputPath);
     const slotDir = dirname14(resolvedOutput);
-    if (!lstatSync17(slotDir).isDirectory())
+    if (!lstatSync18(slotDir).isDirectory())
       return "unobserved";
     realSlotDir = realpathSync16(slotDir);
   } catch {
@@ -17598,13 +18321,13 @@ function observeSessionSlot(workspace, outputPath) {
     return "unobserved";
   const resolvedOutput = join25(realSlotDir, basename5(outputPath));
   try {
-    const stat = lstatSync17(resolvedOutput);
+    const stat = lstatSync18(resolvedOutput);
     if (stat.isFile() && stat.size > 0)
       return "returned";
   } catch {}
   const awaitPath = join25(realSlotDir, "session-await.json");
   try {
-    const stat = lstatSync17(awaitPath);
+    const stat = lstatSync18(awaitPath);
     if (stat.isFile())
       return stat.size > 0 ? "returned" : "running";
   } catch {}
@@ -17846,7 +18569,7 @@ async function applyRunContinuationEvent(host, root, session, event) {
     if (decision.action === "settled") {
       const serial = readPersistedSerialInitiative(workspace);
       const nextSlice = serial && !serial.halted && serial.cursor < serial.queue.length ? serial.queue[serial.cursor] : null;
-      if (nextSlice && nextSlice.task_id !== taskId && nextSlice.risk !== "critical") {
+      if (nextSlice && nextSlice.task_id !== taskId) {
         drop(host, statePath(host, sessionId, root), root);
         return {
           kind: "continue",
@@ -17886,114 +18609,6 @@ async function applyRunContinuationEvent(host, root, session, event) {
 
 // plugins/immune-brain/runtime/assurance/enrollment_git_base.ts
 import { execFileSync as execFileSync18, spawnSync as spawnSync8 } from "node:child_process";
-
-// plugins/immune-brain/runtime/kernel/pi_canary_prepare.ts
-import { createHash as createHash27 } from "node:crypto";
-import { spawnSync as spawnSync7 } from "node:child_process";
-import { resolve as resolve22 } from "node:path";
-var SOURCE_PATH = stateDatabasePath();
-var GIT_OBJECT_ID4 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-function readGitHead(root) {
-  const result = spawnSync7("git", ["-C", root, "rev-parse", "--verify", "HEAD^{commit}"], {
-    encoding: "utf8"
-  });
-  const head = typeof result.stdout === "string" ? result.stdout.trim() : "";
-  if (result.status !== 0 || !GIT_OBJECT_ID4.test(head))
-    throw new Error("enrollment requires a committed Git HEAD in the project root");
-  return head.toLowerCase();
-}
-function sha256Hex2(bytes) {
-  return createHash27("sha256").update(bytes).digest("hex");
-}
-function stableStringify2(value) {
-  if (value === null || typeof value !== "object")
-    return JSON.stringify(value);
-  if (Array.isArray(value))
-    return `[${value.map((entry) => stableStringify2(entry)).join(",")}]`;
-  const record = value;
-  return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${stableStringify2(record[key])}`).join(",")}}`;
-}
-function preparePiCanary(root, input) {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(input.task_id))
-    throw new Error("task id must match [A-Za-z0-9][A-Za-z0-9._-]{0,127}");
-  const canonicalRoot = resolve22(root);
-  const statePath = resolve22(canonicalRoot, SOURCE_PATH);
-  let intent = null;
-  if (input.inline_intent) {
-    intent = {
-      path: input.inline_intent.path,
-      revision: input.inline_intent.revision,
-      content_hash: input.inline_intent.content_hash
-    };
-  } else {
-    try {
-      const read = readTaskIntent(canonicalRoot, input.task_id);
-      intent = {
-        path: read.intent_ref.path,
-        revision: read.intent_ref.revision,
-        content_hash: read.content_hash
-      };
-    } catch {
-      intent = null;
-    }
-  }
-  const claim = readBackendClaim(canonicalRoot);
-  const backend = claim ? {
-    present: true,
-    task_id: claim.task_id,
-    lifecycle_status: claim.lifecycle_status
-  } : { present: false, task_id: null, lifecycle_status: null };
-  if (claim && claim.task_id !== input.task_id)
-    throw new Error(`backend claim belongs to task ${claim.task_id}, not ${input.task_id}`);
-  const tombstone = readTaskTombstone(canonicalRoot, input.task_id);
-  const taskTombstone = tombstone ? {
-    present: true,
-    terminal_lifecycle: tombstone.terminal_lifecycle
-  } : { present: false, terminal_lifecycle: null };
-  if (tombstone && claim)
-    throw new Error(`task ${input.task_id} has both an active backend claim and a terminal tombstone`);
-  const current = readTaskRecordRaw(canonicalRoot, input.task_id);
-  const record = current.record ? { present: true, lifecycle: current.record.lifecycle, artifact_state: current.record.artifact_state } : { present: false, lifecycle: null, artifact_state: null };
-  if (claim && !current.record)
-    throw new Error(`backend claim exists for task ${input.task_id} but its TaskRecord v3 is absent`);
-  if (claim && !intent)
-    throw new Error(`backend claim exists for task ${input.task_id} but its intent sidecar is unreadable`);
-  if (current.record && current.record.task_id !== input.task_id)
-    throw new Error(`task record identity is inconsistent for ${input.task_id}`);
-  const state = readWorkspaceStateRaw(canonicalRoot);
-  const workspace = {
-    current_working: state.state.current_working,
-    revision: state.revision
-  };
-  if (claim && state.state.current_working !== claim.task_id)
-    throw new Error(`workspace owner ${state.state.current_working} contradicts backend claim task ${claim.task_id}`);
-  let gitBaseHead = null;
-  let gitError = null;
-  try {
-    gitBaseHead = readGitHead(canonicalRoot);
-  } catch (error) {
-    gitError = error instanceof Error ? error.message : String(error);
-  }
-  const preparation = {
-    contract: "assurance_kernel/pi_canary_preparation/v1",
-    task_id: input.task_id,
-    generated_at: input.now,
-    root_state_path: statePath,
-    intent,
-    backend_claim: backend,
-    task_tombstone: taskTombstone,
-    task_record_v3: record,
-    git_base_head: gitBaseHead,
-    git_error: gitError,
-    workspace,
-    digest: ""
-  };
-  const { generated_at: _observedAt, ...bound } = preparation;
-  preparation.digest = `sha256:${sha256Hex2(stableStringify2(bound))}`;
-  return preparation;
-}
-
-// plugins/immune-brain/runtime/assurance/enrollment_git_base.ts
 function inspectUpstreamDivergence(root) {
   const headCheck = spawnSync8("git", ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], {
     cwd: root,
@@ -18048,286 +18663,10 @@ function deriveAuthorizationOperation(input) {
   return { blocked: "no unique host-derived authorization operation" };
 }
 
-// plugins/immune-brain/runtime/kernel/enrollment.ts
-function classifySingleTaskEnrollmentDirt(root, intentPath, intent) {
-  const binding = inspectSpecBinding(intent);
-  return classifyDirtyWorkspacePaths(root, [intentPath, ...binding.ok && binding.binding ? [binding.binding.active] : []], intent.scope_hint);
-}
-function formatEnrollmentDirtMessage(classified) {
-  const parts = [];
-  if (classified.staged_outside_task.length > 0) {
-    parts.push(`staged_outside_task: ${classified.staged_outside_task.join(", ")} (unstage with \`git reset HEAD -- ${classified.staged_outside_task.join(" ")}\`)`);
-  }
-  if (classified.unstaged_in_scope.length > 0) {
-    parts.push(`unstaged_in_scope: ${classified.unstaged_in_scope.join(", ")} (inspect in-scope working-tree changes or adjust scope_hint before enrolling)`);
-  }
-  const detail = parts.length > 0 ? ` [${parts.join("; ")}]` : "";
-  return `workspace_not_clean: ${classified.all.join(", ")}${detail}`;
-}
-class EnrollmentRehearsalError extends Error {
-  blockers;
-  constructor(blockers) {
-    super(`Kernel enrollment rehearsal failed: ${blockers.join("; ")}`);
-    this.name = "EnrollmentRehearsalError";
-    this.blockers = blockers;
-  }
-}
-function runEnrollmentPreconditionChecks(root, input, capability, registry, mode, beforeLock, onReady) {
-  const blockers = [];
-  let validated = null;
-  try {
-    validated = registry.inspect(capability, input.capability_binding);
-    if (mode === "fail_fast" && validated.task_id !== input.task_id)
-      throw new Error("enrollment capability task mismatch");
-  } catch (error) {
-    if (mode === "fail_fast")
-      throw error;
-    blockers.push(`capability: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  beforeLock(validated);
-  return withKernelStoreLock(root, () => {
-    let current = null;
-    let workspace = null;
-    let intent = null;
-    let gitBaseHead = null;
-    let claimedScopePaths = [];
-    const fail = (report, error) => {
-      if (mode === "fail_fast")
-        throw error instanceof Error ? error : new Error(String(error));
-      blockers.push(report);
-    };
-    const localRun = reconcileKernelAuthority(root, input.task_id);
-    const localTerminal = localRun.state === "terminal_owner" && withKernelRead(root, (db) => readRunRowByTask(db, input.task_id)) !== null;
-    if (localTerminal) {
-      fail("local run is terminal; same-task re-enrollment is forbidden", new Error(`task ${input.task_id} is terminal; same-task re-enrollment is forbidden`));
-    } else {
-      current = readTaskRecordRaw(root, input.task_id);
-      if (current.record)
-        fail("task record already exists", new Error(`task ${input.task_id} already has a TaskRecord`));
-    }
-    workspace = readWorkspaceStateRaw(root);
-    if (workspace.state.current_working !== null)
-      fail(`workspace already owned by ${workspace.state.current_working}`, new Error(`workspace is already owned by ${workspace.state.current_working}`));
-    try {
-      intent = readTaskIntent(root, input.task_id);
-    } catch (error) {
-      fail(`intent: ${error instanceof Error ? error.message : String(error)}`, error);
-    }
-    if (intent) {
-      const binding = inspectSpecBinding(intent.intent);
-      if (!binding.ok)
-        fail(binding.message, new Error(binding.message));
-      if (input.confirmation) {
-        const verdict = verifyEnrollmentConfirmation(root, input.confirmation, {
-          risk: intent.intent.risk,
-          scope_hint: intent.intent.scope_hint
-        });
-        if (!verdict.ok) {
-          const message = `confirmation: ${verdict.reason}`;
-          fail(message, new Error(message));
-        }
-      }
-    }
-    try {
-      gitBaseHead = readGitHead(root);
-    } catch (error) {
-      fail(`git base: ${error instanceof Error ? error.message : String(error)}`, error);
-    }
-    if (intent && gitBaseHead) {
-      try {
-        const binding = inspectSpecBinding(intent.intent);
-        claimedScopePaths = [input.intent_path, ...binding.ok && binding.binding ? [binding.binding.active] : []];
-        const dirty = classifySingleTaskEnrollmentDirt(root, input.intent_path, intent.intent);
-        if (dirty.all.length > 0) {
-          const message = formatEnrollmentDirtMessage(dirty);
-          fail(message, new Error(message));
-        }
-      } catch (error) {
-        fail(`scope: ${error instanceof Error ? error.message : String(error)}`, error);
-      }
-    }
-    const state = {
-      validated,
-      current,
-      workspace,
-      intent,
-      gitBaseHead,
-      claimedScopePaths
-    };
-    return onReady ? onReady(state) : { ...state, blockers };
-  });
-}
-function buildTaskRecordForEnrollment(input, intent, gitBaseHead) {
-  const base = {
-    task_id: input.task_id,
-    intent_snapshot: intent.intent,
-    intent_ref: {
-      path: input.intent_path,
-      content_hash: intent.content_hash
-    },
-    lifecycle: "active",
-    artifact_state: "active",
-    baseline: intent.content_hash,
-    git_base_head: gitBaseHead,
-    attestations: [],
-    findings: [],
-    history: []
-  };
-  if (input.confirmation?.source === "delegated_worktree") {
-    return {
-      contract: TASK_RECORD_CONTRACT_V5,
-      ...base,
-      confirmation_source: "delegated_worktree",
-      authority_source: "delegated_worktree"
-    };
-  }
-  return {
-    contract: TASK_RECORD_CONTRACT_V4,
-    ...base,
-    ...input.confirmation?.source === "external_approval" ? { confirmation_source: "external_approval" } : {}
-  };
-}
-function runEnrollmentRehearsal(root, input, capability, registry) {
-  const preconditions = runEnrollmentPreconditionChecks(root, input, capability, registry, "report", () => {
-    return;
-  });
-  return {
-    rehearsed: true,
-    writes_performed: false,
-    evidence: {
-      contract: "assurance_kernel/enrollment_rehearsal/v1",
-      task_id: input.task_id,
-      outcome: preconditions.blockers.length === 0 ? "ready" : "not_ready",
-      blockers: preconditions.blockers,
-      claimed_scope_paths: preconditions.claimedScopePaths,
-      generated_at: input.now
-    }
-  };
-}
-function enrollmentEventId(taskId, now) {
-  return enrollmentEventIdFor(taskId, now);
-}
-var CANCELLATION_BOUNDARY = Promise.resolve();
-async function enrollTask(root, registry, request) {
-  const { binding, now, checkpoint, confirmation } = request;
-  const capability = registry.issue(binding);
-  const input = {
-    task_id: binding.task_id,
-    intent_path: binding.intent_path,
-    intent_revision: binding.intent_revision,
-    preparation_digest: binding.preparation_digest,
-    capability,
-    capability_binding: binding,
-    ...confirmation ? { confirmation } : {},
-    now
-  };
-  const { eventId, digest } = digestForEnrollment(input);
-  const committed = readCommittedEnrollmentResult(root, input.task_id, eventId, digest);
-  if (committed) {
-    const result = {
-      record: committed.record,
-      backend_claim: committed.claim,
-      workspace: { revision: "", state: committed.workspace }
-    };
-    return checkpoint ? { outcome: "enrolled", result } : result;
-  }
-  const rehearsal = runEnrollmentRehearsal(root, input, capability, registry);
-  if (!rehearsal.rehearsed || rehearsal.evidence.outcome !== "ready")
-    throw new EnrollmentRehearsalError(rehearsal.evidence.blockers);
-  await CANCELLATION_BOUNDARY;
-  if (checkpoint && !checkpoint())
-    return { outcome: "cancelled" };
-  const result = enrollCanaryTask(root, input, registry);
-  return checkpoint ? { outcome: "enrolled", result } : result;
-}
-function digestForEnrollment(input) {
-  const eventId = enrollmentEventId(input.task_id, input.now);
-  return {
-    eventId,
-    digest: enrollmentRequestDigest({
-      task_id: input.task_id,
-      intent_path: input.intent_path,
-      intent_revision: input.intent_revision,
-      intent_content_hash: input.capability_binding.intent_content_hash,
-      preparation_digest: input.preparation_digest,
-      enrollment_event_id: eventId,
-      actor_id: input.capability_binding.actor_id,
-      confirmation_ref: input.capability_binding.confirmation_ref,
-      nonce: input.capability_binding.nonce
-    })
-  };
-}
-function enrollCanaryTask(root, input, registry) {
-  const { eventId, digest } = digestForEnrollment(input);
-  const replayed = readCommittedEnrollmentResult(root, input.task_id, eventId, digest);
-  if (replayed)
-    return {
-      record: replayed.record,
-      backend_claim: replayed.claim,
-      workspace: { revision: "", state: replayed.workspace }
-    };
-  let gitBaseHead = null;
-  return runEnrollmentPreconditionChecks(root, input, input.capability, registry, "fail_fast", () => {
-    const recomputed = preparePiCanary(root, { task_id: input.task_id, now: input.now });
-    if (recomputed.digest !== input.preparation_digest)
-      throw new Error("enrollment preparation digest mismatch");
-    gitBaseHead = recomputed.git_base_head;
-    if (!gitBaseHead)
-      throw new Error(recomputed.git_error ?? "enrollment requires a committed Git HEAD");
-  }, (checks) => {
-    if (!checks.validated || !checks.intent || !checks.workspace || !checks.current)
-      throw new Error("enrollment precondition state incomplete");
-    const locked = preparePiCanary(root, { task_id: input.task_id, now: input.now });
-    if (locked.digest !== input.preparation_digest)
-      throw new Error("enrollment preparation digest mismatch");
-    if (checks.intent.intent.revision !== input.intent_revision)
-      throw new Error("intent revision mismatch");
-    if (checks.intent.content_hash !== checks.validated.intent_content_hash)
-      throw new Error("intent content hash mismatch");
-    if (checks.gitBaseHead !== gitBaseHead)
-      throw new Error("Git HEAD moved after the enrollment confirmation");
-    registry.consume(input.capability, input.capability_binding);
-    if (!gitBaseHead)
-      throw new Error("enrollment requires a committed Git HEAD");
-    const record = buildTaskRecordForEnrollment(input, checks.intent, gitBaseHead);
-    const nextWorkspace = {
-      ...checks.workspace.state,
-      current_working: input.task_id
-    };
-    const claim = {
-      contract: "assurance_kernel/backend_claim/v2",
-      backend: "kernel",
-      task_id: input.task_id,
-      intent_revision: input.intent_revision,
-      intent_content_hash: checks.intent.content_hash,
-      enrollment_event_id: eventId,
-      lifecycle_status: "active",
-      created_at: input.now,
-      updated_at: input.now
-    };
-    const mutation = commitEnrollmentLocked(root, input.task_id, {
-      contract: "assurance_kernel/workspace_transaction/v2",
-      task_id: input.task_id,
-      expected_record_hash: checks.current.revision,
-      next_record_content: `${JSON.stringify(record, null, 2)}
-`,
-      expected_workspace_hash: checks.workspace.revision,
-      next_workspace_content: `${JSON.stringify(nextWorkspace, null, 2)}
-`
-    }, claim, digest);
-    writeEnrollmentBaseline(root, checks.claimedScopePaths, true);
-    return {
-      record: mutation.record,
-      backend_claim: claim,
-      workspace: { revision: "", state: mutation.workspace }
-    };
-  });
-}
-
 // plugins/immune-brain/runtime/host-core/runtime.ts
 import { execFileSync as execFileSync19 } from "node:child_process";
-import { randomUUID as randomUUID12 } from "node:crypto";
-import { closeSync as closeSync10, existsSync as existsSync15, fsyncSync as fsyncSync4, mkdirSync as mkdirSync10, openSync as openSync10, readFileSync as readFileSync20, realpathSync as realpathSync17, renameSync as renameSync6, rmSync as rmSync13, writeFileSync as writeFileSync12 } from "node:fs";
+import { randomUUID as randomUUID13 } from "node:crypto";
+import { closeSync as closeSync10, existsSync as existsSync15, fsyncSync as fsyncSync4, mkdirSync as mkdirSync10, openSync as openSync10, readFileSync as readFileSync20, realpathSync as realpathSync17, renameSync as renameSync7, rmSync as rmSync14, writeFileSync as writeFileSync12 } from "node:fs";
 import { dirname as dirname15, join as join26, resolve as resolve23 } from "node:path";
 class HostRuntime extends HostRuntimeBase {
   gateWaitListener;
@@ -18422,7 +18761,7 @@ ${divergence.notice}` : base;
     let tmpPath = null;
     if (!this.previewing) {
       mkdirSync10(dirname15(localIntentPath), { recursive: true });
-      tmpPath = resolve23(dirname15(localIntentPath), `.${taskId}.${randomUUID12()}.intent.tmp`);
+      tmpPath = resolve23(dirname15(localIntentPath), `.${taskId}.${randomUUID13()}.intent.tmp`);
       const fd = openSync10(tmpPath, "wx", 384);
       try {
         writeFileSync12(fd, serialized, "utf8");
@@ -18445,7 +18784,7 @@ ${divergence.notice}` : base;
     if (existsSync15(staged.targetPath)) {
       throw new EnrollmentRehearsalError([`inline intent destination already exists: ${staged.relativePath}`]);
     }
-    renameSync6(staged.tmpPath, staged.targetPath);
+    renameSync7(staged.tmpPath, staged.targetPath);
     staged.tmpPath = null;
     return true;
   }
@@ -18454,13 +18793,13 @@ ${divergence.notice}` : base;
       return;
     if (staged.tmpPath) {
       try {
-        rmSync13(staged.tmpPath, { force: true });
+        rmSync14(staged.tmpPath, { force: true });
       } catch {}
       staged.tmpPath = null;
     }
     if (removePromoted && promoted) {
       try {
-        rmSync13(staged.targetPath, { force: true });
+        rmSync14(staged.targetPath, { force: true });
       } catch {}
     }
   }
@@ -18498,6 +18837,8 @@ ${divergence.notice}` : base;
     const now = new Date().toISOString();
     const delegation = readWorktreeDelegation(this.cwd);
     const delegated = delegation?.unattended === true;
+    const entryAuthorized = Boolean(meta.entryToken);
+    const allowCritical = delegated || entryAuthorized;
     const stagedInline = this.prepareInlineLocalIntent(taskId, meta.inlineIntent);
     let promotedInline = false;
     try {
@@ -18517,6 +18858,13 @@ ${divergence.notice}` : base;
             "serial_initiative_delegation_revoked: delegated worktree lease is no longer active; re-enroll with interactive authority"
           ]);
         }
+        if (existing && !delegated && !entryAuthorized && existing.request_id.startsWith(ENTRY_TOKEN_REQUEST_PREFIX)) {
+          this.serialInitiative = null;
+          this.persistSerialInitiative();
+          throw new EnrollmentRehearsalError([
+            "serial_initiative_entry_revoked: live drive entry token is no longer active; re-enter /drive to continue"
+          ]);
+        }
         if (existing && (existing.initiative_id !== slug || existing.workspace !== workspace)) {
           throw new EnrollmentRehearsalError([
             `serial_initiative_conflict: active serial session owns ${existing.initiative_id}; halt or finish it before starting ${slug}`
@@ -18530,7 +18878,7 @@ ${divergence.notice}` : base;
             ]);
           }
           const preflight = this.preflightSliceEnrollment(taskId, now, stagedInline);
-          if (preflight.projectedRisk === "critical" && !delegated) {
+          if (preflight.projectedRisk === "critical" && !allowCritical) {
             existing.halted = {
               reason: "critical_slice",
               task_id: taskId,
@@ -18572,7 +18920,7 @@ ${divergence.notice}` : base;
           };
         }
         const observation = await observeInitiative(this.cwd, slug);
-        const plan = planSerialInitiativeQueue(this.cwd, observation, { allowCritical: delegated });
+        const plan = planSerialInitiativeQueue(this.cwd, observation, { allowCritical });
         const untrackedRefusal = this.untrackedIntentRefusal(plan);
         if (untrackedRefusal)
           return untrackedRefusal;
@@ -18582,14 +18930,14 @@ ${divergence.notice}` : base;
               `critical_slice_requires_human: critical Slice ${plan.halted_at.slice_id} (${plan.halted_at.task_id}) requires explicit single-task human confirmation`
             ]);
           }
-          throw new EnrollmentRehearsalError([plan.halted_at?.reason ?? `Initiative ${slug} has no enrollable non-critical Slice`]);
+          throw new EnrollmentRehearsalError([plan.halted_at?.reason ?? `Initiative ${slug} has no enrollable Slice`]);
         }
         const first = plan.queue[0];
         if (first.task_id !== taskId) {
           throw new EnrollmentRehearsalError([`serial_initiative_order_mismatch: expected ${first.task_id}, got ${taskId}`]);
         }
         const preflight = this.preflightSliceEnrollment(taskId, now, stagedInline);
-        if (preflight.projectedRisk === "critical" && !delegated) {
+        if (preflight.projectedRisk === "critical" && !allowCritical) {
           throw new EnrollmentRehearsalError([
             `critical_slice_requires_human: critical Slice ${first.slice_id} (${taskId}) requires explicit single-task human confirmation`
           ]);
@@ -18601,6 +18949,22 @@ ${divergence.notice}` : base;
             return null;
           gateRequestId = `delegated_worktree:${delegation.lease_id}`;
           gateConfirmationRef = `delegated_worktree:${delegation.lease_id}`;
+        } else if (entryAuthorized && meta.entryToken) {
+          if (this.previewing)
+            return null;
+          gateRequestId = entryTokenRequestId(meta.entryToken);
+          gateConfirmationRef = this.profile.confirmationRef({
+            connectionId: meta.sessionId,
+            toolCallId: meta.toolCallId,
+            requestId: gateRequestId,
+            operation: "enroll",
+            taskId,
+            initiativeSlug: plan.initiative_id,
+            intentRevision: preflight.preparation.intent.revision,
+            intentContentHash: preflight.preparation.intent.content_hash,
+            bindingDigest: preflight.preparation.digest,
+            planDigest: plan.plan_digest
+          });
         } else {
           this.emitGateWaitNotice("enroll", taskId);
           const gate = await this.gate("enroll", { ...meta, taskId, initiativeSlug: plan.initiative_id }, {
@@ -18715,8 +19079,10 @@ ${divergence.notice}` : base;
     }
     const delegation = readWorktreeDelegation(this.cwd);
     const delegated = delegation?.unattended === true;
+    const entryAuthorized = Boolean(meta.entryToken);
+    const allowCritical = delegated || entryAuthorized;
     const observation = callbacks.readInitiative ? await callbacks.readInitiative(this.cwd, slug) : await observeInitiative(this.cwd, slug);
-    const plan = planSerialInitiativeQueue(this.cwd, observation, { allowCritical: delegated });
+    const plan = planSerialInitiativeQueue(this.cwd, observation, { allowCritical });
     const remainingFrom = (completedIds) => plan.ordered.filter((item) => item.status !== "already_settled" && !completedIds.has(item.task_id));
     const untrackedRefusal = this.untrackedIntentRefusal(plan);
     if (untrackedRefusal)
@@ -18790,6 +19156,20 @@ ${divergence.notice}` : base;
     if (delegated && delegation) {
       serialRequestId = `delegated_worktree:${delegation.lease_id}`;
       serialConfirmationRef = `delegated_worktree:${delegation.lease_id}`;
+    } else if (entryAuthorized && meta.entryToken) {
+      serialRequestId = entryTokenRequestId(meta.entryToken);
+      serialConfirmationRef = this.profile.confirmationRef({
+        connectionId: meta.sessionId,
+        toolCallId: meta.toolCallId,
+        requestId: serialRequestId,
+        operation: "enroll",
+        taskId: firstSlice.task_id,
+        initiativeSlug: plan.initiative_id,
+        intentRevision: firstPreflight.preparation.intent.revision,
+        intentContentHash: firstPreflight.preparation.intent.content_hash,
+        bindingDigest: firstPreflight.preparation.digest,
+        planDigest: plan.plan_digest
+      });
     } else {
       const gate = await this.gate("enroll", { ...meta, taskId: firstSlice.task_id, initiativeSlug: plan.initiative_id }, {
         risk: firstPreflight.projectedRisk,
@@ -19208,9 +19588,8 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
       if (next)
         return next.task_id;
     }
-    const delegated = readWorktreeDelegation(this.cwd)?.unattended === true;
     const observation = await observeInitiative(this.cwd, slug);
-    const plan = planSerialInitiativeQueue(this.cwd, observation, { allowCritical: delegated });
+    const plan = planSerialInitiativeQueue(this.cwd, observation, { allowCritical: true });
     if (plan.queue.length === 0) {
       if (plan.halted_at?.status === "critical_stop") {
         throw new EnrollmentRehearsalError([
@@ -19622,37 +20001,7 @@ function parseImmuneBrainTool(toolName, args) {
   return null;
 }
 function parseToolResponse(raw) {
-  let value = raw;
-  if (typeof value === "string") {
-    try {
-      value = JSON.parse(value);
-    } catch {
-      return null;
-    }
-  }
-  if (Array.isArray(value)) {
-    const text = value.filter((item) => item?.type === "text" && typeof item?.text === "string").map((item) => item.text).join("");
-    try {
-      return JSON.parse(text);
-    } catch {
-      return null;
-    }
-  }
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    const obj = value;
-    if (Array.isArray(obj.content)) {
-      const text = obj.content.filter((item) => item?.type === "text" && typeof item?.text === "string").map((item) => item.text).join("");
-      try {
-        const inner = JSON.parse(text);
-        if (inner && typeof inner === "object" && !Array.isArray(inner))
-          return inner;
-      } catch {
-        return null;
-      }
-    }
-    return obj;
-  }
-  return null;
+  return parseToolResponsePayload(raw);
 }
 async function antigravityRunContinuationPreToolUse(payload, root = tmpdir6()) {
   if (!payload.conversationId)
@@ -19717,6 +20066,8 @@ async function antigravityRunContinuationPostToolUse(payload, root = tmpdir6()) 
 }
 async function antigravityRunContinuationHook(payload, root = tmpdir6()) {
   if (!payload.conversationId)
+    return {};
+  if (payload.fullyIdle === false)
     return {};
   let workspace;
   try {
@@ -19908,7 +20259,7 @@ function readPhaseEntryState(sessionId, root = tmpdir7()) {
     return null;
   const path = entryLogPath(sessionId, root);
   try {
-    lstatSync18(path);
+    lstatSync19(path);
   } catch (error) {
     return error.code === "ENOENT" ? NO_PHASE_ENTRY : null;
   }
@@ -19961,7 +20312,7 @@ function recordPhaseEntryPrompt(conversationId, prompt, cwd, locations = {}) {
       workspace = realpathSync19(cwd);
     } catch {}
   }
-  const line = phaseEntryLogLine(entry, workspace ? { token: randomUUID13(), workspace } : undefined);
+  const line = phaseEntryLogLine(entry, workspace ? { token: randomUUID14(), workspace } : undefined);
   return appendPhaseEntry(conversationId, line, storeRoot);
 }
 function consumePhaseAdmission(toolCallId, operation, root = tmpdir7()) {
@@ -19992,7 +20343,7 @@ function consumePhaseAdmission(toolCallId, operation, root = tmpdir7()) {
   }
 }
 function writeConfirmationGrant(conversation, stepIdx, admissionId, workspace, input, root, choices = {}) {
-  const baseRequestId = `antigravity-hook:${conversation}:${stepIdx}:${randomUUID13()}`;
+  const baseRequestId = `antigravity-hook:${conversation}:${stepIdx}:${randomUUID14()}`;
   const requestId = choices.allowRuleMatched ? `${ALLOW_RULE_REQUEST_PREFIX}${baseRequestId}` : baseRequestId;
   const grant = {
     request_id: requestId,

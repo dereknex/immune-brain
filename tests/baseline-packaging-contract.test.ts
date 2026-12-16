@@ -196,9 +196,8 @@ describe("immune-brain BASELINE packaging contract", () => {
 
     const baselineFlat = rootBaseline.replace(/\s+/g, " ")
     for (const phrase of [
-      "Across Antigravity, Claude Code, and Pi, an active `/drive <Initiative>` entry authorizes serial execution of all ready Slices (`routine`, `material`, and `critical`)",
-      "without secondary per-Slice popups or a `critical_slice` halt",
-      "zero-write `status` preflight before code exploration or authoring",
+      "Across Antigravity, Claude Code, and Pi, an active `/drive <Initiative>` entry authorizes serial execution of all ready Slices (`routine`, `material`, and `critical`) directly through `enroll` with `initiative_slug` — skipping upfront and per-Slice native confirmation popups and without a `critical_slice` halt",
+      "runs a zero-write `status` preflight before code exploration or authoring (passing `initiative_slug` for `/drive <Initiative>`, `task_id` for a single task, or omitting both when resuming, and halting if `enrollment_blockers` is non-empty)",
       "pre-existing non-conflicting staged or unstaged files outside `scope_hint`, including Initiative planning drafts, remain untouched and do not block Enrollment",
       "single-step `run_command` with reactive waits instead of redundant `schedule` polling timers",
       "rely on `submit_review` / `submit_verification` auto-stop (`session_stopped: true`, running `stop_command` only when returned as fallback)",
@@ -211,19 +210,22 @@ describe("immune-brain BASELINE packaging contract", () => {
     const repoDriveSkill = read(resolve(REPO_ROOT, "skills/drive/SKILL.md"))
     expect(repoDriveSkill).toBe(pluginDriveSkill)
     const skillFlat = pluginDriveSkill.replace(/\s+/g, " ")
-    expect(skillFlat).toContain("zero-write `status` Kernel tool first")
+    expect(skillFlat).toContain("zero-write `status` Kernel tool first (pass `initiative_slug` for `/drive <Initiative>`, `task_id` for a single task, or omit both to inspect the active workspace)")
+    expect(skillFlat).toContain("non-empty `enrollment_blockers` fail closed immediately before code exploration or authoring")
     expect(skillFlat).toContain("skip redundant pre-enrollment exploration")
     expect(skillFlat).toContain("execute all ready Slices (`routine`, `material`, and `critical`)")
-    expect(skillFlat).toContain("no secondary popups and no `critical_slice` halt")
+    expect(skillFlat).toContain("no upfront/secondary popups and no `critical_slice` halt")
     expect(skillFlat).toContain("tolerating pre-existing non-conflicting staged or unstaged files outside `scope_hint`")
 
     const driveFlat = read(resolve(DIST_DIR, "drive.md")).replace(/\s+/g, " ")
     for (const phrase of [
-      "zero-write `status` projection first",
+      "zero-write `status` projection first (pass `initiative_slug` for `/drive <Initiative>`, `task_id` for a single-task entry, or omit both to inspect the active workspace task)",
+      "inspect `claim`, `TaskIntent`, `TaskRecord`, and `enrollment_blockers`",
+      "run zero-write `status` preflight with `initiative_slug` (halt immediately if `enrollment_blockers` is non-empty before code exploration or enrollment)",
       "skip redundant pre-enrollment exploration",
       "across Pi, Claude Code, and Antigravity",
       "queue all unblocked Slices (`routine`, `material`, and `critical`",
-      "with zero secondary per-Slice confirmation popups and zero `critical_slice` halts",
+      "entry-authorized without upfront or per-Slice confirmation popups and with zero `critical_slice` halts",
       "prefer `run_command` when present",
       "automatically stop the supervised session and return `session_stopped: true`",
       "run `stop_command` with the same handle only when the consuming result explicitly returns a fallback `stop_command`",
@@ -239,9 +241,9 @@ describe("immune-brain BASELINE packaging contract", () => {
 
     const guideFlat = read(resolve(REPO_ROOT, "plugins/immune-brain/USER_GUIDE.md")).replace(/\s+/g, " ")
     for (const phrase of [
-      "zero-write `status` 完成 preflight",
+      "zero-write `status` 完成 preflight（单任务传 `task_id`、`/drive <Initiative>` 传 `initiative_slug` 以检测 `enrollment_blockers`",
       "跳过冗余 pre-enrollment 探索",
-      "连续授权包括 `routine`、`material` 与 `critical` 在内的就绪 Slice，无二次弹窗或 `critical_slice` 中断",
+      "活动入口直接授权包括 `routine`、`material` 与 `critical` 在内的就绪 Slice，无前置/二次弹窗或 `critical_slice` 中断",
       "单步 `review_session.run_command`",
       "session_stopped: true",
       "不设冗余 `schedule` 轮询定时器",

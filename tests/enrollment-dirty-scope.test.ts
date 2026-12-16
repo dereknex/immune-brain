@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -245,6 +245,58 @@ describe("ADR 0044 baseline dirt coexistence (V12-S1-A1)", () => {
 			expect(() => captureGitTaskRevisionSnapshot(root, SCOPE, baseHead, TASK)).toThrow(/baseline_dirt_modified: .*out-link/);
 			expect(() => captureGitTaskRevisionSnapshot(root, ["../outside"], baseHead, TASK)).toThrow(/not a canonical project-relative path/);
 		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
+
+	test("fails closed on edited/re-staged baseline docs/plans notes, index-only/mode-only baseline staged drift, and rollback before authority publish on unsupported 160000 index entry", () => {
+		// 1. Baseline-staged non-intent docs/plans/* (Blocking #1) & index-only/mode-only drift (Advisory)
+		const root = repo();
+		try {
+			const baseHead = git(root, ["rev-parse", "HEAD"]);
+			writeFileSync(join(root, "docs", "plans", "notes.md"), "baseline notes\n");
+			writeFileSync(join(root, "outside.ts"), "export const outside = 'staged-v1';\n");
+			git(root, ["add", "docs/plans/notes.md", "outside.ts"]);
+			const { registry, input } = enroll(root);
+			enrollCanaryTask(root, input, registry);
+
+			// Unmodified baseline-staged docs/plans/notes.md stays excluded from delivery.
+			writeFileSync(join(root, "src", "task.ts"), "export const task = 1;\n");
+			git(root, ["add", "src/task.ts"]);
+			expect(Object.keys(captureGitTaskSnapshot(root, SCOPE, TASK).staged_files)).toEqual(["src/task.ts"]);
+
+			// Changing only mode of baseline-staged outside.ts (identical worktree bytes) fails closed.
+			git(root, ["update-index", "--chmod=+x", "outside.ts"]);
+			expect(() => captureGitTaskRevisionSnapshot(root, SCOPE, baseHead, TASK)).toThrow(/baseline_dirt_modified: .*outside\.ts/);
+			git(root, ["update-index", "--chmod=-x", "outside.ts"]);
+
+			// Changing only index blob OID of baseline-staged outside.ts while keeping worktree bytes equal fails closed.
+			const altBlob = execFileSync("git", ["hash-object", "-w", "--stdin"], {
+				cwd: root,
+				input: "other staged bytes\n",
+				encoding: "utf8",
+			}).trim();
+			git(root, ["update-index", "--cacheinfo", `100644,${altBlob},outside.ts`]);
+			expect(() => captureGitTaskRevisionSnapshot(root, SCOPE, baseHead, TASK)).toThrow(/baseline_dirt_modified: .*outside\.ts/);
+
+			// Restore outside.ts index to match worktree, then edit and re-stage docs/plans/notes.md -> must fail closed, never enter delivery.
+			git(root, ["add", "outside.ts"]);
+			writeFileSync(join(root, "docs", "plans", "notes.md"), "modified notes\n");
+			git(root, ["add", "docs/plans/notes.md"]);
+			expect(() => captureGitTaskSnapshot(root, SCOPE, TASK)).toThrow(/baseline_dirt_modified: .*docs\/plans\/notes\.md/);
+			expect(() => captureGitTaskRevisionSnapshot(root, SCOPE, baseHead, TASK)).toThrow(/baseline_dirt_modified: .*docs\/plans\/notes\.md/);
+		} finally { rmSync(root, { recursive: true, force: true }); }
+
+		// 2. Unsupported 160000 submodule/gitlink index entry rejects BEFORE consuming capability or committing enrollment (Blocking #2).
+		const subRoot = repo();
+		try {
+			const baseHead = git(subRoot, ["rev-parse", "HEAD"]);
+			git(subRoot, ["update-index", "--add", "--cacheinfo", `160000,${baseHead},submod`]);
+			const { registry, capability, input } = enroll(subRoot);
+			expect(() => enrollCanaryTask(subRoot, input, registry)).toThrow(/unsupported mode 160000/);
+			expect(readBackendClaim(subRoot)).toBeNull();
+			expect(readTaskRecordRaw(subRoot, TASK).record).toBeNull();
+			expect(registry.isConsumed(capability)).toBe(false);
+			expect(existsSync(join(subRoot, ".imm/state/enrollment-baseline.json"))).toBe(false);
+		} finally { rmSync(subRoot, { recursive: true, force: true }); }
 	});
 
 	test("fails closed with baseline_dirt_modified when baseline dirt is modified, deleted, or staged mid-task", () => {

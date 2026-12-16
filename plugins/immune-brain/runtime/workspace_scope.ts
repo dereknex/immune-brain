@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
 	existsSync,
 	lstatSync,
@@ -7,6 +7,8 @@ import {
 	readFileSync,
 	readlinkSync,
 	realpathSync,
+	renameSync,
+	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -108,7 +110,7 @@ function assertBaselineDirtUntouched(
 		...Object.keys(baseline.staged_files ?? {}),
 	]);
 	const modified = [...trackedBaselinePaths]
-		.filter((path) => !isNonDeliveryPath(path) && !isOwnPlanningSidecar(path, taskId) && !isPlanningNoise(path, taskId))
+		.filter((path) => !isNonDeliveryPath(path) && !isOwnPlanningSidecar(path, taskId))
 		.filter((path) => {
 			if (baseline.staged_files && Object.prototype.hasOwnProperty.call(baseline.staged_files, path)) {
 				return !staged.has(path) || !isUnchangedBaselineStaged(root, path, baseline);
@@ -151,21 +153,87 @@ function enrollmentBaselinePath(root: string): string {
 }
 
 /**
- * Records the dirt that predates the task. `claimedPaths` are the in-scope
- * paths the confirmed Enrollment gate listed: they are left out, so later
- * snapshots treat them as task work instead of withholding them.
+ * Captures the pre-Enrollment workspace snapshot and strips `claimedPaths` so
+ * task-owned changes are tracked as delivery instead of withheld as baseline dirt.
  */
-export function writeEnrollmentBaseline(root: string, claimedPaths: readonly string[] = [], wholeWorkspaceDelivery = false): void {
+export function prepareEnrollmentBaseline(
+	root: string,
+	claimedPaths: readonly string[] = [],
+	wholeWorkspaceDelivery = false,
+): GitWorkspaceSnapshot | null {
 	const snapshot = captureGitWorkspaceSnapshot(root);
-	if (!snapshot) return;
+	if (!snapshot) return null;
 	if (wholeWorkspaceDelivery) snapshot.whole_workspace_delivery = true;
 	for (const path of claimedPaths) {
 		delete snapshot.dirty_files[path];
 		if (snapshot.staged_files) delete snapshot.staged_files[path];
 	}
-	const path = enrollmentBaselinePath(root);
+	return snapshot;
+}
+
+function writeBaselineFileAtomically(path: string, content: string): void {
 	mkdirSync(dirname(path), { recursive: true });
-	writeFileSync(path, `${JSON.stringify(snapshot)}\n`);
+	try {
+		if (lstatSync(path).isSymbolicLink()) {
+			throw new Error(`refusing symlinked enrollment baseline path: ${path}`);
+		}
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	const tmpPath = `${path}.${randomUUID()}.tmp`;
+	try {
+		writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+		renameSync(tmpPath, path);
+	} catch (error) {
+		try {
+			rmSync(tmpPath, { force: true });
+		} catch {
+			// best-effort cleanup
+		}
+		throw error;
+	}
+}
+
+export function persistEnrollmentBaseline(
+	root: string,
+	snapshot: GitWorkspaceSnapshot,
+): { previous: string | null } {
+	const path = enrollmentBaselinePath(root);
+	let previous: string | null = null;
+	try {
+		if (lstatSync(path).isSymbolicLink()) {
+			throw new Error(`refusing symlinked enrollment baseline path: ${path}`);
+		}
+		previous = readFileSync(path, "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	writeBaselineFileAtomically(path, `${JSON.stringify(snapshot)}\n`);
+	return { previous };
+}
+
+export function restoreEnrollmentBaseline(root: string, previous: string | null): void {
+	const path = enrollmentBaselinePath(root);
+	try {
+		if (previous !== null) {
+			writeBaselineFileAtomically(path, previous);
+		} else {
+			rmSync(path, { force: true });
+		}
+	} catch {
+		// best-effort rollback after failed authority commit
+	}
+}
+
+/**
+ * Records the dirt that predates the task. `claimedPaths` are the in-scope
+ * paths the confirmed Enrollment gate listed: they are left out, so later
+ * snapshots treat them as task work instead of withholding them.
+ */
+export function writeEnrollmentBaseline(root: string, claimedPaths: readonly string[] = [], wholeWorkspaceDelivery = false): void {
+	const snapshot = prepareEnrollmentBaseline(root, claimedPaths, wholeWorkspaceDelivery);
+	if (!snapshot) return;
+	persistEnrollmentBaseline(root, snapshot);
 }
 
 function readEnrollmentBaseline(root: string): GitWorkspaceSnapshot | null {

@@ -223,14 +223,15 @@ continue through Kernel `revise_intent` authority and are not a Planner
 overwrite path.
 
 After authoring, inspect ownership and stage only the exact Planner-produced
-Spec and TaskIntent paths before validation and handoff. For a multi-Slice
-Initiative, do **not** leave un-enrolled sibling drafts staged in the Git index
-before single-task Enrollment: any staged path outside the enrolling task's own
-TaskIntent and bound Spec fails Enrollment with `staged_outside_task` (commit the
-planning baseline first or unstage sibling drafts). Do not hand routine
-Planner-owned staging to the user. This grants no commit, push, broad staging,
-or authority over pre-existing user changes; a mixed-change ownership conflict
-stops only the affected handoff.
+Spec, Initiative carrier, and TaskIntent paths before validation and handoff.
+For a multi-Slice Initiative, staged Initiative manifests and sibling
+`docs/plans/*.intent.json` drafts outside an enrolling Slice's `scope_hint` do
+not block `/drive <Initiative>` or single-task Enrollment: non-conflicting
+staged baseline paths stay untouched in the Git index until their own Slice
+settles or the user commits them, while only overlapping in-scope dirty paths
+block Enrollment. Do not hand routine Planner-owned staging to the user. This
+grants no commit, push, broad staging, or authority over pre-existing user
+changes; a mixed-change ownership conflict stops only the affected handoff.
 
 Before authoring a TaskIntent that adds a field or verdict branch to a state
 machine, enumerate every consumer of that value and of the version gates around

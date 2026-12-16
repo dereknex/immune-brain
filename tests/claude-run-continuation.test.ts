@@ -461,11 +461,20 @@ describe("Claude run continuation", () => {
 			await h.hook({
 				hook_event_name: "PostToolUse",
 				...advCall,
+				tool_response: JSON.stringify({
+					content: [{ type: "text", text: `Duration: 12s\n${JSON.stringify({ state: "review_ready", review_session: { output_path: outputPath } })}\n` }],
+				}),
+			});
+			writeFileSync(join(slotDir, "session-await.json"), "");
+			expect(await h.stop()).toBeNull();
+			await h.hook({ hook_event_name: "PreToolUse", ...advCall });
+			await h.hook({
+				hook_event_name: "PostToolUse",
+				...advCall,
 				tool_response: {
 					content: [{ type: "text", text: `Duration: 12s\n${JSON.stringify({ state: "review_ready", review_session: { output_path: outputPath } })}\n` }],
 				},
 			});
-			writeFileSync(join(slotDir, "session-await.json"), "");
 			expect(await h.stop()).toBeNull();
 			writeFileSync(join(slotDir, "session-await.json"), '{"ok":true,"state":"done"}\n');
 			const afterAwait = JSON.parse((await h.stop())!);

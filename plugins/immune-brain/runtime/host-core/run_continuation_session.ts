@@ -72,28 +72,80 @@ function parseJsonObjectText(text: string): Record<string, unknown> | null {
 	return null;
 }
 
+function parseJsonArrayText(text: string): unknown[] | null {
+	const trimmed = text.trim();
+	if (!trimmed) return null;
+	const tryArray = (candidate: string): unknown[] | null => {
+		try {
+			const parsed = JSON.parse(candidate);
+			return Array.isArray(parsed) ? parsed : null;
+		} catch {
+			return null;
+		}
+	};
+	const direct = tryArray(trimmed);
+	if (direct) return direct;
+	const lines = trimmed.split(/\r?\n/);
+	const arrayLineIndex = lines.findIndex((line) => line.trimStart().startsWith("["));
+	if (arrayLineIndex >= 0) {
+		const fromLine = lines.slice(arrayLineIndex).join("\n");
+		const parsed = tryArray(fromLine);
+		if (parsed) return parsed;
+		const lastBracket = fromLine.lastIndexOf("]");
+		if (lastBracket > 0) {
+			const sliced = tryArray(fromLine.slice(0, lastBracket + 1));
+			if (sliced) return sliced;
+		}
+	}
+	return null;
+}
+
+const MAX_TOOL_RESPONSE_UNWRAP_DEPTH = 3;
+
+function unwrapContentArray(items: unknown[], depth: number): Record<string, unknown> | null {
+	if (depth >= MAX_TOOL_RESPONSE_UNWRAP_DEPTH) return null;
+	const text = items
+		.filter((item) => {
+			const rec = item as { type?: unknown; text?: unknown } | null;
+			return rec?.type === "text" && typeof rec?.text === "string";
+		})
+		.map((item) => (item as { text: string }).text)
+		.join("");
+	return text ? parseToolResponsePayload(text, depth + 1) : null;
+}
+
 /**
  * Shared Host tool-response parser across Antigravity, Claude Code, and Pi:
  * extracts one plain JSON object from raw objects, MCP `{ content }` wrappers,
- * text arrays, JSON strings, or metadata-prefixed tool outputs.
+ * text arrays, JSON strings (including stringified wrappers/arrays), or
+ * metadata-prefixed tool outputs.
  */
-export function parseToolResponsePayload(raw: unknown): Record<string, unknown> | null {
-	if (typeof raw === "string") return parseJsonObjectText(raw);
+export function parseToolResponsePayload(raw: unknown, depth = 0): Record<string, unknown> | null {
+	if (depth > MAX_TOOL_RESPONSE_UNWRAP_DEPTH) return null;
+	if (typeof raw === "string") {
+		const lines = raw.trimStart().split(/\r?\n/);
+		const firstJsonLine = lines.find((line) => {
+			const s = line.trimStart();
+			return s.startsWith("{") || s.startsWith("[");
+		});
+		if (firstJsonLine?.trimStart().startsWith("[")) {
+			const arr = parseJsonArrayText(raw);
+			return arr ? unwrapContentArray(arr, depth) : null;
+		}
+		const obj = parseJsonObjectText(raw);
+		if (obj) {
+			return Array.isArray(obj.content) ? unwrapContentArray(obj.content, depth) : obj;
+		}
+		const arr = parseJsonArrayText(raw);
+		return arr ? unwrapContentArray(arr, depth) : null;
+	}
 	if (Array.isArray(raw)) {
-		const text = raw
-			.filter((item) => item?.type === "text" && typeof item?.text === "string")
-			.map((item) => item.text as string)
-			.join("");
-		return parseJsonObjectText(text);
+		return unwrapContentArray(raw, depth);
 	}
 	if (raw && typeof raw === "object") {
 		const obj = raw as Record<string, unknown>;
 		if (Array.isArray(obj.content)) {
-			const text = obj.content
-				.filter((item) => item?.type === "text" && typeof item?.text === "string")
-				.map((item) => item.text as string)
-				.join("");
-			return parseJsonObjectText(text);
+			return unwrapContentArray(obj.content, depth);
 		}
 		return obj;
 	}

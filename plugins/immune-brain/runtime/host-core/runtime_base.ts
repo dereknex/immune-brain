@@ -491,15 +491,16 @@ export abstract class HostRuntimeBase {
 	 * Surfaces exact in-scope dirt blockers before code exploration without mutating `.imm/state/`.
 	 */
 	async preflightEnrollmentBlockers(options: { taskId?: string; initiativeSlug?: string }): Promise<string[]> {
-		if (readBackendClaim(this.cwd) !== null) return [];
+		const cwd = this.cwd;
+		if (readBackendClaim(cwd) !== null) return [];
 		const explicitTaskId = options.taskId?.trim() ?? "";
 		const initiativeSlug = options.initiativeSlug?.trim() ?? "";
 		let targetTaskId = explicitTaskId;
 		if (!targetTaskId && initiativeSlug) {
 			try {
 				const slug = normalizeInitiativeSlug(initiativeSlug);
-				const observation = await observeInitiative(this.cwd, slug);
-				const plan = planSerialInitiativeQueue(this.cwd, observation, { allowCritical: true });
+				const observation = await observeInitiative(cwd, slug);
+				const plan = planSerialInitiativeQueue(cwd, observation, { allowCritical: true });
 				targetTaskId = plan.queue[0]?.task_id ?? plan.halted_at?.task_id ?? "";
 				if (!targetTaskId) return [];
 			} catch (error) {
@@ -507,17 +508,17 @@ export abstract class HostRuntimeBase {
 			}
 		}
 		if (!targetTaskId) return [];
-		if (this.hasTaskRecordOrTombstone(targetTaskId)) return [];
+		if (Boolean(readTaskRecordRaw(cwd, targetTaskId).record || readTaskTombstone(cwd, targetTaskId))) return [];
 		let candidate: ReturnType<typeof readTaskIntent>;
 		try {
-			candidate = readTaskIntent(this.cwd, targetTaskId);
+			candidate = readTaskIntent(cwd, targetTaskId);
 		} catch (error) {
 			if (initiativeSlug && !explicitTaskId) {
 				return [error instanceof Error ? error.message : String(error)];
 			}
 			return [];
 		}
-		const classified = classifySingleTaskEnrollmentDirt(this.cwd, candidate.intent_ref.path, candidate.intent);
+		const classified = classifySingleTaskEnrollmentDirt(cwd, candidate.intent_ref.path, candidate.intent);
 		return classified.all.length > 0 ? [formatEnrollmentDirtMessage(classified)] : [];
 	}
 

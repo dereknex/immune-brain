@@ -16,7 +16,7 @@ import { digestOfReviewerBytes } from "../assurance/review_mediation";
 import { recognizePhaseEntry } from "../assurance/phase_entry";
 import { releasesRunBinding, USER_WAIT_GUIDANCE } from "../assurance/run_continuation";
 import { claudeLocalNames, dropPhaseEntryLog, readPhaseEntryState, revokeEntryToken } from "./lane_guard";
-import { applyRunContinuationEvent, PAUSED_GATE_GUIDANCE, readSessionToolCall,
+import { applyRunContinuationEvent, PAUSED_GATE_GUIDANCE, parseToolResponsePayload, readSessionToolCall,
 	type RunContinuationEvent, type RunContinuationHost } from "../host-core/run_continuation_session";
 import { CLAUDE_CACHE_DIR } from "./review_host";
 
@@ -53,22 +53,11 @@ function stopBoundary(payload: Record<string, unknown>): string | null {
 }
 
 function toolResponse(payload: Record<string, unknown>): Record<string, unknown> | null {
-	const response = payload.tool_response;
-	if (Array.isArray(response)) {
-		const text = response.filter(item => item?.type === "text" && typeof item.text === "string").map(item => item.text).join("");
-		try { return JSON.parse(text); } catch { return null; }
+	const raw = payload.tool_response;
+	if (raw && typeof raw === "object" && !Array.isArray(raw) && typeof (raw as Record<string, unknown>).state === "string") {
+		return raw as Record<string, unknown>;
 	}
-	if (response && typeof response === "object" && !Array.isArray(response)) {
-		const object = response as Record<string, unknown>;
-		if (typeof object.state === "string") return object;
-		if (Array.isArray(object.content)) {
-			const text = object.content.filter(item => item?.type === "text" && typeof item.text === "string").map(item => item.text).join("");
-			try { return JSON.parse(text); } catch { return null; }
-		}
-		return object;
-	}
-	if (typeof response === "string") { try { return JSON.parse(response); } catch { return null; } }
-	return null;
+	return parseToolResponsePayload(raw);
 }
 function warning(reason: string): string { return JSON.stringify({ systemMessage: `Immune-Brain run paused: ${reason}` }); }
 

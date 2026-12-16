@@ -18,20 +18,21 @@ non-terminal TaskRecord holds the workspace, both Hosts add a read-only notice
 to ordinary input (Pi `before_agent_start`, Claude Code `UserPromptSubmit`)
 naming the task, its next obligation and its scope: before committing or
 modifying files inside that scope, read `status` and tell the user the task is
-active and what it waits for. The notice resumes nothing. Read the current Host's zero-write `status` projection first (pass `task_id`, or omit it to inspect the active workspace task) and verify the exact active backend claim,
-TaskIntent, and TaskRecord (for validated TaskIntents, skip redundant pre-enrollment exploration). If `status` reports `blocked_by: "plugin_bundle_stale"` (or a `plugin_bundle_stale` warning), halt immediately before exploring code, authoring an Intent, or calling `enroll` or any other authority tool and report the exact recovery action (`status.recovery_action`: `/mcp` reconnect on Claude, `/reload` or Pi restart on Pi). Likewise, if `status` reports `blocked_by: "layout_not_ready"`, `"layout_migration_required"`, or `"layout_recovery_required"`, halt immediately and report `status.storage_layout` plus `status.recovery_action` without spending turns exploring or authoring. Invalid or contradictory projections fail closed. A
+active and what it waits for. The notice resumes nothing. Read the current Host's zero-write `status` projection first (pass `initiative_slug` for `/drive <Initiative>`, `task_id` for a single-task entry, or omit both to inspect the active workspace task) and inspect `claim`, `TaskIntent`, `TaskRecord`, and `enrollment_blockers` (for validated TaskIntents, skip redundant pre-enrollment exploration). If `status` reports `blocked_by: "plugin_bundle_stale"` (or a `plugin_bundle_stale` warning), halt immediately before exploring code, authoring an Intent, or calling `enroll` or any other authority tool and report the exact recovery action (`status.recovery_action`: `/mcp` reconnect on Claude, `/reload` or Pi restart on Pi). Likewise, if `status` reports `blocked_by: "layout_not_ready"`, `"layout_migration_required"`, or `"layout_recovery_required"`, halt immediately and report `status.storage_layout` plus `status.recovery_action` without spending turns exploring or authoring. Invalid or contradictory projections fail closed. A
 candidate TaskIntent is not Enrollment authority. A Parent Issue is not a
 `drive` target: no batch runs inside Immune-Brain (ADR 0043 Slice 3), so for
 single-task routing name its first unblocked Child instead and drive each Child
 in dependency order. For explicit `/drive <Initiative>` serial execution
 (targeting a local `docs/initiatives/<slug>.md` or a GitHub Parent Issue, ADR
-0044 D7) across Pi, Claude Code, and Antigravity: resolve deterministic
+0044 D7) across Pi, Claude Code, and Antigravity: run zero-write `status`
+preflight with `initiative_slug` (halt immediately if `enrollment_blockers` is
+non-empty before code exploration or enrollment), resolve deterministic
 topological order over the carrier's Slices, queue all unblocked Slices
 (`routine`, `material`, and `critical` — without creating extra `git worktree`
-checkouts or switching branches), run a non-conflicting dirty-baseline preflight
-before prompting, authorize the serial queue via `enroll` with parameter
-`initiative_slug` (with zero secondary per-Slice confirmation popups and zero
-`critical_slice` halts), then execute each queued Slice serially in place.
+checkouts or switching branches), authorize the serial queue via `enroll` with
+parameter `initiative_slug` (entry-authorized without upfront or per-Slice
+confirmation popups and with zero `critical_slice` halts), then execute each
+queued Slice serially in place.
 After each Slice settles `done`, `commitSettledDelivery` creates one
 local path-scoped `imm(<slice-id>): settled delivery` commit advancing `HEAD`
 for the next Slice while running Git hooks normally, leaving unrelated staged
