@@ -1,5 +1,21 @@
 # Changelog
 
+## 13.1.0
+
+### Minor Changes
+
+- [#639](https://github.com/dereknex/immune-brain/pull/639) [`61f3776`](https://github.com/dereknex/immune-brain/commit/61f37763042f42d23835dbf834c52ea43fef2fa3) Thanks [@dereknex](https://github.com/dereknex)! - Add top-level `expect` (`run` | `commit`) and fail-closed `verdict` (`pass` | `rework` | `human_required`) to `assurance_kernel/inspect/v1`, add `imm-kernel inspect --expect run|commit` for commit-only nodes, publish the generated JSON Schema (`docs/reference/inspect-v1.schema.json`) and named examples (`docs/reference/inspect-v1.examples.json`), and document orchestrator-neutral integration in `docs/reference/orchestrator-integration.md`.
+
+- [`45f7724`](https://github.com/dereknex/immune-brain/commit/45f77248043f86bdc61a1e0fc1caae151fa0499a) - Streamline `/drive` execution across Pi, Claude Code, and Antigravity (`tri-host-low-friction-drive`):
+
+  - Allow non-conflicting dirty baselines and zero-write `status` preflight during Enrollment, keeping disjoint staged/unstaged files (including Initiative planning drafts) intact outside delivery snapshots while still refusing overlapping in-scope conflicts with `workspace_not_clean`.
+  - Support entry-authorized `/drive <Initiative>` serial execution across all three Hosts for `routine`, `material`, and `critical` Slices with zero secondary confirmation popups or `critical_slice` halts.
+  - Eliminate Stop-hook false blocks during async waits across all three Hosts by yielding on Antigravity `fullyIdle === false` and parsing MCP `PostToolUse` payloads uniformly via shared `parseToolResponsePayload`.
+  - Expose single-step `review_session.run_command` / `verification_session.run_command` (`imm-kernel session create --meta-out --await-out`) and automatically stop consumed supervised sessions on `submit_review` / `submit_verification` (`session_stopped: true`, with `stop_command` fallback on failure) while keeping `runtime/assurance/` isolated from `runtime/session/`.
+  - Align canonical `BASELINE.md` mirrors, `dist/drive.md`, `skills/drive/SKILL.md`, `dist/draw-up.md`, `USER_GUIDE.md`, and packaging contract tests with tri-host `/drive` behavior.
+
+- [#636](https://github.com/dereknex/immune-brain/pull/636) [`ab8850e`](https://github.com/dereknex/immune-brain/commit/ab8850ed72c28d6df12518d06334044c07f7638b) Thanks [@dereknex](https://github.com/dereknex)! - Support worktree-level unattended sandbox delegation (`imm-kernel grant-worktree --unattended [--no-push] [--no-tracker] [--force] [--allow-downgrade] --json`) with verified host-origin checks, branch-bound lease validation, monotonic fences, `assurance_kernel/task_record/v5` delegated records, zero-prompt single-round `/drive` with atomic inline SQLite-backed `TaskIntent` and `draw-up -> drive` chaining, single-round unattended cleanup modes in `slim`/`prune-docs`/`prune-tests`, pre-complete byte-guarded local commits with repo hooks suppressed, and stable machine-readable `delegation`, `run`, `risk_floor` (`--base <ref>`), `unmet_reasons`, and `feedback` fields on `imm-kernel inspect --json`.
+
 ## 13.0.0
 
 ### Major Changes
