@@ -134,10 +134,14 @@ describe("layering executor contract", () => {
 		}
 	});
 
-	it("points the drive Execution Loop at the reference without restating it", () => {
+	it("points the drive Execution Loop at the reference without restating it alongside S3 single-step review lifecycle", () => {
 		const drive = read(`${PLUGIN}/dist/drive.md`);
-		expect(between(drive, "## Execution Loop", "\n## ")).toContain(REFERENCE);
+		const loop = between(drive, "## Execution Loop", "\n## ");
+		expect(loop).toContain(REFERENCE);
+		expect(loop).toContain("run_command");
+		expect(loop).toContain("session_stopped: true");
 		expect(drive).not.toContain("never inheritance");
+		expect(drive).not.toContain("runtime/session/");
 		for (const role of ["qa", "ui-review"]) {
 			expect(read(`${PLUGIN}/runtime/prompts/${role}.md`)).not.toContain("Layering Rules");
 		}

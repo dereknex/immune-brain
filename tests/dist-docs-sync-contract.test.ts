@@ -149,3 +149,29 @@ describe("external approval seam packaged contract", () => {
     }
   })
 })
+
+describe("tri-host drive mirror & contract alignment (S4-A1)", () => {
+  function detectBaselineDriftOrStaleDrive(copies: [string, string, string], driveText: string): string[] {
+    const issues: string[] = []
+    if (copies[1] !== copies[0] || copies[2] !== copies[0]) issues.push("baseline_mirror_drift")
+    if (driveText.includes("a result without `stop_command` is a failure")) issues.push("unconditional_manual_stop")
+    if (driveText.includes("a `critical` Slice (which requires an explicit single-task human turn)")) issues.push("stale_critical_slice_halt")
+    return issues
+  }
+
+  it("keeps canonical BASELINE.md and packaged mirrors identical alongside non-stale drive instructions", () => {
+    const copies: [string, string, string] = [
+      read(resolve(REPO_ROOT, "plugins/immune-brain/BASELINE.md")),
+      read(resolve(REPO_ROOT, "plugins/immune-brain/skills/BASELINE.md")),
+      read(resolve(REPO_ROOT, "plugins/immune-brain/dist/BASELINE.md")),
+    ]
+    const drive = read(resolve(REPO_ROOT, "plugins/immune-brain/dist/drive.md"))
+    expect(detectBaselineDriftOrStaleDrive(copies, drive)).toEqual([])
+    expect(read(resolve(REPO_ROOT, "skills/drive/SKILL.md"))).toBe(
+      read(resolve(REPO_ROOT, "plugins/immune-brain/skills/drive/SKILL.md")),
+    )
+    expect(detectBaselineDriftOrStaleDrive([copies[0], `${copies[0]}\n# drift`, copies[2]], drive)).toContain("baseline_mirror_drift")
+    expect(detectBaselineDriftOrStaleDrive(copies, "a result without `stop_command` is a failure")).toContain("unconditional_manual_stop")
+    expect(detectBaselineDriftOrStaleDrive(copies, "a `critical` Slice (which requires an explicit single-task human turn)")).toContain("stale_critical_slice_halt")
+  })
+})

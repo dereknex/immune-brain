@@ -185,4 +185,77 @@ describe("immune-brain BASELINE packaging contract", () => {
     }
     expect(offenders).toEqual([])
   })
+
+  // Spec tri-host-low-friction-drive D5 (S4-A1).
+  it("aligns canonical BASELINE.md mirrors, drive, draw-up, and USER_GUIDE with S1-S3 tri-host behavior and rejects stale halts", () => {
+    const rootBaseline = read(BASELINE_ROOT)
+    const skillsBaseline = read(BASELINE_SKILLS)
+    const distBaseline = read(BASELINE_DIST)
+    expect(skillsBaseline).toBe(rootBaseline)
+    expect(distBaseline).toBe(rootBaseline)
+
+    const baselineFlat = rootBaseline.replace(/\s+/g, " ")
+    for (const phrase of [
+      "Across Antigravity, Claude Code, and Pi, an active `/drive <Initiative>` entry authorizes serial execution of all ready Slices (`routine`, `material`, and `critical`)",
+      "without secondary per-Slice popups or a `critical_slice` halt",
+      "zero-write `status` preflight before code exploration or authoring",
+      "pre-existing non-conflicting staged or unstaged files outside `scope_hint`, including Initiative planning drafts, remain untouched and do not block Enrollment",
+      "single-step `run_command` with reactive waits instead of redundant `schedule` polling timers",
+      "rely on `submit_review` / `submit_verification` auto-stop (`session_stopped: true`, running `stop_command` only when returned as fallback)",
+      "omit duplicate post-settlement `status` calls when settlement already reports completion",
+    ]) {
+      expect(baselineFlat).toContain(phrase)
+    }
+
+    const pluginDriveSkill = read(resolve(REPO_ROOT, "plugins/immune-brain/skills/drive/SKILL.md"))
+    const repoDriveSkill = read(resolve(REPO_ROOT, "skills/drive/SKILL.md"))
+    expect(repoDriveSkill).toBe(pluginDriveSkill)
+    const skillFlat = pluginDriveSkill.replace(/\s+/g, " ")
+    expect(skillFlat).toContain("zero-write `status` Kernel tool first")
+    expect(skillFlat).toContain("skip redundant pre-enrollment exploration")
+    expect(skillFlat).toContain("execute all ready Slices (`routine`, `material`, and `critical`)")
+    expect(skillFlat).toContain("no secondary popups and no `critical_slice` halt")
+    expect(skillFlat).toContain("tolerating pre-existing non-conflicting staged or unstaged files outside `scope_hint`")
+
+    const driveFlat = read(resolve(DIST_DIR, "drive.md")).replace(/\s+/g, " ")
+    for (const phrase of [
+      "zero-write `status` projection first",
+      "skip redundant pre-enrollment exploration",
+      "across Pi, Claude Code, and Antigravity",
+      "queue all unblocked Slices (`routine`, `material`, and `critical`",
+      "with zero secondary per-Slice confirmation popups and zero `critical_slice` halts",
+      "prefer `run_command` when present",
+      "automatically stop the supervised session and return `session_stopped: true`",
+      "run `stop_command` with the same handle only when the consuming result explicitly returns a fallback `stop_command`",
+      "do not make duplicate post-settlement `status` calls once `submit_review` or `advance_assurance` already reports `state: \"completed\"`",
+      "without creating redundant `schedule` polling timers",
+    ]) {
+      expect(driveFlat).toContain(phrase)
+    }
+
+    const drawUpFlat = read(PLANNER).replace(/\s+/g, " ")
+    expect(drawUpFlat).toContain("do not block `/drive <Initiative>` or single-task Enrollment")
+    expect(drawUpFlat).toContain("non-conflicting staged baseline paths stay untouched in the Git index")
+
+    const guideFlat = read(resolve(REPO_ROOT, "plugins/immune-brain/USER_GUIDE.md")).replace(/\s+/g, " ")
+    for (const phrase of [
+      "zero-write `status` 完成 preflight",
+      "跳过冗余 pre-enrollment 探索",
+      "连续授权包括 `routine`、`material` 与 `critical` 在内的就绪 Slice，无二次弹窗或 `critical_slice` 中断",
+      "单步 `review_session.run_command`",
+      "session_stopped: true",
+      "不设冗余 `schedule` 轮询定时器",
+      "不重复调用 `status`",
+    ]) {
+      expect(guideFlat).toContain(phrase)
+    }
+
+    // Negative controls: reject stale critical-slice stop or unconditional manual stop instructions.
+    for (const doc of [skillFlat, driveFlat, drawUpFlat, guideFlat]) {
+      expect(doc).not.toContain("execute ready non-`critical` Slices")
+      expect(doc).not.toContain("a `critical` Slice (which requires an explicit single-task human turn)")
+      expect(doc).not.toContain("a result without `stop_command` is a failure and the tab stays open for inspection")
+      expect(doc).not.toContain("leave un-enrolled sibling drafts staged in the Git index")
+    }
+  })
 })

@@ -11,15 +11,17 @@ ordinary host input never creates a Managed execution binding. Status questions
 and in-scope clarification retain an already-bound run.
 
 Mandatory constraints before any action: verify the active backend claim,
-TaskIntent, and TaskRecord via the Host's `status` Kernel tool first (omitting `task_id` inspects the active workspace); invalid, contradictory, or `blocked_by` projections (`plugin_bundle_stale`, `layout_not_ready`, `layout_migration_required`, `layout_recovery_required`) fail closed immediately before code exploration or authoring. A Parent Issue is not a `drive` target
+TaskIntent, and TaskRecord via the Host's zero-write `status` Kernel tool first (omitting `task_id` inspects the active workspace); invalid, contradictory, or `blocked_by` projections (`plugin_bundle_stale`, `layout_not_ready`, `layout_migration_required`, `layout_recovery_required`) fail closed immediately before code exploration or authoring, and validated TaskIntents skip redundant pre-enrollment exploration. A Parent Issue is not a `drive` target
 for unattended background batches (ADR 0043): for `/drive <Initiative>`
 (naming a local `docs/initiatives/<slug>.md` or a GitHub Parent Issue), resolve
-its topological Slice order and execute ready non-`critical` Slices serially in
-place on the current branch (zero extra worktrees, zero pushes) under **one**
-upfront native confirmation passed via `enroll` with `initiative_slug`,
-committing each settled Slice on its exact scoped paths and halting immediately
-on QA failure, Review rework, commit hook failure, a `critical` Slice, or dirty
-conflicts. A Child Issue selects only its TaskIntent, verifies
+its topological Slice order and execute all ready Slices (`routine`, `material`,
+and `critical`) serially in place on the current branch (zero extra worktrees,
+zero pushes) under entry authorization passed via `enroll` with
+`initiative_slug` (no secondary popups and no `critical_slice` halt), tolerating
+pre-existing non-conflicting staged or unstaged files outside `scope_hint`
+(including Initiative planning drafts), committing each settled Slice on its
+exact scoped paths, and halting only on QA failure, Review rework, commit hook
+failure, or overlapping in-scope dirty conflicts. A Child Issue selects only its TaskIntent, verifies
 predecessor settlement and integration, then enrolls it in place. With no active
 claim, a standalone validated candidate enrolls in the current worktree through
 `enroll` with `task_id`, one native gate; an active record resumes until terminal
