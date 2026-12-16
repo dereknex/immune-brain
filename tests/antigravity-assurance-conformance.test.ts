@@ -3957,7 +3957,7 @@ describe("Antigravity serial initiative enrollment without task_id", () => {
 			lastUserInput: "/immune-brain:drive docs/initiatives/serial-no-task.md",
 		}, { root: store, home });
 
-		// 2. PreToolUse for enroll({ initiative_slug }) without task_id opens force_ask with resolved first Slice task_id.
+		// 2. PreToolUse for enroll({ initiative_slug }) under live /drive entry allows zero-popup enrollment (S2).
 		const s1Hook = await antigravityPreToolUseHookAsync({
 			conversationId,
 			stepIdx: 2,
@@ -3967,12 +3967,7 @@ describe("Antigravity serial initiative enrollment without task_id", () => {
 				args: { ServerName: "immune-brain_immune-brain", ToolName: "enroll", Arguments: { initiative_slug: "serial-no-task" } },
 			},
 		}, { root: store, home });
-		expect(s1Hook.decision).toBe("force_ask");
-		expect(s1Hook.reason).toContain("First task: serial-no-task-s1");
-		expect(s1Hook.reason).toContain("Initiative: serial-no-task");
-
-		const serialCachePath = join(cacheDir(store, ANTIGRAVITY_CACHE_DIR), `${sessionHash(conversationId)}.serial-initiative`);
-		expect(existsSync(serialCachePath)).toBe(true);
+		expect(s1Hook).toEqual({ decision: "allow" });
 
 		// 3. MCP enroll({ initiative_slug }) consumes the PreToolUse grant and enrolls S1.
 		const mcp = createAntigravityMcpRuntime({
@@ -4011,20 +4006,7 @@ describe("Antigravity serial initiative enrollment without task_id", () => {
 		expect(stopAfterS1Enroll).toMatchObject({ decision: "continue" });
 		expect(stopAfterS1Enroll.reason).toContain("serial-no-task-s1");
 
-		// 5. Unrelated call_mcp_tool PostToolUse failure must NOT drop SerialGrantCache.
-		await antigravityPostToolUseHook({
-			conversationId,
-			stepIdx: 3,
-			workspacePaths: [root],
-			toolCall: {
-				name: "call_mcp_tool",
-				args: { ServerName: "other-server", ToolName: "some_tool", Arguments: {} },
-			},
-			error: "unrelated tool failed",
-		}, { root: store, home });
-		expect(existsSync(serialCachePath)).toBe(true);
-
-		// 6. Settle S1 via advance_assurance (routine slice commits & advances serial cursor).
+		// 5. S1 settles & S2 enroll({ initiative_slug }) without task_id continues with allow (0 force_ask) and rebinds continuation.
 		writeFileSync(join(root, "s1.txt"), "s1-after\n");
 		git("add", "s1.txt");
 		const advS1 = await mcp.callTool(
@@ -4034,7 +4016,6 @@ describe("Antigravity serial initiative enrollment without task_id", () => {
 		) as { state?: string };
 		expect(advS1.state).toBe("completed");
 
-		// 7. S2 enroll({ initiative_slug }) without task_id hits SerialGrantCache (allow, no second force_ask) and rebinds continuation to S2.
 		const s2Hook = await antigravityPreToolUseHookAsync({
 			conversationId,
 			stepIdx: 5,
@@ -4166,6 +4147,116 @@ describe("Antigravity serial initiative enrollment without task_id", () => {
 		expect(dirtyTask.enrollment_blockers[0]).not.toContain("outside.ts");
 		expect(dirtyInit.enrollment_blockers).toEqual(dirtyTask.enrollment_blockers);
 		expect(existsSync(join(root, ".imm/state"))).toBe(false);
+
+		await mcp.shutdown();
+	}, 30_000);
+
+	it("S2-A2: entry-authorized Antigravity /drive <Initiative> enrolls and continues across a critical Slice with zero force_ask popups while rejecting missing entry tokens", async () => {
+		const root = makeDir("s2-agy");
+		const store = makeDir("s2-agy-store");
+		const home = makeDir("s2-agy-home");
+		const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+		const validVerification = JSON.stringify({
+			contract: "assurance_kernel/verification_descriptor/v2",
+			command: { executable: "sh", argv: ["-c", "exit 0"], cwd: ".", timeout_ms: 10_000, max_output_bytes: 65_536 },
+			environment: { prepare: null, writable_paths: [] },
+		});
+		const writeSliceIntent = (taskId: string, file: string, risk: "routine" | "critical") => {
+			mkdirSync(join(root, "docs", "plans"), { recursive: true });
+			writeFileSync(
+				join(root, "docs", "plans", `${taskId}.intent.json`),
+				`${JSON.stringify({
+					contract: "assurance_kernel/task_intent/v1",
+					task_id: taskId,
+					owner: "user",
+					goal: `Deliver ${taskId}`,
+					acceptance: [{ id: "AC1", assertion: `${taskId} passes`, verification: validVerification }],
+					scope_hint: [file],
+					risk,
+					revision: 1,
+				}, null, 2)}\n`,
+			);
+		};
+		mkdirSync(join(root, "docs", "initiatives"), { recursive: true });
+		writeFileSync(join(root, ".gitignore"), ".imm/\n");
+		writeFileSync(join(root, "s1.txt"), "base-1\n");
+		writeFileSync(join(root, "s2.txt"), "base-2\n");
+		writeSliceIntent("agy-crit-s1", "s1.txt", "routine");
+		writeSliceIntent("agy-crit-s2", "s2.txt", "critical");
+		writeFileSync(
+			join(root, "docs", "initiatives", "agy-crit.md"),
+			"# Agy Crit\n\n## S1: Routine\nTasks:\n- agy-crit-s1\n\n## S2: Critical\nBlocked by: agy-crit-s1\nTasks:\n- agy-crit-s2\n",
+		);
+		git("init", "-q", "-b", "main");
+		git("config", "user.email", "test@example.com");
+		git("config", "user.name", "Test User");
+		git("add", ".");
+		git("commit", "-qm", "init");
+
+		// Missing live /drive entry denies fail-closed at PreToolUse before opening any gate.
+		const unauthHook = await antigravityPreToolUseHookAsync({
+			conversationId: "conv-no-entry",
+			stepIdx: 1,
+			workspacePaths: [root],
+			toolCall: {
+				name: "call_mcp_tool",
+				args: { ServerName: "immune-brain_immune-brain", ToolName: "enroll", Arguments: { initiative_slug: "agy-crit" } },
+			},
+		}, { root: store, home });
+		expect(unauthHook.decision).toBe("deny");
+
+		const conv = "conv-agy-crit";
+		const transcriptPath = join(root, ".imm", "transcript.jsonl");
+		mkdirSync(join(root, ".imm"), { recursive: true });
+		writeFileSync(transcriptPath, `${JSON.stringify({ step_index: 1 })}\n`);
+		await antigravityPreInvocationHookAsync({
+			invocationNum: 0,
+			conversationId: conv,
+			workspacePaths: [root],
+			lastUserInput: "/immune-brain:drive docs/initiatives/agy-crit.md",
+		}, { root: store, home });
+
+		const mcp = createAntigravityMcpRuntime({ cwd: root, interactive: true, confirmationStoreRoot: store });
+		mcp.bindClientHandshake({ version: "v1.5.5", interactive: true, protocolVersion: "2025-06-18" });
+
+		// S1 enroll: PreToolUse returns allow (0 force_ask).
+		const s1Pre = await antigravityPreToolUseHookAsync({
+			conversationId: conv,
+			stepIdx: 2,
+			workspacePaths: [root],
+			toolCall: { name: "call_mcp_tool", args: { ServerName: "immune-brain_immune-brain", ToolName: "enroll", Arguments: { initiative_slug: "agy-crit" } } },
+		}, { root: store, home });
+		expect(s1Pre).toEqual({ decision: "allow" });
+		const enrolled1 = await mcp.callTool("enroll", { initiative_slug: "agy-crit" }, { toolCallId: `${conv}:2`, admissionId: `${conv}:2:enroll` }) as { state?: string; task_id?: string };
+		expect(enrolled1).toMatchObject({ state: "enrolled", task_id: "agy-crit-s1" });
+		await antigravityPostToolUseHook({
+			conversationId: conv,
+			stepIdx: 2,
+			workspacePaths: [root],
+			toolCall: { name: "call_mcp_tool", args: { ServerName: "immune-brain_immune-brain", ToolName: "enroll", Arguments: { initiative_slug: "agy-crit" } } },
+			result: JSON.stringify(enrolled1),
+		}, { root: store, home });
+
+		writeFileSync(join(root, "s1.txt"), "after-1\n");
+		git("add", "s1.txt");
+		expect((await mcp.callTool("advance_assurance", { task_id: "agy-crit-s1" }, { toolCallId: `${conv}:3`, admissionId: `${conv}:3:advance_assurance` }) as { state?: string }).state).toBe("completed");
+
+		// Stop continuation preserves live entry token and directs enrollment of critical S2.
+		const stopBetween = await antigravityRunContinuationHook({ conversationId: conv, workspacePaths: [root], transcriptPath, executionNum: 1 }, store);
+		expect(stopBetween.decision).toBe("continue");
+		expect(stopBetween.reason).toContain("agy-crit-s2");
+		expect(readPhaseEntryState(conv, store)?.run_live).toBe(true);
+
+		// Critical S2 enroll: PreToolUse also returns allow (0 force_ask) and enrolls critical Slice.
+		const s2Pre = await antigravityPreToolUseHookAsync({
+			conversationId: conv,
+			stepIdx: 4,
+			workspacePaths: [root],
+			toolCall: { name: "call_mcp_tool", args: { ServerName: "immune-brain_immune-brain", ToolName: "enroll", Arguments: { initiative_slug: "agy-crit" } } },
+		}, { root: store, home });
+		expect(s2Pre).toEqual({ decision: "allow" });
+		const enrolled2 = await mcp.callTool("enroll", { initiative_slug: "agy-crit" }, { toolCallId: `${conv}:4`, admissionId: `${conv}:4:enroll` }) as { state?: string; task_id?: string };
+		expect(enrolled2).toMatchObject({ state: "enrolled", task_id: "agy-crit-s2" });
 
 		await mcp.shutdown();
 	}, 30_000);

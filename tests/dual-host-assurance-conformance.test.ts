@@ -45,6 +45,7 @@ import { createAntigravityMcpRuntime } from "../plugins/immune-brain/runtime/ant
 import { createMcpRuntime as createMcpRuntimeUngated, handleJsonRpc, serveStdio } from "../plugins/immune-brain/runtime/claude/mcp_server";
 import { PHASE_ENTRY_RECOVERY, RUN_ENTRY_REQUIRED } from "../plugins/immune-brain/runtime/assurance/phase_entry";
 import { consumePhaseAdmission, phaseEntryGateHookOutput, recordPhaseEntryPrompt, type GatedTool } from "../plugins/immune-brain/runtime/claude/lane_guard";
+import { applyRunContinuationEvent } from "../plugins/immune-brain/runtime/host-core/run_continuation_session";
 import type { ReviewFacts } from "../plugins/immune-brain/runtime/assurance/review_evidence";
 import type { AssuranceHostPort, HostReviewReservation } from "../plugins/immune-brain/runtime/assurance/host_port";
 import {
@@ -2561,11 +2562,11 @@ describe("MCP host profile", () => {
 			expect(idleStatus.storage_layout).toEqual({ layout: "ready" });
 			expect(idleStatus.local_intents).toEqual([]);
 
-			// enroll({ initiative_slug }) without task_id resolves the first queued Slice and enrolls it.
+			// enroll({ initiative_slug }) without task_id resolves the first queued Slice and enrolls it under live entry_token with 0 popups.
 			const enrolled = await mcp.callTool("enroll", { initiative_slug: "s2-init" }, { toolCallId: "enroll-1", admissionId: "enroll-1" });
 			expect(enrolled.state).toBe("enrolled");
 			expect(enrolled.task_id).toBe("s2-init-a");
-			expect(confirmations.length).toBe(1);
+			expect(confirmations.length).toBe(0);
 
 			// Active workspace status({}) resolves s2-init-a automatically and summarizes config.agents.profiles.
 			const activeStatus = await mcp.callTool("status", {});
@@ -2747,14 +2748,14 @@ describe("MCP host profile", () => {
 			return { root, git, writeIntent, confirmations, openRuntime };
 		};
 
-		// 1) Positive reload continuity + explicit stop halt persistence.
+		// 1) Positive reload continuity + zero-popup entryToken + explicit stop halt persistence.
 		const s1 = setupSerialRepo("s5c", "b.txt");
 		try {
 			const mcp1 = await s1.openRuntime();
 			const enrolledA = await mcp1.callTool("enroll", { initiative_slug: "s5c" }, { toolCallId: "e1", admissionId: "e1" });
 			expect(enrolledA.state).toBe("enrolled");
 			expect(enrolledA.task_id).toBe("s5c-a");
-			expect(s1.confirmations).toHaveLength(1);
+			expect(s1.confirmations).toHaveLength(0);
 			const persistedPath = join(s1.root, ".imm/state/serial-initiative.json");
 			expect(existsSync(persistedPath)).toBe(true);
 
@@ -2764,12 +2765,12 @@ describe("MCP host profile", () => {
 			expect(advA.state).toBe("completed");
 			expect((advA.serial_initiative as { cursor?: number } | undefined)?.cursor).toBe(1);
 
-			// Reload HostRuntime: s5c-b enrolls under upfront confirmation with 0 additional confirmations.
+			// Reload HostRuntime: s5c-b enrolls under upfront entry-token authorization with 0 confirmations.
 			const mcp2 = await s1.openRuntime();
 			const enrolledB = await mcp2.callTool("enroll", { initiative_slug: "s5c" }, { toolCallId: "e2", admissionId: "e2" });
 			expect(enrolledB.state).toBe("enrolled");
 			expect(enrolledB.task_id).toBe("s5c-b");
-			expect(s1.confirmations).toHaveLength(1);
+			expect(s1.confirmations).toHaveLength(0);
 
 			// Explicit stop persists halted: { reason: "stopped" } so reloaded runtime does not continue s5c-b.
 			const stoppedB = await mcp2.callTool("stop", { task_id: "s5c-b", reason: "pause queue" }, { toolCallId: "s1", admissionId: "s1" }) as { record?: { lifecycle?: string } };
@@ -2798,7 +2799,8 @@ describe("MCP host profile", () => {
 			rmSync(s2.root, { recursive: true, force: true });
 		}
 
-		// 3) Negative: critical slice escalates and halts fail-closed on reload if risk floor changes.
+		// 3) Entry-authorized serial run continues across a risk-floor escalated critical Slice with 0 popups;
+		//    tokenless enrollment still refuses critical_slice_requires_human.
 		const s3 = setupSerialRepo("s5k", "critical/k.txt", false);
 		try {
 			const mcp1 = await s3.openRuntime();
@@ -2811,14 +2813,30 @@ describe("MCP host profile", () => {
 			writeFileSync(join(s3.root, ".imm/risk-floor.json"), JSON.stringify({ contract: "assurance_kernel/risk_floor/v1", critical: { paths: ["critical"] } }));
 			s3.git("add", "-f", ".imm/risk-floor.json");
 			s3.git("commit", "-qm", "add critical floor");
+
+			// Missing/revoked entry_token fails closed before admitting critical Slice s5k-b.
+			const mcpNoToken = createMcpRuntimeUngated({
+				cwd: s3.root,
+				env: { CLAUDE_CODE_VERSION: "2.1.236" },
+				interactive: true,
+				consumePhaseAdmission: () => ({ entry_token: null, workspace: realpathSync(s3.root), session_id: "sess-s5k-notok" }),
+				requestConfirmation: async () => ({ decision: "accept", requestId: "req-notok" }),
+			});
+			await initialize(mcpNoToken, { name: "claude-code", version: "2.1.236" });
+			await expect(mcpNoToken.callTool("enroll", { initiative_slug: "s5k" }, { toolCallId: "e-notok", admissionId: "e-notok" })).rejects.toThrow("serial_initiative_entry_revoked");
+			await mcpNoToken.shutdown();
+
+			// Live entry_token enrolls critical Slice s5k-b after re-confirming nothing.
 			const mcp2 = await s3.openRuntime();
-			await expect(mcp2.callTool("enroll", { initiative_slug: "s5k" }, { toolCallId: "e2", admissionId: "e2" })).rejects.toThrow("critical_slice_requires_human");
-			expect(JSON.parse(readFileSync(join(s3.root, ".imm/state/serial-initiative.json"), "utf8")).halted).toMatchObject({ reason: "critical_slice", task_id: "s5k-b" });
+			const enrolledCrit = await mcp2.callTool("enroll", { initiative_slug: "s5k" }, { toolCallId: "e2", admissionId: "e2" });
+			expect(enrolledCrit.state).toBe("enrolled");
+			expect(enrolledCrit.task_id).toBe("s5k-b");
+			expect(s3.confirmations).toHaveLength(0);
 		} finally {
 			rmSync(s3.root, { recursive: true, force: true });
 		}
 
-		// 4) Negative: a later Slice's untracked TaskIntent refuses before the upfront gate.
+		// 4) Negative: a later Slice's untracked TaskIntent refuses before enrollment.
 		const s4 = setupSerialRepo("s5u", "b.txt");
 		try {
 			s4.git("rm", "-q", "--cached", "docs/plans/s5u-b.intent.json");
@@ -2850,13 +2868,14 @@ describe("MCP host profile", () => {
 			const mcp = await s5.openRuntime();
 			const enrolled = await mcp.callTool("enroll", { initiative_slug: "s5p" }, { toolCallId: "e1", admissionId: "e1" });
 			expect(enrolled.state).not.toBe("halted");
-			expect(s5.confirmations).toHaveLength(1);
+			expect(s5.confirmations).toHaveLength(0);
 			expect(readBackendClaim(s5.root)?.task_id).toBe("s5p-a");
 		} finally {
 			rmSync(s5.root, { recursive: true, force: true });
 		}
 
-		// 6) A critical first Slice reports critical_slice_requires_human, not the untracked refusal.
+		// 6) With live entry_token, critical first Slice is eligible so untracked S2 refuses enrollment_refused;
+		//    without entry_token, critical first Slice reports critical_slice_requires_human.
 		const s6 = setupSerialRepo("s5q", "b.txt");
 		try {
 			const intentA = join(s6.root, "docs", "plans", "s5q-a.intent.json");
@@ -2865,9 +2884,22 @@ describe("MCP host profile", () => {
 			s6.git("rm", "-q", "--cached", "docs/plans/s5q-b.intent.json");
 			s6.git("commit", "-qm", "critical A, untracked B");
 			const mcp = await s6.openRuntime();
-			await expect(mcp.callTool("enroll", { initiative_slug: "s5q" }, { toolCallId: "e1", admissionId: "e1" })).rejects.toThrow("critical_slice_requires_human");
+			const refused = await mcp.callTool("enroll", { initiative_slug: "s5q" }, { toolCallId: "e1", admissionId: "e1" });
+			expect(refused).toMatchObject({ state: "halted", halt_reason: "enrollment_refused", halted_task_id: "s5q-b" });
 			expect(s6.confirmations).toHaveLength(0);
 			expect(readBackendClaim(s6.root)).toBeNull();
+
+			const mcpNoToken = createMcpRuntimeUngated({
+				cwd: s6.root,
+				env: { CLAUDE_CODE_VERSION: "2.1.236" },
+				interactive: true,
+				consumePhaseAdmission: () => ({ entry_token: null, workspace: realpathSync(s6.root), session_id: "sess-s5q-notok" }),
+				requestConfirmation: async () => ({ decision: "accept", requestId: "req-s5q-notok" }),
+			});
+			await initialize(mcpNoToken, { name: "claude-code", version: "2.1.236" });
+			await expect(mcpNoToken.callTool("enroll", { initiative_slug: "s5q" }, { toolCallId: "e2", admissionId: "e2" })).rejects.toThrow("critical_slice_requires_human");
+			expect(s6.confirmations).toHaveLength(0);
+			await mcpNoToken.shutdown();
 		} finally {
 			rmSync(s6.root, { recursive: true, force: true });
 		}
@@ -2955,4 +2987,144 @@ describe("S1-A3: zero-write status preflight surfaces in-scope enrollment_blocke
 		expect(result.status).toBe(0);
 		expect(result.stdout).toContain("claude plugin bundle is current");
 	});
+});
+
+describe("S2-A2: entry-authorized serial Initiative progresses across material and critical Slices with zero secondary popups and fail-closed entry", () => {
+	test("Claude Code serial /drive <Initiative> with live entryToken settles material + critical Slices, preserves entry across continuation, and fails closed without token", async () => {
+		const root = mkdtempSync(join(tmpdir(), "imm-s2-claude-"));
+		const contStore = mkdtempSync(join(tmpdir(), "imm-s2-claude-cont-"));
+		const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+		const descriptor = JSON.stringify({
+			contract: "assurance_kernel/verification_descriptor/v2",
+			command: { executable: "sh", argv: ["-c", "true"], cwd: ".", timeout_ms: 60000, max_output_bytes: 65536 },
+			environment: { prepare: null, writable_paths: [] },
+		});
+		try {
+			mkdirSync(join(root, ".imm"), { recursive: true });
+			mkdirSync(join(root, "docs", "plans"), { recursive: true });
+			mkdirSync(join(root, "docs", "initiatives"), { recursive: true });
+			writeFileSync(join(root, ".gitignore"), ".imm/\n");
+			writeFileSync(join(root, ".imm/config.json"), `${JSON.stringify({ contract: "immune_brain/project_config/v2", agents: { reviewer: "pi" } })}\n`);
+			for (const [taskId, scope, risk] of [
+				["s2-cl-s1", "a.txt", "material"],
+				["s2-cl-s2", "b.txt", "critical"],
+			] as const) {
+				writeFileSync(
+					join(root, "docs", "plans", `${taskId}.intent.json`),
+					JSON.stringify({
+						contract: "assurance_kernel/task_intent/v1",
+						task_id: taskId,
+						owner: "user",
+						goal: `Deliver ${taskId}`,
+						acceptance: [{ id: "A1", assertion: "ok", verification: descriptor }],
+						scope_hint: [scope],
+						risk,
+						revision: 1,
+					}, null, 2),
+				);
+			}
+			writeFileSync(
+				join(root, "docs", "initiatives", "s2-cl.md"),
+				"# s2-cl\n\n## S1: Material\nTasks:\n- s2-cl-s1\n\n## S2: Critical\nBlocked by: s2-cl-s1\nTasks:\n- s2-cl-s2\n",
+			);
+			writeFileSync(join(root, "a.txt"), "base-a\n");
+			writeFileSync(join(root, "b.txt"), "base-b\n");
+			git("init", "-q", "-b", "main");
+			git("config", "user.email", "test@example.com");
+			git("config", "user.name", "Test User");
+			git("add", ".");
+			git("commit", "-qm", "init");
+
+			// Missing live entryToken refuses fail-closed with RUN_ENTRY_REQUIRED.
+			const denied = createMcpRuntimeUngated({
+				cwd: root,
+				env: HOST_ENV,
+				interactive: true,
+				consumePhaseAdmission: () => false,
+				requestConfirmation: async () => ({ decision: "accept", requestId: "unused" }),
+			});
+			denied.bindClientHandshake({ version: "2.1.236", interactive: true, protocolVersion: "2025-06-18" });
+			await expect(denied.callTool("enroll", { initiative_slug: "s2-cl" }, { toolCallId: "e-deny", admissionId: "e-deny" })).rejects.toThrow(RUN_ENTRY_REQUIRED);
+			await denied.shutdown();
+
+			const confirmations: Array<Record<string, unknown>> = [];
+			const mcp = createMcpRuntimeUngated({
+				cwd: root,
+				env: { ...HOST_ENV, PATH: process.env.PATH, FAKE_HERDR_STATE: process.env.FAKE_HERDR_STATE },
+				interactive: true,
+				consumePhaseAdmission: () => ({ entry_token: "tok-s2-cl", workspace: realpathSync(root), session_id: "sess-s2-cl" }),
+				requestConfirmation: async (input) => {
+					confirmations.push(input as unknown as Record<string, unknown>);
+					return { decision: "accept", requestId: `req-${confirmations.length}` };
+				},
+			});
+			mcp.bindClientHandshake({ version: "2.1.236", interactive: true, protocolVersion: "2025-06-18" });
+
+			const workspaceRealpath = realpathSync(root);
+			const revokeEntry = mock(() => {});
+			const contHost = {
+				cache_name: "immune-brain-claude",
+				entry_state: () => ({ run_live: true, workspace: workspaceRealpath }),
+				revoke_entry: revokeEntry,
+				drop_entry_log: () => {},
+			};
+			const contSession = { session_id: "sess-s2-cl", workspace: workspaceRealpath };
+
+			await applyRunContinuationEvent(contHost, contStore, contSession, { kind: "tool_call", tool_id: "e1", operation: "enroll", task_id: null });
+			const e1 = await mcp.callTool("enroll", { initiative_slug: "s2-cl" }, { toolCallId: "e1", admissionId: "e1" });
+			expect(e1).toMatchObject({ state: "enrolled", task_id: "s2-cl-s1" });
+			expect(confirmations).toHaveLength(0);
+			await applyRunContinuationEvent(contHost, contStore, contSession, { kind: "tool_result", tool_id: "e1", operation: "enroll", task_id: null, failed: false, response: { task_id: "s2-cl-s1" } });
+
+			writeFileSync(join(root, "a.txt"), "s1-done\n");
+			git("add", "a.txt");
+			const qa1 = await mcp.callTool("advance_assurance", { task_id: "s2-cl-s1" }, { toolCallId: "qa1", admissionId: "qa1" }) as { state: string; snapshot_digest?: string; review_session?: unknown };
+			expect(qa1.state).toBe("review_ready");
+			runReservedReview(qa1, {
+				contract: "assurance_kernel/assurance_verdict/v2",
+				role: "review",
+				task_id: "s2-cl-s1",
+				snapshot_digest: qa1.snapshot_digest,
+				decision: "pass",
+				approval: { kind: "review", authority_role: "reviewer", summary: "Reviewed s2-cl-s1", inspected_paths: ["a.txt"] },
+			});
+			const rev1 = await mcp.callTool("submit_review", { task_id: "s2-cl-s1" }, { toolCallId: "rv1", admissionId: "rv1" }) as { state: string; settle_commit?: { committed?: boolean } };
+			expect(rev1.state).toBe("completed");
+			expect(rev1.settle_commit?.committed).toBe(true);
+
+			// Stop continuation advances to critical Slice S2 without revoking live entry token.
+			const stopBetween = await applyRunContinuationEvent(contHost, contStore, contSession, { kind: "stop", stop_hook_active: false, boundary: () => "b1" });
+			expect(stopBetween).toMatchObject({ kind: "continue", label: "s2-cl-s2" });
+			expect(revokeEntry).not.toHaveBeenCalled();
+
+			// Enroll & settle critical Slice S2 with 0 secondary popups.
+			const e2 = await mcp.callTool("enroll", { initiative_slug: "s2-cl" }, { toolCallId: "e2", admissionId: "e2" });
+			expect(e2).toMatchObject({ state: "enrolled", task_id: "s2-cl-s2" });
+			expect(confirmations).toHaveLength(0);
+
+			writeFileSync(join(root, "b.txt"), "s2-done\n");
+			git("add", "b.txt");
+			const qa2 = await mcp.callTool("advance_assurance", { task_id: "s2-cl-s2" }, { toolCallId: "qa2", admissionId: "qa2" }) as { state: string; snapshot_digest?: string; review_session?: unknown };
+			expect(qa2.state).toBe("review_ready");
+			runReservedReview(qa2, {
+				contract: "assurance_kernel/assurance_verdict/v2",
+				role: "review",
+				task_id: "s2-cl-s2",
+				snapshot_digest: qa2.snapshot_digest,
+				decision: "pass",
+				approval: { kind: "review", authority_role: "reviewer", summary: "Reviewed s2-cl-s2", inspected_paths: ["b.txt"] },
+			});
+			const rev2 = await mcp.callTool("submit_review", { task_id: "s2-cl-s2" }, { toolCallId: "rv2", admissionId: "rv2" }) as { state: string; settle_commit?: { committed?: boolean } };
+			expect(rev2.state).toBe("completed");
+			expect(rev2.settle_commit?.committed).toBe(true);
+			expect(git("log", "-2", "--format=%s").split("\n")).toEqual([
+				"imm(s2-cl-s2): settled delivery",
+				"imm(s2-cl-s1): settled delivery",
+			]);
+			await mcp.shutdown();
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+			rmSync(contStore, { recursive: true, force: true });
+		}
+	}, 60_000);
 });

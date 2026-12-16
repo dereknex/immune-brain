@@ -266,7 +266,7 @@ export interface PlanSerialInitiativeOptions {
 	allowCritical?: boolean;
 }
 
-/** Plan the executable non-critical (or all ready under active delegation) serial Slice queue in topological order with a deterministic plan digest. */
+/** Plan the executable non-critical (or all ready under active delegation or live entry authorization) serial Slice queue in topological order with a deterministic plan digest. */
 export function planSerialInitiativeQueue(
 	root: string,
 	observation: InitiativeCarrierObservation,

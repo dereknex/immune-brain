@@ -708,14 +708,21 @@ export default function (
 				const startGen = runtime.coordinator.sessionGenerationValue();
 				activeAuthorizeCalls.set(toolCallId, { ctx, startGen });
 				let enrolled: unknown;
+				const entryAuthorizedSerial = !delegated && Boolean(action.initiative_slug && piEntryToken(ctx));
 				try {
 					onUpdate?.(
 						toolResult(
 							delegated
 								? `Enrolling ${taskId} under active worktree delegation...`
-								: `Awaiting native Enrollment confirmation for ${taskId}...`,
+								: entryAuthorizedSerial
+									? `Enrolling ${taskId} under live /drive entry...`
+									: `Awaiting native Enrollment confirmation for ${taskId}...`,
 							{
-								state: delegated ? "enrolling_delegated_worktree" : "awaiting_native_confirmation",
+								state: delegated
+									? "enrolling_delegated_worktree"
+									: entryAuthorizedSerial
+										? "enrolling_entry_authorized"
+										: "awaiting_native_confirmation",
 								operation: action.op,
 								task_id: taskId,
 							},

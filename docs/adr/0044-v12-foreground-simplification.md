@@ -47,7 +47,7 @@ Adopt the v12 foreground simplification architecture across four sequential slic
    - Support `.imm/state/intents/<task-id>.intent.json` via `imm-kernel intent author --local` and `readTaskIntentSource` (`requireTracked = false`) alongside canonical `verification_descriptor/v2` expansion from `argv` arrays or shell-metacharacter-free command strings.
 5. **Local SQLite-default terminal audit (`D6`, Slice 2).**
    - Add `audit_export: "local" | "git"` (default `"local"`): terminal proofs remain in `.imm/state/kernel.sqlite` (`runs` table) without polluting Git with `.imm/audit/` files unless opted in (`"git"`), while `imm-kernel inspect --task` and audit metrics fall back read-only to SQLite.
-6. **Worktree-free serial `/drive <Initiative>` (`D7`, Slice 3).**
+6. **Worktree-free serial `/drive <Initiative>` (`D7`, Slice 3; amended by 2026-12-16 below).**
    - Under a single upfront native confirmation gate, `/drive <Initiative>` executes ready non-`critical` Slices serially in place on the current branch via `commitSettledDelivery` (scoped literal paths, `imm(<slice-id>): settled delivery`, no push, unrelated unstaged dirt untouched), halting immediately on QA failure, Review `rework`, hook error, or `critical` Slices.
 7. **Packaged skill, CLI, and root-documentation consolidation (`D8–D9`, Slice 4).**
    - Collapse packaged skills from `10 -> 3` (`drive`, `draw-up`, `fix-pr`), relocate `authority-review` instructions into internal runtime prompts, inline proportionate clarification into `draw-up.md` / `BASELINE.md`, and export 6 standalone non-packaged skills to `examples/standalone-skills/`.
@@ -64,6 +64,12 @@ Decision 7's skill surface is revised from 3 to 9 packaged skills:
 - **Packaged Managed Path entries (2):** `draw-up` and `drive`. Proportionate inline clarification stays in `draw-up`, and `clarify` remains excluded from `phase_entry.ts`.
 - **Packaged standalone host-native tools (7):** `fix-pr`, `pr-review` (merged from the local host-native PR review workflow and adapted for tri-host dispatch without Managed authority), plus the 5 general-purpose tools restored from `examples/standalone-skills/` (`clarify`, `prune-docs`, `slim`, `prune-tests`, `design-review`).
 - **Remaining non-packaged / internal items:** `authority-review` remains an internal role prompt under `plugins/immune-brain/runtime/prompts/authority-review.md`, and `revisit` (which analyzes Immune-Brain session logs and committed audits) remains a standalone guide under `examples/standalone-skills/revisit/`.
+
+## Amendment (2026-12-16): Entry-authorized serial `/drive <Initiative>` across all risk rings
+
+Decision 6 is amended so that a literal-user `/drive <Initiative>` entry backed by a live Host entry token (`entryToken` on MCP Hosts, `piEntryToken` on Pi) constitutes complete upfront human enrollment authorization for all ready topological Slices (`routine`, `material`, and `critical`) across Pi, Claude Code, and Antigravity:
+- **Zero secondary enrollment popups & zero `critical_slice` halts:** When `meta.entryToken` is present for `/drive <Initiative>`, `planSerialInitiativeQueue` sets `allowCritical: true`, `HostRuntime.enroll` / `runSerialInitiative` and `readPersistedSerialInitiative` bind serial slices directly to `entry-token:<token>` without opening secondary native enrollment gates or halting at `critical_slice`, and `applyRunContinuationEvent` continues cleanly across settled `critical` Slices.
+- **Preserved fail-closed invariants:** Missing, expired, or revoked entry tokens (without an active `delegated_worktree` lease) continue to fail closed (`RUN_ENTRY_REQUIRED` / `serial_initiative_entry_revoked` / `critical_slice_requires_human`); invalid/untracked Slice TaskIntents, unmet `blocked_by` dependencies, or `stopped` Slices still halt serial queue planning cleanly; and every Slice continues to enforce per-slice deterministic QA, isolated Authority Review (`material` and `critical`), and path-scoped `commitSettledDelivery`.
 
 ## Amendments Summary
 

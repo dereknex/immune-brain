@@ -18,7 +18,7 @@ import { readTaskRecordRaw } from "../kernel/storage";
 import { inspectStorageLayout, SERIAL_INITIATIVE_STATE_RELATIVE } from "../kernel/storage_paths";
 import { readWorktreeDelegation } from "../kernel/worktree_delegation";
 import { normalizeInitiativeSlug, observeInitiative, planSerialInitiativeQueue, type SerialInitiativePlan, type SerialInitiativeQueueItem, type SerialInitiativeSliceStatus } from "../local_initiative";
-import { evaluateNativeGate, isPrivilegedOperation, NativeAuthorityError, type NativeConfirmationInput, type NativeConfirmationPort, type NativeConfirmationResult } from "./interaction";
+import { ENTRY_TOKEN_REQUEST_PREFIX, evaluateNativeGate, isPrivilegedOperation, NativeAuthorityError, type NativeConfirmationInput, type NativeConfirmationPort, type NativeConfirmationResult } from "./interaction";
 import { ConfirmationPreviewSignal, classifySerialHaltFromResult, diffSnapshotOf, executeOrdinaryKernelOperation, nextScopeDiffProvider, readTaskIntentForRecord, throwIfCancelled, type HostKind, type HostProbe, type HostRuntimeOptions, type HostRuntimeProfile, type SerialInitiativeCompletedSlice, type SerialInitiativeHaltReason, type SerialInitiativeSession, type SerialInitiativeSessionSummary, type ToolMeta } from "./runtime_support";
 
 export const SERIAL_INITIATIVE_STATE_CONTRACT = "immune_brain/serial_initiative_session/v1";
@@ -107,7 +107,8 @@ function isValidSliceStatus(value: unknown): value is SerialInitiativeSliceStatu
 /**
  * Fail-closed reader for persisted upfront-confirmed serial Initiative sessions.
  * Returns null if absent, symlinked, malformed, bound to a different workspace,
- * carrying a critical slice in its queue, or failing plan_digest integrity.
+ * carrying a critical slice in a queue without active delegation or entry-token
+ * authorization, or failing plan_digest integrity.
  */
 export function readPersistedSerialInitiative(root: string): SerialInitiativeSession | null {
 	const expectedWorkspace = safeRealpath(root);
@@ -143,6 +144,7 @@ export function readPersistedSerialInitiative(root: string): SerialInitiativeSes
 	}
 	const delegationLeaseId = typeof raw.delegation_lease_id === "string" ? raw.delegation_lease_id : null;
 	const isDelegatedSession = raw.request_id.startsWith("delegated_worktree:") || delegationLeaseId !== null;
+	const isEntryAuthorizedSession = raw.request_id.startsWith(ENTRY_TOKEN_REQUEST_PREFIX);
 	if (isDelegatedSession) {
 		let activeLease: ReturnType<typeof readWorktreeDelegation> = null;
 		try {
@@ -155,7 +157,8 @@ export function readPersistedSerialInitiative(root: string): SerialInitiativeSes
 		if (raw.request_id !== `delegated_worktree:${activeLease.lease_id}`) return null;
 	}
 	if (typeof raw.plan_digest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(raw.plan_digest)) return null;
-	if (!Array.isArray(raw.queue) || !raw.queue.every((entry) => isValidQueueItem(entry, isDelegatedSession))) return null;
+	const allowCriticalQueue = isDelegatedSession || isEntryAuthorizedSession;
+	if (!Array.isArray(raw.queue) || !raw.queue.every((entry) => isValidQueueItem(entry, allowCriticalQueue))) return null;
 	const sessionCandidate = {
 		initiative_id: raw.initiative_id,
 		carrier,

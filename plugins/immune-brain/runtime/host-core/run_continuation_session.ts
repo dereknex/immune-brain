@@ -447,7 +447,7 @@ export async function applyRunContinuationEvent(host: RunContinuationHost, root:
 			const nextSlice = serial && !serial.halted && serial.cursor < serial.queue.length
 				? serial.queue[serial.cursor]
 				: null;
-			if (nextSlice && nextSlice.task_id !== taskId && (nextSlice.risk as string) !== "critical") {
+			if (nextSlice && nextSlice.task_id !== taskId) {
 				drop(host, statePath(host, sessionId, root), root);
 				return {
 					kind: "continue",

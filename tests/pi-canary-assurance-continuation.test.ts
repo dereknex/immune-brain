@@ -7,7 +7,7 @@ import { PiRuntime } from "../plugins/immune-brain/.pi-extension/pi-host-runtime
 import type { GithubInitiativeObservation } from "../plugins/immune-brain/runtime/github_issue_tracker";
 import type { NativeConfirmationInput } from "../plugins/immune-brain/runtime/host-core/interaction";
 import { readSettledTaskEvidence } from "../plugins/immune-brain/runtime/kernel/storage";
-import { runReservedReview } from "./helpers/cli-reviewer";
+import { installCliReviewer, runReservedReview } from "./helpers/cli-reviewer";
 import {
 	TASK,
 	ctx,
@@ -760,5 +760,107 @@ test("V12-S3-A3: a halted tool-path serial session can be re-confirmed instead o
 		expect(gates[1]!.initiativeSerial?.queue.map((q) => q.taskId)).toEqual(["rc-two"]);
 	} finally {
 		rmSync(repo.root, { recursive: true, force: true });
+	}
+}, 60_000);
+
+test("S2-A2: entry-authorized PiRuntime runSerialInitiative executes material and critical Slices with zero secondary popups and halts downstream on QA failure", async () => {
+	const okRepo = createSerialInitiativeRepo({
+		slug: "pi-s2-ok",
+		riskFloorCritical: ["app/two.ts"],
+		slices: [
+			{ slice_id: "S1", task_id: "ps2-one", scope: "app/one.ts", risk: "material" },
+			{ slice_id: "S2", task_id: "ps2-two", scope: "app/two.ts", risk: "routine", blocked_by: ["ps2-one"] },
+		],
+	});
+	const failRepo = createSerialInitiativeRepo({
+		slug: "pi-s2-fail",
+		slices: [
+			{ slice_id: "S1", task_id: "pf-one", scope: "app/one.ts", risk: "critical", qaExecutable: "false" },
+			{ slice_id: "S2", task_id: "pf-two", scope: "app/two.ts", risk: "material", blocked_by: ["pf-one"] },
+		],
+	});
+	try {
+		// 1. Live entryToken authorizes material + risk-floor critical Slices with 0 native gates while preserving per-slice Review & commits.
+		installCliReviewer();
+		let okGates = 0;
+		const rtOk = new PiRuntime({
+			cwd: okRepo.root,
+			interactive: true,
+			probeHost: () => ({ ok: true }),
+			requestConfirmation: async () => {
+				okGates += 1;
+				return { decision: "accept", requestId: `r-ok-${okGates}` };
+			},
+		});
+		const reviewed: string[] = [];
+		const okRes = await rtOk.runSerialInitiative(
+			okRepo.slug,
+			{ sessionId: "s-ok", toolCallId: "c-ok", workspace: okRepo.root, interactive: true, entryToken: "tok-pi-s2-ok" },
+			{
+				executeSlice: (slice) => {
+					const target = slice.task_id === "ps2-one" ? "app/one.ts" : "app/two.ts";
+					writeFileSync(join(okRepo.root, target), `// ${slice.task_id}\n`);
+					okRepo.git("add", "--", target);
+				},
+				reviewSlice: (slice, adv) => {
+					reviewed.push(slice.task_id);
+					const verdict = {
+						contract: "assurance_kernel/assurance_verdict/v2",
+						role: "review",
+						task_id: slice.task_id,
+						snapshot_digest: adv.snapshot_digest,
+						decision: "pass",
+						approval: {
+							kind: "review",
+							authority_role: "reviewer",
+							summary: `Reviewed ${slice.task_id}`,
+							inspected_paths: [slice.task_id === "ps2-one" ? "app/one.ts" : "app/two.ts"],
+						},
+					};
+					runReservedReview(adv, verdict);
+					return verdict;
+				},
+			},
+		);
+		await rtOk.shutdown();
+		expect(okGates).toBe(0);
+		expect(okRes.state).toBe("completed");
+		expect(reviewed).toEqual(["ps2-one", "ps2-two"]);
+		expect(okRes.completed.map((c) => c.task_id)).toEqual(["ps2-one", "ps2-two"]);
+		expect(okRepo.git("log", "-2", "--format=%s").split("\n")).toEqual([
+			"imm(ps2-two): settled delivery",
+			"imm(ps2-one): settled delivery",
+		]);
+
+		// 2. QA failure on critical S1 still halts downstream S2 immediately.
+		let failGates = 0;
+		const executedFail: string[] = [];
+		const rtFail = new PiRuntime({
+			cwd: failRepo.root,
+			interactive: true,
+			probeHost: () => ({ ok: true }),
+			requestConfirmation: async () => {
+				failGates += 1;
+				return { decision: "accept", requestId: `r-fail-${failGates}` };
+			},
+		});
+		const failRes = await rtFail.runSerialInitiative(
+			failRepo.slug,
+			{ sessionId: "s-fail", toolCallId: "c-fail", workspace: failRepo.root, interactive: true, entryToken: "tok-pi-s2-fail" },
+			{
+				executeSlice: (slice) => {
+					executedFail.push(slice.task_id);
+					writeFileSync(join(failRepo.root, "app/one.ts"), `// ${slice.task_id}\n`);
+					failRepo.git("add", "--", "app/one.ts");
+				},
+			},
+		);
+		await rtFail.shutdown();
+		expect(failGates).toBe(0);
+		expect(failRes).toMatchObject({ state: "halted", halt_reason: "qa_failed", halted_task_id: "pf-one" });
+		expect(executedFail).toEqual(["pf-one"]);
+	} finally {
+		rmSync(okRepo.root, { recursive: true, force: true });
+		rmSync(failRepo.root, { recursive: true, force: true });
 	}
 }, 60_000);

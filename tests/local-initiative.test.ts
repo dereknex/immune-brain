@@ -420,12 +420,33 @@ describe("serial Initiative topological order and queue planning (V12-S3-A1, V12
 			}));
 			expect(readPersistedSerialInitiative(root)).toBeNull();
 
-			// Rejects critical risk smuggled into queue.
+			// Rejects critical risk smuggled into non-entry/non-delegated session queue.
 			writeFileSync(target, JSON.stringify({
 				...saved,
 				queue: [{ ...queue[0], risk: "critical" }, queue[1]],
 			}));
 			expect(readPersistedSerialInitiative(root)).toBeNull();
+
+			// Rehydrates entry-token session carrying a critical Slice when plan_digest matches (S2-A1).
+			const entryQueue = [{ ...queue[0], risk: "critical" as const }, queue[1]];
+			const entryDigest = `sha256:${createHash("sha256").update(JSON.stringify({
+				initiative_id: "serial-persist",
+				carrier: "local",
+				queue: entryQueue.map(({ task_id, slice_id, intent_path, intent_revision, intent_content_hash, risk }) => ({
+					task_id, slice_id, intent_path, intent_revision, intent_content_hash, risk,
+				})),
+			})).digest("hex")}`;
+			writePersistedSerialInitiative(root, {
+				...session,
+				request_id: "entry-token:tok-1",
+				plan_digest: entryDigest,
+				queue: entryQueue,
+			});
+			expect(readPersistedSerialInitiative(root)).toMatchObject({
+				initiative_id: "serial-persist",
+				request_id: "entry-token:tok-1",
+				queue: [{ task_id: "local-a", risk: "critical" }, { task_id: "local-b", risk: "routine" }],
+			});
 
 			// Rejects symlinked persistence file.
 			rmSync(target, { force: true });
@@ -438,5 +459,112 @@ describe("serial Initiative topological order and queue planning (V12-S3-A1, V12
 				rmSync(outside, { force: true });
 			}
 		});
+	});
+
+	it("S2-A1: allowCritical queues ready routine, material, and critical Slices without critical_stop, respects stops, and matches ADR 0044 amendment", () => {
+		withRoot(null, (root) => {
+			execFileSync("git", ["config", "user.name", "Test"], { cwd: root });
+			execFileSync("git", ["config", "user.email", "t@t"], { cwd: root });
+			mkdirSync(join(root, ".imm"), { recursive: true });
+			writeFileSync(
+				join(root, ".imm/risk-floor.json"),
+				JSON.stringify({
+					contract: "assurance_kernel/risk_floor/v1",
+					critical: { paths: ["plugins/immune-brain/runtime/kernel"] },
+				}),
+			);
+			execFileSync("git", ["add", "--", ".imm/risk-floor.json"], { cwd: root });
+			execFileSync("git", ["commit", "-qm", "init"], { cwd: root });
+			const intentFor = (taskId: string, scope: string, risk: "routine" | "material" | "critical") => ({
+				contract: "assurance_kernel/task_intent/v1" as const,
+				task_id: taskId,
+				goal: `Deliver ${taskId}`,
+				acceptance: [{ id: "A1", assertion: `Deliver ${taskId}`, verification: "{}" }],
+				scope_hint: [scope],
+				risk,
+				revision: 1,
+				owner: "user" as const,
+			});
+			const writeAddIntent = (taskId: string, scope: string, risk: "routine" | "material" | "critical") => {
+				const rel = `docs/plans/${taskId}.intent.json`;
+				writeFileSync(join(root, rel), `${JSON.stringify(intentFor(taskId, scope, risk), null, 2)}\n`);
+				execFileSync("git", ["add", "--", rel], { cwd: root });
+			};
+			writeAddIntent("s2-a-crit", "plugins/immune-brain/runtime/kernel/x.ts", "routine");
+			writeAddIntent("s2-a-decl-crit", "crit/**", "critical");
+			writeAddIntent("s2-a-done", "done/**", "routine");
+			const obs = {
+				contract: "immune_brain/local_initiative_observation/v1" as const,
+				initiative_id: SLUG,
+				path: `docs/initiatives/${SLUG}.md`,
+				tasks: [
+					{ task_id: "local-alpha", slice_id: "S1", blocked_by: [] },
+					{ task_id: "s2-a-crit", slice_id: "S2", blocked_by: ["local-alpha"] },
+					{ task_id: "s2-a-decl-crit", slice_id: "S3", blocked_by: ["s2-a-crit"] },
+					{ task_id: "s2-a-done", slice_id: "S4", blocked_by: ["s2-a-decl-crit"] },
+				],
+			};
+			const plan = planSerialInitiativeQueue(root, obs, { allowCritical: true });
+			expect(plan.halted_at).toBeNull();
+			expect(plan.queue.map((item) => [item.task_id, item.risk])).toEqual([
+				["local-alpha", "material"],
+				["s2-a-crit", "critical"],
+				["s2-a-decl-crit", "critical"],
+				["s2-a-done", "routine"],
+			]);
+			expect(plan.ordered.some((item) => item.status === "critical_stop")).toBe(false);
+
+			// Negative controls under allowCritical: stopped Slice & invalid/untracked Slice still halt planning cleanly.
+			const baseHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+			const stoppedIntent = intentFor("s2-a-stopped", "stopped/**", "routine");
+			seedKernelRunForTest(root, {
+				task_id: "s2-a-stopped",
+				terminal: { lifecycle: "stopped" },
+				record: {
+					contract: "assurance_kernel/task_record/v4",
+					task_id: "s2-a-stopped",
+					intent_snapshot: stoppedIntent,
+					intent_ref: { path: "docs/plans/s2-a-stopped.intent.json", content_hash: canonicalIntentHash(stoppedIntent) },
+					lifecycle: "stopped",
+					artifact_state: "frozen",
+					git_base_head: baseHead,
+					baseline: `sha256:${"c".repeat(64)}`,
+					attestations: [],
+					findings: [],
+					history: [],
+				},
+			});
+			const stoppedPlan = planSerialInitiativeQueue(
+				root,
+				{
+					...obs,
+					tasks: [
+						{ task_id: "local-alpha", slice_id: "S1", blocked_by: [] },
+						{ task_id: "s2-a-stopped", slice_id: "S2", blocked_by: ["local-alpha"] },
+						{ task_id: "s2-a-crit", slice_id: "S3", blocked_by: ["s2-a-stopped"] },
+					],
+				},
+				{ allowCritical: true },
+			);
+			expect(stoppedPlan.queue.map((item) => item.task_id)).toEqual(["local-alpha"]);
+			expect(stoppedPlan.halted_at).toMatchObject({ task_id: "s2-a-stopped", status: "stopped" });
+
+			const missingPlan = planSerialInitiativeQueue(
+				root,
+				{
+					...obs,
+					tasks: [
+						{ task_id: "local-alpha", slice_id: "S1", blocked_by: [] },
+						{ task_id: "s2-a-missing", slice_id: "S2", blocked_by: ["local-alpha"] },
+					],
+				},
+				{ allowCritical: true },
+			);
+			expect(missingPlan.queue.map((item) => item.task_id)).toEqual(["local-alpha"]);
+			expect(missingPlan.halted_at).toMatchObject({ task_id: "s2-a-missing", status: "invalid_intent" });
+		});
+
+		const adr = readFileSync(join(import.meta.dir, "../docs/adr/0044-v12-foreground-simplification.md"), "utf8");
+		expect(adr).toContain("Amendment (2026-12-16): Entry-authorized serial `/drive <Initiative>` across all risk rings");
 	});
 });
