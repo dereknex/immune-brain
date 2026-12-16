@@ -130,7 +130,7 @@ export function parseToolResponsePayload(raw: unknown, depth = 0): Record<string
 		});
 		if (firstJsonLine?.trimStart().startsWith("[")) {
 			const arr = parseJsonArrayText(raw);
-			return arr ? unwrapContentArray(arr, depth) : null;
+			if (arr) return unwrapContentArray(arr, depth);
 		}
 		const obj = parseJsonObjectText(raw);
 		if (obj) {

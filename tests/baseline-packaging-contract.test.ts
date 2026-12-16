@@ -231,6 +231,8 @@ describe("immune-brain BASELINE packaging contract", () => {
       "run `stop_command` with the same handle only when the consuming result explicitly returns a fallback `stop_command`",
       "do not make duplicate post-settlement `status` calls once `submit_review` or `advance_assurance` already reports `state: \"completed\"`",
       "without creating redundant `schedule` polling timers",
+      "the task's own TaskIntent and bound Spec are exempted as planning files (`planningPaths`)",
+      "active `/drive <Initiative>` serial entries (`enroll` with `initiative_slug`, including `critical` Slices) are entry-authorized directly under the live entry token without upfront or per-Slice native confirmation popups",
     ]) {
       expect(driveFlat).toContain(phrase)
     }
@@ -258,6 +260,7 @@ describe("immune-brain BASELINE packaging contract", () => {
       expect(doc).not.toContain("a `critical` Slice (which requires an explicit single-task human turn)")
       expect(doc).not.toContain("a result without `stop_command` is a failure and the tab stays open for inspection")
       expect(doc).not.toContain("leave un-enrolled sibling drafts staged in the Git index")
+      expect(doc).not.toContain("the entry token spares only same-Host recovery")
     }
   })
 })

@@ -741,6 +741,10 @@ describe("Antigravity Harness Conformance", () => {
 				state: "review_ready",
 				review_session: { output_path: "/tmp/arr-str.json" },
 			});
+			expect(parseToolResponse(`[INFO] tool started\n${JSON.stringify({ state: "review_ready", review_session: { output_path: "/tmp/log-prefix.json" } })}`)).toEqual({
+				state: "review_ready",
+				review_session: { output_path: "/tmp/log-prefix.json" },
+			});
 			expect(parseToolResponse("not valid json noise")).toBeNull();
 
 			const h = antigravityContinuationFixture();

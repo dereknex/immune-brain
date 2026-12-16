@@ -18174,7 +18174,8 @@ function parseToolResponsePayload(raw, depth = 0) {
     });
     if (firstJsonLine?.trimStart().startsWith("[")) {
       const arr = parseJsonArrayText(raw);
-      return arr ? unwrapContentArray(arr, depth) : null;
+      if (arr)
+        return unwrapContentArray(arr, depth);
     }
     const obj = parseJsonObjectText(raw);
     if (obj) {

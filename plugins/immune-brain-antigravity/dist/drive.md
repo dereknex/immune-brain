@@ -52,10 +52,11 @@ exactly one candidate fits), then call `enroll` with that `task_id` once. The
 current Host opens exactly one native gate, without chat pre-confirmation, and
 enrolls the task in this workspace: no Lane worktree and no Executor tab is
 created. `enroll` is admitted only under this live `drive` entry in the bound
-workspace. Enrollment requires a non-conflicting baseline: pre-existing
-staged or unstaged files outside the task's `scope_hint` (including Initiative
-planning drafts) stay untouched and do not block, while any overlapping
-tracked, staged, or untracked dirty path refuses with `workspace_not_clean: <paths>` before the gate opens, and nothing
+workspace. Enrollment requires a non-conflicting baseline: the task's own
+TaskIntent and bound Spec are exempted as planning files (`planningPaths`), and
+pre-existing staged or unstaged files outside the task's `scope_hint`
+(including Initiative planning drafts) stay untouched and do not block, while
+any other overlapping tracked, staged, or untracked dirty path refuses with `workspace_not_clean: <paths>` before the gate opens, and nothing
 is written. Never stash, discard or commit the user's changes to clear it. The
 task's diff, attribution and changed paths are taken from its Enrollment HEAD.
 Files beyond `scope_hint` are disclosed in Review evidence, not refused. Then
@@ -282,8 +283,12 @@ is recorded as a separate follow-up rather than resolved here.
   design, or decomposition, and returns any other proposal to the executing
   session. No Host refuses a file edit because of the session's entry.
 - Run entry decision hosting (ADR 0025). The literal-user `drive` entry needs
-  no chat confirmation; `enroll` keeps one native gate, and the entry token
-  spares only same-Host recovery.
+  no chat confirmation; `enroll` keeps one native gate for single-task
+  middle/inner-ring entries, whereas outer-ring `routine` single-task entries
+  and active `/drive <Initiative>` serial entries (`enroll` with
+  `initiative_slug`, including `critical` Slices) are entry-authorized directly
+  under the live entry token without upfront or per-Slice native confirmation
+  popups, and the entry token also governs same-Host recovery.
   Within one entry, only a side-effect-free rejection is retried, at most twice,
   and preflight is rerun before each retry; judge retryability from the
   rejection text and `recovery_action`. `plan_changed`, `head_moved` and a claim
