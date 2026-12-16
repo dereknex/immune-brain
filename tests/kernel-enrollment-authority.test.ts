@@ -420,20 +420,23 @@ describe("ADR 0044 three-ring risk floor & zero-popup outer routine (V12-S1-A2)"
 		}
 	});
 
-	test("classifySingleTaskEnrollmentDirt separates staged_outside_task from unstaged_in_scope while preserving singleTaskEnrollmentDirt", () => {
+	test("classifySingleTaskEnrollmentDirt separates staged_in_scope from unstaged_in_scope and ignores non-conflicting out-of-scope paths", () => {
 		const root = threeRingRepo("cls-task", ["src"], "routine");
 		try {
 			writeFileSync(join(root, "src/app.ts"), "export const a = 2;\n");
-			writeFileSync(join(root, "extra.txt"), "staged\n");
+			writeFileSync(join(root, "src/staged.ts"), "export const s = 1;\n");
+			execFileSync("git", ["add", "src/staged.ts"], { cwd: root });
+			writeFileSync(join(root, "extra.txt"), "staged outside scope\n");
 			execFileSync("git", ["add", "extra.txt"], { cwd: root });
 			const intent = parseTaskIntentV1(JSON.parse(require("node:fs").readFileSync(join(root, "docs/plans/cls-task.intent.json"), "utf8")));
 			const classified = classifySingleTaskEnrollmentDirt(root, "docs/plans/cls-task.intent.json", intent);
-			expect(classified.staged_outside_task).toEqual(["extra.txt"]);
+			expect(classified.staged_in_scope).toEqual(["src/staged.ts"]);
 			expect(classified.unstaged_in_scope).toEqual(["src/app.ts"]);
-			expect(singleTaskEnrollmentDirt(root, "docs/plans/cls-task.intent.json", intent)).toEqual(["extra.txt", "src/app.ts"]);
+			expect(singleTaskEnrollmentDirt(root, "docs/plans/cls-task.intent.json", intent)).toEqual(["src/app.ts", "src/staged.ts"]);
 			const msg = formatEnrollmentDirtMessage(classified);
-			expect(msg).toContain("staged_outside_task: extra.txt");
+			expect(msg).toContain("staged_in_scope: src/staged.ts");
 			expect(msg).toContain("unstaged_in_scope: src/app.ts");
+			expect(msg).not.toContain("extra.txt");
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}

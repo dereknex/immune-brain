@@ -590,10 +590,13 @@ test("V12-S3-A3: serial execution halts immediately on QA failure, Review rework
 			expect(res.completed).toEqual([]);
 		}
 
-		// Case 5a: pre-existing staged dirt refuses before opening gate
+		// Case 5a: pre-existing staged dirt INSIDE scope_hint refuses before opening gate (non-conflicting staged dirt outside scope does not)
 		{
 			writeFileSync(join(stagedDirtyRepo.root, "notes.txt"), "staged unrelated\n");
 			stagedDirtyRepo.git("add", "--", "notes.txt");
+			mkdirSync(join(stagedDirtyRepo.root, "app"), { recursive: true });
+			writeFileSync(join(stagedDirtyRepo.root, "app/one.ts"), "// staged conflict\n");
+			stagedDirtyRepo.git("add", "--", "app/one.ts");
 			let gates = 0;
 			const rt = new PiRuntime({
 				cwd: stagedDirtyRepo.root,
@@ -612,6 +615,8 @@ test("V12-S3-A3: serial execution halts immediately on QA failure, Review rework
 			await rt.shutdown();
 			expect(gates).toBe(0);
 			expect(res).toMatchObject({ state: "halted", halt_reason: "dirty_conflict", halted_task_id: "sd-one" });
+			expect(String(res.detail)).toContain("app/one.ts");
+			expect(String(res.detail)).not.toContain("notes.txt");
 		}
 
 		// Case 5b: mutating baseline unstaged file during S1 halts with dirty_conflict without enrolling S2

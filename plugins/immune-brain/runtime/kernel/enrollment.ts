@@ -66,9 +66,9 @@ export function classifySingleTaskEnrollmentDirt(root: string, intentPath: strin
 
 export function formatEnrollmentDirtMessage(classified: ClassifiedDirtyWorkspacePaths): string {
 	const parts: string[] = [];
-	if (classified.staged_outside_task.length > 0) {
+	if (classified.staged_in_scope.length > 0) {
 		parts.push(
-			`staged_outside_task: ${classified.staged_outside_task.join(", ")} (unstage with \`git reset HEAD -- ${classified.staged_outside_task.join(" ")}\`)`,
+			`staged_in_scope: ${classified.staged_in_scope.join(", ")} (unstage with \`git reset HEAD -- ${classified.staged_in_scope.join(" ")}\`)`,
 		);
 	}
 	if (classified.unstaged_in_scope.length > 0) {

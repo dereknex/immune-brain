@@ -1822,4 +1822,59 @@ async function capturedToolFailure(promise: Promise<unknown>): Promise<Record<st
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
+
+	test("S1-A3: Pi status supports task_id and initiative_slug zero-write preflight without failing on un-enrolled candidates", async () => {
+		const root = mkdtempSync(join(tmpdir(), "pi-status-preflight-"));
+		try {
+			const slug = "pi-preflight";
+			const taskId = `${slug}-s1`;
+			mkdirSync(join(root, "docs", "plans"), { recursive: true });
+			mkdirSync(join(root, "docs", "initiatives"), { recursive: true });
+			mkdirSync(join(root, "src"), { recursive: true });
+			writeFileSync(join(root, ".gitignore"), ".imm/\n");
+			writeFileSync(join(root, "src", "target.ts"), "export const v = 1;\n");
+			writeFileSync(join(root, "outside.ts"), "export const o = 1;\n");
+			writeFileSync(join(root, "docs", "plans", `${taskId}.intent.json`), `${JSON.stringify({
+				contract: "assurance_kernel/task_intent/v1",
+				task_id: taskId,
+				owner: "user",
+				goal: "pi preflight",
+				acceptance: [{ id: "A1", assertion: "ok", verification: "bun test" }],
+				scope_hint: [`docs/plans/${taskId}.intent.json`, "src/target.ts"],
+				risk: "material",
+				revision: 1,
+			}, null, 2)}\n`);
+			writeFileSync(join(root, "docs", "initiatives", `${slug}.md`), `# ${slug}\n\n## S1: First\nTasks:\n- ${taskId}\n`);
+			execFileSync("git", ["init", "-q", "-b", "main"], { cwd: root });
+			execFileSync("git", ["config", "user.name", "Test"], { cwd: root });
+			execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: root });
+			execFileSync("git", ["add", "-A"], { cwd: root });
+			execFileSync("git", ["commit", "-qm", "init"], { cwd: root });
+
+			const { tools } = loadSurface();
+			const kernel = tools.find((tool) => tool.name === "imm_kernel_canary")!;
+			expect(Check(kernel.parameters as never, { action: { op: "status", initiative_slug: slug } })).toBe(true);
+
+			const ctx = makeCtx(root, makeUI());
+			writeFileSync(join(root, "outside.ts"), "export const o = 2;\n");
+			execFileSync("git", ["add", "outside.ts"], { cwd: root });
+			const cleanTask = JSON.parse((await kernel.execute("p1", { task_id: taskId, action: { op: "status" } }, undefined, undefined, ctx)).content[0].text);
+			const cleanInit = JSON.parse((await kernel.execute("p2", { action: { op: "status", initiative_slug: slug } }, undefined, undefined, ctx)).content[0].text);
+			expect(cleanTask.enrollment_blockers).toEqual([]);
+			expect(cleanInit.enrollment_blockers).toEqual([]);
+			expect(existsSync(join(root, ".imm", "state"))).toBe(false);
+
+			writeFileSync(join(root, "src", "target.ts"), "export const v = 2;\n");
+			execFileSync("git", ["add", "src/target.ts"], { cwd: root });
+			const dirtyTask = JSON.parse((await kernel.execute("p3", { task_id: taskId, action: { op: "status" } }, undefined, undefined, ctx)).content[0].text);
+			const dirtyInit = JSON.parse((await kernel.execute("p4", { action: { op: "status", initiative_slug: slug } }, undefined, undefined, ctx)).content[0].text);
+			expect(dirtyTask.enrollment_blockers).toHaveLength(1);
+			expect(dirtyTask.enrollment_blockers[0]).toContain("workspace_not_clean: src/target.ts");
+			expect(dirtyTask.enrollment_blockers[0]).toContain("staged_in_scope: src/target.ts");
+			expect(dirtyInit.enrollment_blockers).toEqual(dirtyTask.enrollment_blockers);
+			expect(existsSync(join(root, ".imm", "state"))).toBe(false);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 });

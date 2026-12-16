@@ -9,7 +9,7 @@ import { singleTaskEnrollmentDirt } from "../plugins/immune-brain/runtime/kernel
 import { canonicalIntentHash, parseTaskIntentV1 } from "../plugins/immune-brain/runtime/kernel/intent";
 import { recoverKernelStoreFollowUps } from "../plugins/immune-brain/runtime/kernel/storage";
 import { auditRunRecordPath, auditRunTerminalProofPath } from "../plugins/immune-brain/runtime/kernel/storage_paths";
-import { taskStatusIdentity } from "../plugins/immune-brain/runtime/workspace_scope";
+import { taskStatusIdentity, writeEnrollmentBaseline } from "../plugins/immune-brain/runtime/workspace_scope";
 import { seedKernelRunForTest } from "./fixtures/mutation-authority-test-seam";
 
 const SUBJECT = "chore(imm): commit Enrollment preconditions for demo-task";
@@ -419,10 +419,14 @@ describe("settle commit under the Git integration preference (ADR 0024, SCN-4)",
 		const auditStatus = git(root, "status", "--short", "--", `.imm/audit/${taskId}`).split("\n").filter(Boolean);
 		expect(auditStatus).toEqual(auditPaths.map((path) => `A  ${path}`));
 		expect([observed(root, "other/staged.ts"), observed(root, "other/loose.ts")]).toEqual(outside);
-		// Committing the staged task delivery + audit pair leaves subsequent single-task enrollment refusing only remaining staged dirt (ADR 0044 allows out-of-scope unstaged dirt).
+		// Committing the staged task delivery + audit pair leaves subsequent single-task enrollment ignoring non-conflicting staged dirt outside scope_hint and refusing only in-scope dirt.
 		git(root, "commit", "-qm", "user commit", "--", "src/a.ts", ...auditPaths);
-		expect(singleTaskEnrollmentDirt(root, intentPath, intent)).toEqual(["other/staged.ts"]);
-		git(root, "reset", "--quiet", "HEAD", "--", "other/staged.ts");
+		expect(singleTaskEnrollmentDirt(root, intentPath, intent)).toEqual([]);
+		writeFileSync(join(root, "src/a.ts"), "a2\n");
+		git(root, "add", "--", "src/a.ts");
+		expect(singleTaskEnrollmentDirt(root, intentPath, intent)).toEqual(["src/a.ts"]);
+		git(root, "reset", "--quiet", "HEAD", "--", "src/a.ts");
+		writeFileSync(join(root, "src/a.ts"), "a1\n");
 		expect(singleTaskEnrollmentDirt(root, intentPath, intent)).toEqual([]);
 	});
 
@@ -552,5 +556,91 @@ describe("settle commit under the Git integration preference (ADR 0024, SCN-4)",
 			},
 		});
 		expect(git(hookRepo.root, "rev-parse", "HEAD")).toBe(hookRepo.base);
+	});
+
+	test("commitSettledDelivery preserves pre-existing non-conflicting staged modified and added baseline entries outside the commit tree", () => {
+		const root = repo();
+		const s1TaskId = "slice-one";
+		const s1IntentPath = `docs/plans/${s1TaskId}.intent.json`;
+		const intent = parseTaskIntentV1({
+			contract: "assurance_kernel/task_intent/v1",
+			task_id: s1TaskId,
+			owner: "user",
+			goal: "deliver src/a.ts beside staged baseline",
+			risk: "routine",
+			revision: 1,
+			scope_hint: ["src/a.ts", s1IntentPath],
+			acceptance: [{ id: "AC1", assertion: "settle", verification: "true" }],
+		});
+		mkdirSync(join(root, "docs/plans"), { recursive: true });
+		writeFileSync(join(root, s1IntentPath), `${JSON.stringify(intent, null, 2)}\n`);
+		writeFileSync(join(root, ".gitignore"), ".imm/state/\n.imm/config.json\n");
+		mkdirSync(join(root, ".imm"), { recursive: true });
+		writeFileSync(join(root, ".imm/config.json"), JSON.stringify({
+			contract: "immune_brain/project_config/v2",
+			git_integration: "auto",
+			audit_export: "local",
+		}));
+		git(root, "add", s1IntentPath, ".gitignore");
+		git(root, "commit", "-qm", "plan s1");
+		const base = git(root, "rev-parse", "HEAD");
+
+		// Pre-existing non-conflicting staged modified + staged added sibling draft before Enrollment baseline.
+		writeFileSync(join(root, "other/staged.ts"), "s1-baseline\n");
+		writeFileSync(join(root, "docs/plans/sibling.intent.json"), "{\"sibling\":true}\n");
+		git(root, "add", "--", "other/staged.ts", "docs/plans/sibling.intent.json");
+		writeEnrollmentBaseline(root, [s1IntentPath], true);
+
+		const beforeModified = observed(root, "other/staged.ts");
+		const beforeSibling = observed(root, "docs/plans/sibling.intent.json");
+
+		// Stage S1 delivery.
+		writeFileSync(join(root, "src/a.ts"), "a1\n");
+		git(root, "add", "--", "src/a.ts");
+		const draft = {
+			contract: "assurance_kernel/task_record/v4",
+			task_id: s1TaskId,
+			intent_snapshot: intent,
+			intent_ref: { path: s1IntentPath, content_hash: canonicalIntentHash(intent) },
+			git_base_head: base,
+		};
+		const diffHash = taskStatusIdentity(root, draft).diff_hash;
+		seedKernelRunForTest(root, {
+			task_id: s1TaskId,
+			terminal: { lifecycle: "done" },
+			record: {
+				...draft,
+				lifecycle: "done",
+				artifact_state: "frozen",
+				baseline: `sha256:${"a".repeat(64)}`,
+				findings: [],
+				history: [],
+				attestations: [{
+					id: "qa-1",
+					kind: "qa",
+					authority_role: "qa",
+					actor_id: "qa",
+					task_revision: 1,
+					intent_content_hash: canonicalIntentHash(intent),
+					diff_hash: diffHash,
+					summary: "passed",
+					acceptance_results: [{ acceptance_id: "AC1", status: "passed", summary: "passed" }],
+				}],
+			},
+		});
+		recoverKernelStoreFollowUps(root, s1TaskId);
+
+		const settle = commitSettledDelivery(root, s1TaskId);
+		expect(settle).toMatchObject({ mode: "auto", committed: true, paths: ["src/a.ts"] });
+		expect(git(root, "show", "--name-only", "--format=", "HEAD").split("\n").filter(Boolean)).toEqual(["src/a.ts"]);
+		const headTree = git(root, "ls-tree", "-r", "--name-only", "HEAD").split("\n").filter(Boolean);
+		expect(headTree).not.toContain("docs/plans/sibling.intent.json");
+		expect(git(root, "show", "HEAD:other/staged.ts")).toBe("s0");
+		expect(observed(root, "other/staged.ts")).toEqual(beforeModified);
+		expect(observed(root, "docs/plans/sibling.intent.json")).toEqual(beforeSibling);
+		expect(git(root, "diff", "--cached", "--name-only").split("\n").filter(Boolean).sort()).toEqual([
+			"docs/plans/sibling.intent.json",
+			"other/staged.ts",
+		]);
 	});
 });

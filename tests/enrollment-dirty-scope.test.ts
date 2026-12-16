@@ -172,15 +172,78 @@ describe("ADR 0044 baseline dirt coexistence (V12-S1-A1)", () => {
 		});
 	}
 
-	test("refuses pre-existing staged dirt outside scope_hint at Enrollment", () => {
+	test("allows non-conflicting staged dirt outside scope_hint (including Initiative and sibling drafts) at Enrollment and excludes it from delivery snapshots", () => {
 		const root = repo();
 		try {
+			const baseHead = git(root, ["rev-parse", "HEAD"]);
+			mkdirSync(join(root, "docs", "initiatives"), { recursive: true });
 			writeFileSync(join(root, "outside.ts"), "export const outside = 'staged';\n");
-			git(root, ["add", "outside.ts"]);
+			writeFileSync(join(root, "docs", "initiatives", "demo.md"), "# Demo\n");
+			writeFileSync(join(root, "docs", "plans", "other.intent.json"), "{}\n");
+			git(root, ["add", "outside.ts", "docs/initiatives/demo.md", "docs/plans/other.intent.json"]);
 			const { registry, capability, input } = enroll(root);
-			expect(() => enrollCanaryTask(root, input, registry)).toThrow(/workspace_not_clean: .*outside\.ts/);
-			expect(registry.isConsumed(capability)).toBe(false);
-			expect(readBackendClaim(root)).toBeNull();
+			const rehearsal = runEnrollmentRehearsal(root, input, capability, registry);
+			expect(rehearsal.evidence.outcome).toBe("ready");
+
+			const enrolled = enrollCanaryTask(root, input, registry);
+			expect(enrolled.record.lifecycle).toBe("active");
+			expect(registry.isConsumed(capability)).toBe(true);
+			const baseline = JSON.parse(readFileSync(join(root, ".imm/state/enrollment-baseline.json"), "utf8"));
+			expect(Object.keys(baseline.staged_files).sort()).toEqual([
+				"docs/initiatives/demo.md",
+				"docs/plans/other.intent.json",
+				"outside.ts",
+			]);
+
+			writeFileSync(join(root, "src", "task.ts"), "export const task = 'work';\n");
+			git(root, ["add", "src/task.ts"]);
+			expect(Object.keys(captureGitTaskSnapshot(root, SCOPE, TASK).staged_files)).toEqual(["src/task.ts"]);
+			expect(Object.keys(captureGitTaskRevisionSnapshot(root, SCOPE, baseHead, TASK).changed_paths)).toEqual(["src/task.ts"]);
+			expect(readFileSync(join(root, "outside.ts"), "utf8")).toBe("export const outside = 'staged';\n");
+		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
+
+	test("fails closed with baseline_dirt_modified when a baseline-staged file is edited, deleted, unstaged, or re-staged mid-task", () => {
+		const root = repo();
+		try {
+			const baseHead = git(root, ["rev-parse", "HEAD"]);
+			writeFileSync(join(root, "outside.ts"), "export const outside = 'staged-v1';\n");
+			git(root, ["add", "outside.ts"]);
+			const { registry, input } = enroll(root);
+			enrollCanaryTask(root, input, registry);
+
+			// Edit in worktree while index remains unchanged.
+			writeFileSync(join(root, "outside.ts"), "export const outside = 'mutated';\n");
+			expect(() => captureGitTaskSnapshot(root, SCOPE, TASK)).toThrow(/baseline_dirt_modified: .*outside\.ts/);
+			expect(() => captureGitTaskRevisionSnapshot(root, SCOPE, baseHead, TASK)).toThrow(/baseline_dirt_modified: .*outside\.ts/);
+
+			// Re-stage with mutated bytes.
+			git(root, ["add", "outside.ts"]);
+			expect(() => captureGitTaskRevisionSnapshot(root, SCOPE, baseHead, TASK)).toThrow(/baseline_dirt_modified: .*outside\.ts/);
+
+			// Unstage back to HEAD.
+			git(root, ["reset", "-q", "HEAD", "--", "outside.ts"]);
+			expect(() => captureGitTaskRevisionSnapshot(root, SCOPE, baseHead, TASK)).toThrow(/baseline_dirt_modified: .*outside\.ts/);
+
+			// Delete from worktree.
+			rmSync(join(root, "outside.ts"));
+			expect(() => captureGitTaskRevisionSnapshot(root, SCOPE, baseHead, TASK)).toThrow(/baseline_dirt_modified: .*outside\.ts/);
+		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
+
+	test("rejects out-of-repo scope paths and detects symlinked baseline target drift", () => {
+		const root = repo();
+		try {
+			const baseHead = git(root, ["rev-parse", "HEAD"]);
+			const { symlinkSync } = require("node:fs");
+			symlinkSync("outside.ts", join(root, "out-link"));
+			const { registry, input } = enroll(root);
+			enrollCanaryTask(root, input, registry);
+
+			rmSync(join(root, "out-link"));
+			symlinkSync("src/task.ts", join(root, "out-link"));
+			expect(() => captureGitTaskRevisionSnapshot(root, SCOPE, baseHead, TASK)).toThrow(/baseline_dirt_modified: .*out-link/);
+			expect(() => captureGitTaskRevisionSnapshot(root, ["../outside"], baseHead, TASK)).toThrow(/not a canonical project-relative path/);
 		} finally { rmSync(root, { recursive: true, force: true }); }
 	});
 
@@ -335,11 +398,11 @@ describe("Review revision publication", () => {
 	});
 });
 
-describe("Enrollment dirt classification (staged_outside_task vs unstaged_in_scope)", () => {
-	test("allows out-of-scope unstaged drafts, refuses pre-staged sibling drafts with git reset hint, and classifies unstaged in-scope dirt", () => {
+describe("Enrollment dirt classification (staged_in_scope vs unstaged_in_scope)", () => {
+	test("allows out-of-scope staged and unstaged drafts, refuses staged in-scope dirt with git reset hint, and classifies unstaged in-scope dirt", () => {
 		const root = repo();
 		try {
-			// Out-of-scope unstaged planning drafts do not block Enrollment.
+			// Out-of-scope unstaged and staged planning drafts do not block Enrollment.
 			mkdirSync(join(root, "docs", "specs"), { recursive: true });
 			writeFileSync(join(root, "docs", "plans", "sibling.intent.json"), "{}\n");
 			writeFileSync(join(root, "docs", "specs", "sibling.spec.md"), "# Sibling\n");
@@ -349,22 +412,30 @@ describe("Enrollment dirt classification (staged_outside_task vs unstaged_in_sco
 				expect(rehearsal.evidence.outcome).toBe("ready");
 			}
 
-			// Pre-staged sibling draft or unrelated spec blocks with staged_outside_task and git reset hint.
 			git(root, ["add", "docs/plans/sibling.intent.json", "docs/specs/sibling.spec.md"]);
+			{
+				const { registry, capability, input } = enroll(root);
+				const rehearsal = runEnrollmentRehearsal(root, input, capability, registry);
+				expect(rehearsal.evidence.outcome).toBe("ready");
+			}
+
+			// Staged in-scope dirt blocks with staged_in_scope and git reset hint.
+			writeFileSync(join(root, "src", "task.ts"), "export const task = 'staged-conflict';\n");
+			git(root, ["add", "src/task.ts"]);
 			{
 				const { registry, capability, input } = enroll(root);
 				const rehearsal = runEnrollmentRehearsal(root, input, capability, registry);
 				expect(rehearsal.evidence.outcome).toBe("not_ready");
 				const blocker = rehearsal.evidence.blockers.join("\n");
-				expect(blocker).toContain("workspace_not_clean:");
-				expect(blocker).toContain("staged_outside_task:");
-				expect(blocker).toContain("git reset HEAD -- docs/plans/sibling.intent.json docs/specs/sibling.spec.md");
+				expect(blocker).toContain("workspace_not_clean: src/task.ts");
+				expect(blocker).toContain("staged_in_scope: src/task.ts");
+				expect(blocker).toContain("git reset HEAD -- src/task.ts");
+				expect(blocker).not.toContain("docs/plans/sibling.intent.json");
 				expect(blocker).not.toMatch(/commit, stash or revert|commit (them|these|it) /i);
 			}
 
-			// Clear staged drafts, then dirty an in-scope file in worktree.
-			git(root, ["reset", "HEAD", "--", "docs/plans/sibling.intent.json", "docs/specs/sibling.spec.md"]);
-			writeFileSync(join(root, "src", "task.ts"), "export const task = 'unstaged';\n");
+			// Unstage in-scope file while leaving its working-tree edit: classifies as unstaged_in_scope.
+			git(root, ["reset", "HEAD", "--", "src/task.ts"]);
 			{
 				const { registry, capability, input } = enroll(root);
 				const rehearsal = runEnrollmentRehearsal(root, input, capability, registry);

@@ -9,13 +9,15 @@ import { reconcileReviewRefs } from "../assurance/review_evidence";
 import { commitPendingDeliveryBeforeComplete, type SettleCommitResult } from "../assurance/workflow_autocommit";
 import { projectAssurance, type ReworkChoice, type ReworkExitsReadiness } from "../kernel/assurance_projection";
 import { createMutationAuthorityRegistry, type MutationAuthorityRegistry } from "../kernel/authority_port";
-import { readBackendClaim } from "../kernel/backend_claim";
+import { readBackendClaim, readTaskTombstone } from "../kernel/backend_claim";
 import { createCanaryApplication } from "../kernel/canary_application";
 import { createEnrollmentAuthorityRegistry } from "../kernel/enrollment_authority";
+import { classifySingleTaskEnrollmentDirt, formatEnrollmentDirtMessage } from "../kernel/enrollment";
+import { readTaskIntent } from "../kernel/intent";
 import { readTaskRecordRaw } from "../kernel/storage";
 import { inspectStorageLayout, SERIAL_INITIATIVE_STATE_RELATIVE } from "../kernel/storage_paths";
 import { readWorktreeDelegation } from "../kernel/worktree_delegation";
-import type { SerialInitiativePlan, SerialInitiativeQueueItem, SerialInitiativeSliceStatus } from "../local_initiative";
+import { normalizeInitiativeSlug, observeInitiative, planSerialInitiativeQueue, type SerialInitiativePlan, type SerialInitiativeQueueItem, type SerialInitiativeSliceStatus } from "../local_initiative";
 import { evaluateNativeGate, isPrivilegedOperation, NativeAuthorityError, type NativeConfirmationInput, type NativeConfirmationPort, type NativeConfirmationResult } from "./interaction";
 import { ConfirmationPreviewSignal, classifySerialHaltFromResult, diffSnapshotOf, executeOrdinaryKernelOperation, nextScopeDiffProvider, readTaskIntentForRecord, throwIfCancelled, type HostKind, type HostProbe, type HostRuntimeOptions, type HostRuntimeProfile, type SerialInitiativeCompletedSlice, type SerialInitiativeHaltReason, type SerialInitiativeSession, type SerialInitiativeSessionSummary, type ToolMeta } from "./runtime_support";
 
@@ -474,6 +476,46 @@ export abstract class HostRuntimeBase {
 	/** The status Tool: readable with unstaged in-scope paths, which come back as a warning. */
 	async status(taskId: string, nextScope?: readonly string[]) {
 		return nextScope ? this.project(taskId, nextScope) : projectTaskStatus(this.cwd, taskId);
+	}
+
+	/** Read-only check whether a task already owns an active record or terminal tombstone. */
+	hasTaskRecordOrTombstone(taskId: string): boolean {
+		return Boolean(readTaskRecordRaw(this.cwd, taskId).record || readTaskTombstone(this.cwd, taskId));
+	}
+
+	/**
+	 * Zero-write Enrollment conflict preflight for status({ task_id | initiative_slug }).
+	 * Surfaces exact in-scope dirt blockers before code exploration without mutating `.imm/state/`.
+	 */
+	async preflightEnrollmentBlockers(options: { taskId?: string; initiativeSlug?: string }): Promise<string[]> {
+		if (readBackendClaim(this.cwd) !== null) return [];
+		const explicitTaskId = options.taskId?.trim() ?? "";
+		const initiativeSlug = options.initiativeSlug?.trim() ?? "";
+		let targetTaskId = explicitTaskId;
+		if (!targetTaskId && initiativeSlug) {
+			try {
+				const slug = normalizeInitiativeSlug(initiativeSlug);
+				const observation = await observeInitiative(this.cwd, slug);
+				const plan = planSerialInitiativeQueue(this.cwd, observation, { allowCritical: true });
+				targetTaskId = plan.queue[0]?.task_id ?? plan.halted_at?.task_id ?? "";
+				if (!targetTaskId) return [];
+			} catch (error) {
+				return [error instanceof Error ? error.message : String(error)];
+			}
+		}
+		if (!targetTaskId) return [];
+		if (this.hasTaskRecordOrTombstone(targetTaskId)) return [];
+		let candidate: ReturnType<typeof readTaskIntent>;
+		try {
+			candidate = readTaskIntent(this.cwd, targetTaskId);
+		} catch (error) {
+			if (initiativeSlug && !explicitTaskId) {
+				return [error instanceof Error ? error.message : String(error)];
+			}
+			return [];
+		}
+		const classified = classifySingleTaskEnrollmentDirt(this.cwd, candidate.intent_ref.path, candidate.intent);
+		return classified.all.length > 0 ? [formatEnrollmentDirtMessage(classified)] : [];
 	}
 
 	/** The refusing projection every mutation and authorization is bound to. */

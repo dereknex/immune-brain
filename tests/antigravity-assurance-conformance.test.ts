@@ -4108,4 +4108,65 @@ describe("Antigravity serial initiative enrollment without task_id", () => {
 
 		await mcp.shutdown();
 	}, 30_000);
+
+	it("S1-A3: zero-write status({ task_id }) and status({ initiative_slug }) surface in-scope enrollment_blockers and stay empty for out-of-scope dirt", async () => {
+		const slug = "agy-preflight";
+		const taskId = `${slug}-s1`;
+		const root = makeDir("status-preflight");
+		const store = makeDir("status-store");
+		const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+		mkdirSync(join(root, "docs", "plans"), { recursive: true });
+		mkdirSync(join(root, "docs", "initiatives"), { recursive: true });
+		mkdirSync(join(root, "src"), { recursive: true });
+		writeFileSync(join(root, ".gitignore"), ".imm/state/\n");
+		writeFileSync(join(root, "src/target.ts"), "export const v = 1;\n");
+		writeFileSync(join(root, "outside.ts"), "export const o = 1;\n");
+		writeFileSync(join(root, "docs/plans", `${taskId}.intent.json`), `${JSON.stringify({
+			contract: "assurance_kernel/task_intent/v1",
+			task_id: taskId,
+			owner: "user",
+			goal: "agy status preflight",
+			acceptance: [{ id: "A1", assertion: "ok", verification: "bun test" }],
+			scope_hint: [`docs/plans/${taskId}.intent.json`, "src/target.ts"],
+			risk: "material",
+			revision: 1,
+		}, null, 2)}\n`);
+		writeFileSync(join(root, "docs/initiatives", `${slug}.md`), `# ${slug}\n\n## S1: First\nTasks:\n- ${taskId}\n`);
+		git("init", "-q", "-b", "main");
+		git("config", "user.email", "test@example.com");
+		git("config", "user.name", "Test User");
+		git("add", "-A");
+		git("commit", "-qm", "init");
+
+		const mcp = createAntigravityMcpRuntime({
+			cwd: root,
+			interactive: true,
+			confirmationStoreRoot: store,
+		});
+		const callStatus = async (args: { task_id?: string; initiative_slug?: string }) =>
+			await mcp.callTool("status", args, { toolCallId: `conv-status:1` }) as Record<string, any>;
+
+		// Out-of-scope staged + unstaged dirt -> empty enrollment_blockers and zero .imm/state writes.
+		writeFileSync(join(root, "outside.ts"), "export const o = 2;\n");
+		git("add", "outside.ts");
+		writeFileSync(join(root, "scratch.txt"), "unrelated\n");
+		const cleanTask = await callStatus({ task_id: taskId });
+		const cleanInit = await callStatus({ initiative_slug: slug });
+		expect(cleanTask.enrollment_blockers).toEqual([]);
+		expect(cleanInit.enrollment_blockers).toEqual([]);
+		expect(existsSync(join(root, ".imm/state"))).toBe(false);
+
+		// In-scope unstaged conflict -> exact blocker naming src/target.ts, zero .imm/state writes.
+		writeFileSync(join(root, "src/target.ts"), "export const v = 2;\n");
+		const dirtyTask = await callStatus({ task_id: taskId });
+		const dirtyInit = await callStatus({ initiative_slug: slug });
+		expect(dirtyTask.enrollment_blockers).toHaveLength(1);
+		expect(dirtyTask.enrollment_blockers[0]).toContain("workspace_not_clean: src/target.ts");
+		expect(dirtyTask.enrollment_blockers[0]).toContain("unstaged_in_scope: src/target.ts");
+		expect(dirtyTask.enrollment_blockers[0]).not.toContain("outside.ts");
+		expect(dirtyInit.enrollment_blockers).toEqual(dirtyTask.enrollment_blockers);
+		expect(existsSync(join(root, ".imm/state"))).toBe(false);
+
+		await mcp.shutdown();
+	}, 30_000);
 });

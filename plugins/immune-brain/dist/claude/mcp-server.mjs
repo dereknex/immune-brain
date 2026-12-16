@@ -6016,8 +6016,25 @@ function isOwnPlanningSidecar(path, taskId) {
 function isOtherTaskSidecar(path, taskId) {
   return /^docs\/plans\/(?:archive\/)?[^/]+\.intent\.json$/.test(path) && !isOwnPlanningSidecar(path, taskId);
 }
+function isUnchangedBaselineStaged(root, path, baseline) {
+  if (!baseline?.whole_workspace_delivery || !baseline.staged_files)
+    return false;
+  if (!Object.prototype.hasOwnProperty.call(baseline.staged_files, path))
+    return false;
+  const expected = baseline.staged_files[path];
+  if (!expected)
+    return false;
+  const current = indexEntry(root, path);
+  if ((current?.mode ?? null) !== expected.mode || (current?.oid ?? null) !== expected.oid)
+    return false;
+  return fileFingerprint(root, path) === baseline.dirty_files[path];
+}
 function isUnchangedBaselineDirt(root, path, staged, baseline) {
-  if (!baseline?.whole_workspace_delivery || staged.has(path))
+  if (!baseline?.whole_workspace_delivery)
+    return false;
+  if (staged.has(path))
+    return isUnchangedBaselineStaged(root, path, baseline);
+  if (baseline.staged_files && Object.prototype.hasOwnProperty.call(baseline.staged_files, path))
     return false;
   const expected = baseline.dirty_files[path];
   return expected !== undefined && fileFingerprint(root, path) === expected;
@@ -6027,7 +6044,16 @@ function assertBaselineDirtUntouched(root, stagedPaths, taskId, outOfScope) {
   if (!baseline?.whole_workspace_delivery)
     return;
   const staged = new Set(stagedPaths);
-  const modified = Object.keys(baseline.dirty_files).filter((path) => !isNonDeliveryPath(path) && !isOwnPlanningSidecar(path, taskId) && !isPlanningNoise(path, taskId)).filter((path) => staged.has(path) || fileFingerprint(root, path) !== baseline.dirty_files[path]).sort(comparePaths);
+  const trackedBaselinePaths = new Set([
+    ...Object.keys(baseline.dirty_files),
+    ...Object.keys(baseline.staged_files ?? {})
+  ]);
+  const modified = [...trackedBaselinePaths].filter((path) => !isNonDeliveryPath(path) && !isOwnPlanningSidecar(path, taskId) && !isPlanningNoise(path, taskId)).filter((path) => {
+    if (baseline.staged_files && Object.prototype.hasOwnProperty.call(baseline.staged_files, path)) {
+      return !staged.has(path) || !isUnchangedBaselineStaged(root, path, baseline);
+    }
+    return staged.has(path) || fileFingerprint(root, path) !== baseline.dirty_files[path];
+  }).sort(comparePaths);
   if (modified.length === 0)
     return;
   if (outOfScope) {
@@ -6060,8 +6086,11 @@ function writeEnrollmentBaseline(root, claimedPaths = [], wholeWorkspaceDelivery
     return;
   if (wholeWorkspaceDelivery)
     snapshot.whole_workspace_delivery = true;
-  for (const path of claimedPaths)
+  for (const path of claimedPaths) {
     delete snapshot.dirty_files[path];
+    if (snapshot.staged_files)
+      delete snapshot.staged_files[path];
+  }
   const path = enrollmentBaselinePath(root);
   mkdirSync3(dirname4(path), { recursive: true });
   writeFileSync3(path, `${JSON.stringify(snapshot)}
@@ -6142,11 +6171,21 @@ function captureGitWorkspaceSnapshot(projectRoot) {
   const paths = dirtyPaths(root);
   if (!paths)
     return null;
+  const stagedRaw = git(root, ["diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD", "--"]);
+  if (stagedRaw === null)
+    return null;
+  const stagedList = [...new Set(splitNull(stagedRaw))].filter((path) => !isRuntimeAuthorityPath(path)).sort(comparePaths);
+  const stagedFiles = {};
+  for (const path of stagedList) {
+    const entry = indexEntry(root, path);
+    stagedFiles[path] = { mode: entry?.mode ?? null, oid: entry?.oid ?? null };
+  }
   return {
     kind: "git-workspace-v1",
     repository_root: root,
     head,
-    dirty_files: Object.fromEntries(paths.map((path) => [path, fileFingerprint(root, path)]))
+    dirty_files: Object.fromEntries(paths.map((path) => [path, fileFingerprint(root, path)])),
+    ...stagedList.length > 0 ? { staged_files: stagedFiles } : {}
   };
 }
 var GIT_OBJECT_ID2 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -6315,13 +6354,14 @@ function classifyDirtyWorkspacePaths(root, planningPaths, scopeHint = []) {
   if (tracked === null || staged === null || untracked === null)
     throw new Error("cannot inspect Enrollment workspace");
   const scope = [...scopeHint];
-  const staged_outside_task = [...new Set(splitNull(staged).filter((path) => !planningPaths.includes(path)))].sort(comparePaths);
-  const stagedSet = new Set(staged_outside_task);
+  const inScope = (path) => !planningPaths.includes(path) && (scope.length === 0 || taskPathMatchesScope(path, scope));
+  const staged_in_scope = [...new Set(splitNull(staged).filter(inScope))].sort(comparePaths);
+  const stagedSet = new Set(staged_in_scope);
   const unstaged_in_scope = [
-    ...new Set([...splitNull(tracked), ...splitNull(untracked).filter((path) => !path.startsWith(".imm/state/"))].filter((path) => !planningPaths.includes(path) && !stagedSet.has(path) && (scope.length === 0 || taskPathMatchesScope(path, scope))))
+    ...new Set([...splitNull(tracked), ...splitNull(untracked).filter((path) => !path.startsWith(".imm/state/"))].filter((path) => !stagedSet.has(path) && inScope(path)))
   ].sort(comparePaths);
-  const all = [...new Set([...staged_outside_task, ...unstaged_in_scope])].sort(comparePaths);
-  return { all, staged_outside_task, unstaged_in_scope };
+  const all = [...new Set([...staged_in_scope, ...unstaged_in_scope])].sort(comparePaths);
+  return { all, staged_in_scope, unstaged_in_scope };
 }
 function taskSnapshotOnce(root, scope, taskId, tolerated, outOfScope) {
   const mergedRevParse = git(root, ["rev-parse", "--show-toplevel", "HEAD^{commit}"]);
@@ -6356,7 +6396,7 @@ function taskSnapshotOnce(root, scope, taskId, tolerated, outOfScope) {
       throw new Error(`task scope contains unstaged or untracked changes: ${uncommittedInScope.join(", ")}`);
     tolerated.splice(0, tolerated.length, ...uncommittedInScope);
   }
-  const taskPaths = [...new Set(stagedPaths)].filter((path) => !isNonDeliveryPath(path) && (branchDelivery || taskPathMatchesScope(path, scope))).sort(comparePaths);
+  const taskPaths = [...new Set(stagedPaths)].filter((path) => !isNonDeliveryPath(path) && !isUnchangedBaselineStaged(root, path, baseline) && (branchDelivery || taskPathMatchesScope(path, scope))).sort(comparePaths);
   assertNoPreEnrollmentScopeChanges(root, taskPaths, taskId);
   const stagedFiles = {};
   for (const path of taskPaths) {
@@ -6441,7 +6481,6 @@ function taskRevisionSnapshotOnce(root, scope, baseHead, taskId, tolerated, outO
   if (gitBytes(root, ["ls-files", "--unmerged", "-z"]).length > 0)
     throw new Error("task revision does not support unmerged index entries");
   const branchDelivery = usesBranchDelivery(root, taskId);
-  const delivered = (path) => !isNonDeliveryPath(path) && (branchDelivery || taskPathMatchesScope(path, scope));
   assertNoScopedIndexFlags(root, branchDelivery ? ["**"] : scope, "task revision");
   const stagedPaths = decodeNullPaths(gitBytes(root, ["diff", "--cached", "--no-renames", "--name-only", "-z", baseHead, "--"]), "task revision paths");
   const unstagedPaths = decodeNullPaths(gitBytes(root, ["diff", "--no-renames", "--name-only", "-z", "--"]), "unstaged task revision paths");
@@ -6450,6 +6489,7 @@ function taskRevisionSnapshotOnce(root, scope, baseHead, taskId, tolerated, outO
   assertBaselineDirtUntouched(root, stagedPaths, taskId, outOfScope);
   const baseline = branchDelivery ? readEnrollmentBaseline(root) : null;
   const stagedSet = new Set(stagedPaths);
+  const delivered = (path) => !isNonDeliveryPath(path) && !isUnchangedBaselineStaged(root, path, baseline) && (branchDelivery || taskPathMatchesScope(path, scope));
   const scopedStagedPaths = stagedPaths.filter(delivered);
   assertNoPreEnrollmentScopeChanges(root, scopedStagedPaths, taskId);
   const scopedUnstagedPaths = unstagedPaths.filter((path) => blocksAsUncommitted(path, scope, branchDelivery, taskId, root, stagedSet, baseline));
@@ -6584,7 +6624,27 @@ function taskCommitRevisionIdentity(projectRoot, scopeHint, baseHead, commit) {
   return { diff_hash: hashTaskSnapshot(snapshot), changed_paths: paths };
 }
 function isGitWorkspaceSnapshot(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value) && value.kind === "git-workspace-v1" && typeof value.repository_root === "string" && typeof value.head === "string" && typeof value.dirty_files === "object" && value.dirty_files !== null;
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return false;
+  const obj = value;
+  if (obj.kind !== "git-workspace-v1" || typeof obj.repository_root !== "string" || typeof obj.head !== "string" || typeof obj.dirty_files !== "object" || obj.dirty_files === null) {
+    return false;
+  }
+  if (obj.staged_files !== undefined) {
+    if (typeof obj.staged_files !== "object" || obj.staged_files === null || Array.isArray(obj.staged_files)) {
+      return false;
+    }
+    for (const entry of Object.values(obj.staged_files)) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry))
+        return false;
+      const e = entry;
+      if (!(e.mode === null || TASK_GIT_MODES.has(e.mode)))
+        return false;
+      if (!(e.oid === null || typeof e.oid === "string"))
+        return false;
+    }
+  }
+  return true;
 }
 function normalizeBoundaryPath(value) {
   return value.trim().replace(/^\.\//, "").replace(/\\/g, "/").replace(/\/+$/, "");
@@ -11620,7 +11680,8 @@ function listMcpTools() {
       type: "object",
       properties: {
         ...tool.name === "submit_session_result" ? {} : { task_id: { type: "string" } },
-        ...tool.name === "enroll" ? { initiative_slug: { type: "string" }, intent: { type: "object" } } : {},
+        ...tool.name === "enroll" || tool.name === "status" ? { initiative_slug: { type: "string" } } : {},
+        ...tool.name === "enroll" ? { intent: { type: "object" } } : {},
         ...tool.name === "submit_session_result" ? { slot_id: { type: "string" }, result: { type: "string" } } : {},
         ...tool.name === "approve_breaking_intent_revision" || tool.name === "revise_intent" ? { next_intent: NEXT_INTENT_SCHEMA } : {},
         ...tool.name === "stop" || tool.name === "request_authorization" ? { reason: { type: "string" } } : {},
@@ -11862,6 +11923,7 @@ function createMcpRuntime(profile, options = {}) {
       if (name === "status") {
         refuseSuppliedAuthority(args);
         const explicitTaskId = typeof args.task_id === "string" ? args.task_id.trim() : "";
+        const initiativeSlug = typeof args.initiative_slug === "string" ? args.initiative_slug.trim() : "";
         const layoutPreflight = statusLayoutPreflight(await inspectStorageLayout(workspace));
         const localIntents = listLocalCandidateIntents(workspace);
         const activeTaskId = layoutPreflight.blocked_by || explicitTaskId ? null : runtime.resolveActiveTaskId();
@@ -11874,6 +11936,10 @@ function createMcpRuntime(profile, options = {}) {
           claim: null,
           projection: null
         };
+        const enrollmentBlockers = !layoutPreflight.blocked_by && (explicitTaskId || initiativeSlug) ? await runtime.preflightEnrollmentBlockers({
+          ...explicitTaskId ? { taskId: explicitTaskId } : {},
+          ...initiativeSlug ? { initiativeSlug } : {}
+        }) : null;
         const baseWarnings = deduplicateWarnings([
           ..."warnings" in baseResult && Array.isArray(baseResult.warnings) ? baseResult.warnings : [],
           ...layoutPreflight.warnings
@@ -11882,6 +11948,7 @@ function createMcpRuntime(profile, options = {}) {
           plugin_version: PLUGIN_VERSION,
           ...baseResult,
           ...!explicitTaskId && activeTaskId ? { active_task: activeTaskId } : {},
+          ...enrollmentBlockers !== null ? { enrollment_blockers: enrollmentBlockers } : {},
           risk_floor: {
             present: existsSync11(join14(workspace, RISK_FLOOR_DECLARATION_PATH)),
             path: RISK_FLOOR_DECLARATION_PATH
@@ -13846,13 +13913,13 @@ async function submitMediatedReview(coordinator, ctx, taskId, verdictInput, insp
 }
 
 // plugins/immune-brain/runtime/host-core/run_continuation_session.ts
-import { existsSync as existsSync13, lstatSync as lstatSync16, realpathSync as realpathSync18, renameSync as renameSync5, rmSync as rmSync12 } from "node:fs";
+import { existsSync as existsSync14, lstatSync as lstatSync17, realpathSync as realpathSync18, renameSync as renameSync5, rmSync as rmSync12 } from "node:fs";
 import { randomUUID as randomUUID12 } from "node:crypto";
-import { basename as basename4, dirname as dirname15, isAbsolute as isAbsolute12, join as join26, relative as relative5, resolve as resolve16 } from "node:path";
+import { basename as basename5, dirname as dirname15, isAbsolute as isAbsolute12, join as join26, relative as relative6, resolve as resolve21 } from "node:path";
 
 // plugins/immune-brain/runtime/host-core/runtime_base.ts
-import { createHash as createHash25, randomUUID as randomUUID11 } from "node:crypto";
-import { lstatSync as lstatSync15, mkdirSync as mkdirSync9, readFileSync as readFileSync18, realpathSync as realpathSync17, renameSync as renameSync4, rmSync as rmSync11, writeFileSync as writeFileSync11 } from "node:fs";
+import { createHash as createHash27, randomUUID as randomUUID11 } from "node:crypto";
+import { lstatSync as lstatSync16, mkdirSync as mkdirSync9, readFileSync as readFileSync19, realpathSync as realpathSync17, renameSync as renameSync4, rmSync as rmSync11, writeFileSync as writeFileSync11 } from "node:fs";
 import { dirname as dirname14, join as join25 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/cli_review.ts
@@ -15578,1260 +15645,10 @@ function createEnrollmentAuthorityRegistry() {
   }, "enrollment");
 }
 
-// plugins/immune-brain/runtime/staged_intent.ts
-import { execFileSync as execFileSync15 } from "node:child_process";
-import { readFileSync as readFileSync16, writeFileSync as writeFileSync9 } from "node:fs";
-import { join as join23 } from "node:path";
-function captureStagedIntent(root, relativePath) {
-  return {
-    path: relativePath,
-    bytes: readFileSync16(join23(root, relativePath)),
-    index_state: execFileSync15("git", ["ls-files", "--stage", "-z", "--", relativePath], {
-      cwd: root,
-      stdio: ["ignore", "pipe", "pipe"]
-    })
-  };
-}
-function restoreStagedIntent(root, snapshot) {
-  writeFileSync9(join23(root, snapshot.path), snapshot.bytes);
-  execFileSync15("git", ["update-index", "--force-remove", "--", snapshot.path], {
-    cwd: root,
-    stdio: ["ignore", "pipe", "pipe"]
-  });
-  if (snapshot.index_state.length > 0) {
-    execFileSync15("git", ["update-index", "-z", "--index-info"], {
-      cwd: root,
-      input: snapshot.index_state,
-      stdio: ["pipe", "ignore", "pipe"]
-    });
-  }
-  const restoredBytes = readFileSync16(join23(root, snapshot.path));
-  if (!restoredBytes.equals(snapshot.bytes)) {
-    throw new Error("failed to restore prior intent bytes");
-  }
-  execFileSync15("git", ["update-index", "-q", "--refresh"], {
-    cwd: root,
-    stdio: ["ignore", "pipe", "pipe"]
-  });
-  const restoredIndex = execFileSync15("git", ["ls-files", "--stage", "-z", "--", snapshot.path], {
-    cwd: root,
-    stdio: ["ignore", "pipe", "pipe"]
-  });
-  if (!restoredIndex.equals(snapshot.index_state)) {
-    throw new Error("failed to restore prior intent git index entry");
-  }
-}
-
-// plugins/immune-brain/runtime/host-core/runtime_support.ts
-import { execFileSync as execFileSync16 } from "node:child_process";
-import { readFileSync as readFileSync17, writeFileSync as writeFileSync10 } from "node:fs";
-import { join as join24 } from "node:path";
-function diffSnapshotOf(root, record) {
-  return taskDeliveryIdentity(root, record);
-}
-function nextScopeDiffProvider(nextScope) {
-  return (root, record) => diffSnapshotOf(root, withNextScope(record, nextScope));
-}
-function readTaskIntentForRecord(root, taskId) {
-  recoverKernelStoreFollowUps(root, taskId);
-  const record = readTaskRecordRaw(root, taskId).record;
-  return readTaskIntent(root, taskId, record?.intent_ref.path, record?.intent_snapshot);
-}
-async function executeOrdinaryKernelOperation(input) {
-  const { root, taskId, app } = input;
-  const operation = input.operation.op === "revise_intent" ? { ...input.operation, next_intent: parseProjectTaskIntent(root, input.operation.next_intent) } : input.operation;
-  const priorIntent = (input.readIntent ?? readTaskIntentForRecord)(root, taskId);
-  const nextScope = operation.op === "revise_intent" ? operation.next_intent.scope_hint : undefined;
-  const isLocal = isLocalIntentPath(priorIntent.intent_ref.path);
-  const sidecar = join24(root, priorIntent.intent_ref.path);
-  const priorBytes = operation.op === "revise_intent" ? readFileSync17(sidecar) : null;
-  const priorStaged = priorBytes !== null && !isLocal ? captureStagedIntent(root, priorIntent.intent_ref.path) : null;
-  try {
-    if (priorBytes) {
-      writeFileSync10(sidecar, `${JSON.stringify(operation.next_intent, null, 2)}
-`);
-      if (!isLocal) {
-        execFileSync16("git", ["add", "--", priorIntent.intent_ref.path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
-      }
-    }
-    const result = await app.execute({
-      root,
-      task_id: taskId,
-      operation,
-      reviewContractHash: currentReviewContractHash(),
-      prior_intent_token: priorIntent.token,
-      diffProvider: nextScope ? nextScopeDiffProvider(nextScope) : diffSnapshotOf,
-      now: new Date().toISOString()
-    });
-    if (operation.op === "freeze_artifacts" || operation.op === "stop")
-      stagePlanningArtifactTransition(root, result.record);
-    return result;
-  } catch (error) {
-    if (priorStaged) {
-      const current = await readTaskRecordRaw(root, taskId);
-      if (current.record?.intent_snapshot.revision === priorIntent.intent.revision)
-        restoreStagedIntent(root, priorStaged);
-    } else if (isLocal && priorBytes !== null) {
-      const current = await readTaskRecordRaw(root, taskId);
-      if (current.record?.intent_snapshot.revision === priorIntent.intent.revision)
-        writeFileSync10(sidecar, priorBytes);
-    }
-    throw error;
-  }
-}
-async function submitHostReview(host, coordinator, ctx, taskId, verdictInput) {
-  return submitMediatedReview(coordinator, ctx, taskId, verdictInput, () => host.inspectReviewForTask(taskId));
-}
-function settledKernelResult(result) {
-  const state = result.state;
-  if (state === "completed" || state === "stopped")
-    return true;
-  const lifecycle = result.record?.lifecycle;
-  return lifecycle === "done" || lifecycle === "stopped";
-}
-function stopReason(value) {
-  return typeof value === "string" && value.length > 0 ? value : "user stop";
-}
-function assertProjectionBinding(before, after, allowDiffChange = false) {
-  const fields = allowDiffChange ? ["record_revision", "workspace_revision", "intent_revision", "intent_content_hash"] : ["record_revision", "workspace_revision", "intent_revision", "intent_content_hash", "diff_hash"];
-  if (before.error || !before.claim || after.error || !after.claim || before.claim.task_id !== after.claim.task_id || fields.some((field) => before.projection[field] !== after.projection[field])) {
-    throw new Error("Task changed after native confirmation; authority aborted before capability issuance");
-  }
-}
-async function mintCapability(registry, input) {
-  const action = capabilityActionFor({
-    op: input.action_kind,
-    task_id: input.task_id,
-    at: input.now,
-    actor_id: input.actor_id,
-    ...input.reason !== undefined ? { reason: input.reason } : {},
-    ...input.rounds !== undefined ? { rounds: input.rounds } : {},
-    ...input.review_contract_hash ? { review_contract_hash: input.review_contract_hash, intent_content_hash: input.intent_content_hash } : {},
-    ...input.findings !== undefined ? { findings: input.findings } : {},
-    ...input.approval !== undefined ? { approval: input.approval } : {},
-    ...input.next_intent !== undefined ? { next_intent: input.next_intent } : {},
-    ...input.next_intent_ref !== undefined ? { next_intent_ref: input.next_intent_ref } : {},
-    ...input.finding_id !== undefined ? { finding_id: input.finding_id } : {},
-    ...input.resolution !== undefined ? { resolution: input.resolution } : {}
-  });
-  const binding = {
-    authority_kind: input.authority_kind,
-    task_id: input.task_id,
-    ...input.run_id ? { run_id: input.run_id } : {},
-    action_digest: digestOfAction(action),
-    expected_record_hash: input.expected_record_hash,
-    intent_revision: input.intent_revision,
-    intent_content_hash: input.intent_content_hash,
-    diff_hash: input.diff_hash,
-    actor_id: input.actor_id,
-    confirmation_ref: input.confirmation_ref,
-    findings_digest: input.action_kind === "request_rework" ? findingsDigestV2(input.findings) : null
-  };
-  return registry.issue(binding);
-}
-function throwIfCancelled(signal) {
-  if (signal?.aborted)
-    throw new NativeAuthorityError("user_cancelled", "Tool call was cancelled");
-}
-
-class ConfirmationPreviewSignal extends Error {
-  input;
-  constructor(input) {
-    super("native confirmation preview");
-    this.input = input;
-  }
-}
-function classifyDirtyDiagnostic(detail) {
-  return /baseline_dirt_modified|workspace_not_clean|dirty|protected_input_or_output_drift/i.test(detail);
-}
-function classifySerialHaltFromResult(taskId, result) {
-  const state = result.state;
-  const operation = result.operation;
-  const summary = typeof result.summary === "string" ? result.summary : "";
-  const reasonText = typeof result.reason === "string" ? result.reason : "";
-  const recoveryError = typeof result.recovery_error === "string" ? result.recovery_error : "";
-  const diag = [summary, reasonText, recoveryError].filter(Boolean).join("; ");
-  if (state === "rework") {
-    return {
-      reason: operation === "qa" ? "qa_failed" : "review_rework",
-      task_id: taskId,
-      detail: diag || (operation === "qa" ? "deterministic QA requested rework" : "Review requested rework")
-    };
-  }
-  if (state === "awaiting_user") {
-    return { reason: "awaiting_user", task_id: taskId, detail: diag || "awaiting literal-user decision" };
-  }
-  if (state === "cancelled") {
-    return { reason: "user_cancelled", task_id: taskId, detail: diag || "cancelled" };
-  }
-  if (state === "stopped") {
-    return { reason: "stopped", task_id: taskId, detail: diag || "task stopped" };
-  }
-  if (state === "failed" || state === "blocked" || state === "review_preparation_failed" || state === "settlement_unknown") {
-    const settleCommit = result.settle_commit && typeof result.settle_commit === "object" ? result.settle_commit : null;
-    if (operation === "complete" || settleCommit && settleCommit.committed === false) {
-      const commitDetail = typeof settleCommit?.reason === "string" && settleCommit.reason ? settleCommit.reason : diag;
-      return { reason: "commit_failed", task_id: taskId, detail: commitDetail || "settle commit failed" };
-    }
-    if (classifyDirtyDiagnostic(diag)) {
-      return { reason: "dirty_conflict", task_id: taskId, detail: diag || "dirty conflict" };
-    }
-    if (operation === "qa" || /\bqa\b/i.test(diag)) {
-      return { reason: "qa_failed", task_id: taskId, detail: diag || "deterministic QA failed" };
-    }
-    return { reason: "review_blocked", task_id: taskId, detail: diag || `blocked (${String(state)})` };
-  }
-  return null;
-}
-
-// plugins/immune-brain/runtime/host-core/runtime_base.ts
-var SERIAL_INITIATIVE_STATE_CONTRACT = "immune_brain/serial_initiative_session/v1";
-var VALID_HALT_REASONS = new Set([
-  "qa_failed",
-  "review_rework",
-  "review_blocked",
-  "commit_failed",
-  "critical_slice",
-  "dirty_conflict",
-  "awaiting_user",
-  "user_cancelled",
-  "stopped",
-  "enrollment_refused"
-]);
-function safeRealpath(root) {
-  try {
-    return realpathSync17(root);
-  } catch {
-    return null;
-  }
-}
-function serialInitiativeStatePath(root) {
-  return join25(root, SERIAL_INITIATIVE_STATE_RELATIVE);
-}
-function computeSerialPlanDigest(session) {
-  return `sha256:${createHash25("sha256").update(JSON.stringify({
-    initiative_id: session.initiative_id,
-    carrier: session.carrier,
-    queue: session.queue.map((item) => ({
-      task_id: item.task_id,
-      slice_id: item.slice_id,
-      intent_path: item.intent_path,
-      intent_revision: item.intent_revision,
-      intent_content_hash: item.intent_content_hash,
-      risk: item.risk
-    }))
-  })).digest("hex")}`;
-}
-function isValidQueueItem(value, allowCritical = false) {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    return false;
-  const item = value;
-  return typeof item.task_id === "string" && item.task_id.length > 0 && typeof item.slice_id === "string" && item.slice_id.length > 0 && Array.isArray(item.blocked_by) && item.blocked_by.every((b) => typeof b === "string") && (item.risk === "routine" || item.risk === "material" || allowCritical && item.risk === "critical") && typeof item.intent_path === "string" && item.intent_path.length > 0 && typeof item.intent_revision === "number" && Number.isInteger(item.intent_revision) && item.intent_revision >= 1 && typeof item.intent_content_hash === "string" && item.intent_content_hash.length > 0;
-}
-function isValidCompletedSlice(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    return false;
-  const item = value;
-  return typeof item.task_id === "string" && item.task_id.length > 0 && typeof item.slice_id === "string" && item.slice_id.length > 0 && typeof item.commit === "string" && item.commit.length > 0 && Array.isArray(item.paths) && item.paths.every((p) => typeof p === "string");
-}
-function isValidSliceStatus(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    return false;
-  const item = value;
-  return typeof item.task_id === "string" && item.task_id.length > 0 && typeof item.slice_id === "string" && item.slice_id.length > 0 && Array.isArray(item.blocked_by) && item.blocked_by.every((b) => typeof b === "string") && typeof item.status === "string" && (item.reason === null || typeof item.reason === "string");
-}
-function readPersistedSerialInitiative(root) {
-  const expectedWorkspace = safeRealpath(root);
-  if (!expectedWorkspace)
-    return null;
-  const filePath = serialInitiativeStatePath(root);
-  let stat;
-  try {
-    stat = lstatSync15(filePath);
-  } catch {
-    return null;
-  }
-  if (stat.isSymbolicLink() || !stat.isFile())
-    return null;
-  let parsed;
-  try {
-    parsed = JSON.parse(readFileSync18(filePath, "utf8"));
-  } catch {
-    return null;
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-    return null;
-  const raw = parsed;
-  if (raw.contract !== SERIAL_INITIATIVE_STATE_CONTRACT)
-    return null;
-  if (typeof raw.initiative_id !== "string" || !raw.initiative_id)
-    return null;
-  if (raw.carrier !== "local" && raw.carrier !== "github")
-    return null;
-  const carrier = raw.carrier;
-  if (typeof raw.workspace !== "string" || raw.workspace !== expectedWorkspace)
-    return null;
-  if (typeof raw.request_id !== "string" || !raw.request_id)
-    return null;
-  if (raw.delegation_lease_id !== undefined && raw.delegation_lease_id !== null && (typeof raw.delegation_lease_id !== "string" || raw.delegation_lease_id.length === 0)) {
-    return null;
-  }
-  const delegationLeaseId = typeof raw.delegation_lease_id === "string" ? raw.delegation_lease_id : null;
-  const isDelegatedSession = raw.request_id.startsWith("delegated_worktree:") || delegationLeaseId !== null;
-  if (isDelegatedSession) {
-    let activeLease = null;
-    try {
-      activeLease = readWorktreeDelegation(root);
-    } catch {
-      return null;
-    }
-    if (!activeLease?.unattended)
-      return null;
-    if (delegationLeaseId !== null && activeLease.lease_id !== delegationLeaseId)
-      return null;
-    if (raw.request_id !== `delegated_worktree:${activeLease.lease_id}`)
-      return null;
-  }
-  if (typeof raw.plan_digest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(raw.plan_digest))
-    return null;
-  if (!Array.isArray(raw.queue) || !raw.queue.every((entry) => isValidQueueItem(entry, isDelegatedSession)))
-    return null;
-  const sessionCandidate = {
-    initiative_id: raw.initiative_id,
-    carrier,
-    queue: raw.queue
-  };
-  if (computeSerialPlanDigest(sessionCandidate) !== raw.plan_digest)
-    return null;
-  if (typeof raw.cursor !== "number" || !Number.isInteger(raw.cursor) || raw.cursor < 0 || raw.cursor > raw.queue.length)
-    return null;
-  if (!Array.isArray(raw.completed) || !raw.completed.every(isValidCompletedSlice))
-    return null;
-  const ordered = Array.isArray(raw.ordered) && raw.ordered.every(isValidSliceStatus) ? raw.ordered : [];
-  let haltedAt = null;
-  if (raw.halted_at !== null && raw.halted_at !== undefined) {
-    if (typeof raw.halted_at !== "object" || Array.isArray(raw.halted_at))
-      return null;
-    const h = raw.halted_at;
-    if (typeof h.task_id !== "string" || typeof h.slice_id !== "string" || typeof h.status !== "string" || typeof h.reason !== "string") {
-      return null;
-    }
-    haltedAt = {
-      task_id: h.task_id,
-      slice_id: h.slice_id,
-      status: h.status,
-      reason: h.reason
-    };
-  }
-  let halted = null;
-  if (raw.halted !== null && raw.halted !== undefined) {
-    if (typeof raw.halted !== "object" || Array.isArray(raw.halted))
-      return null;
-    const h = raw.halted;
-    if (typeof h.reason !== "string" || !VALID_HALT_REASONS.has(h.reason) || typeof h.task_id !== "string" || typeof h.detail !== "string") {
-      return null;
-    }
-    halted = {
-      reason: h.reason,
-      task_id: h.task_id,
-      detail: h.detail
-    };
-  }
-  return {
-    initiative_id: raw.initiative_id,
-    carrier: raw.carrier,
-    workspace: raw.workspace,
-    request_id: raw.request_id,
-    ...delegationLeaseId !== null ? { delegation_lease_id: delegationLeaseId } : {},
-    plan_digest: raw.plan_digest,
-    queue: raw.queue.map((item) => ({ ...item, blocked_by: [...item.blocked_by] })),
-    ordered: ordered.map((item) => ({ ...item, blocked_by: [...item.blocked_by] })),
-    halted_at: haltedAt ? { ...haltedAt } : null,
-    cursor: raw.cursor,
-    completed: raw.completed.map((item) => ({ ...item, paths: [...item.paths] })),
-    halted
-  };
-}
-function writePersistedSerialInitiative(root, session) {
-  const filePath = serialInitiativeStatePath(root);
-  if (session === null) {
-    try {
-      const stat = lstatSync15(filePath);
-      if (!stat.isSymbolicLink() && stat.isFile())
-        rmSync11(filePath);
-    } catch {}
-    return;
-  }
-  mkdirSync9(dirname14(filePath), { recursive: true });
-  try {
-    if (lstatSync15(filePath).isSymbolicLink())
-      throw new Error("refusing symlinked serial initiative state file");
-  } catch (error) {
-    if (error.code !== "ENOENT")
-      throw error;
-  }
-  const payload = {
-    contract: SERIAL_INITIATIVE_STATE_CONTRACT,
-    ...session
-  };
-  const tmpPath = `${filePath}.${randomUUID11()}.tmp`;
-  try {
-    writeFileSync11(tmpPath, `${JSON.stringify(payload, null, 2)}
-`, { encoding: "utf8", mode: 384 });
-    renameSync4(tmpPath, filePath);
-  } catch (error) {
-    try {
-      rmSync11(tmpPath, { force: true });
-    } catch {}
-    throw error;
-  }
-}
-
-class HostRuntimeBase {
-  profile;
-  parentHost;
-  host;
-  reviewHost;
-  coordinator;
-  cwd;
-  options;
-  env;
-  interactive;
-  requestConfirmation;
-  hostVersion;
-  mutationRegistry = null;
-  enrollmentRegistry = createEnrollmentAuthorityRegistry();
-  app = null;
-  serialInitiative = null;
-  constructor(profile, options) {
-    this.profile = profile;
-    this.cwd = options.cwd;
-    this.options = options;
-    this.env = options.env ?? process.env;
-    this.interactive = options.interactive ?? true;
-    this.parentHost = options.parentHost ?? profile.hostId;
-    this.requestConfirmation = options.requestConfirmation;
-    this.host = options.host ?? profile.createHost();
-    this.reviewHost = new CliReviewHost(this.host, { env: this.env });
-    this.coordinator = new AssuranceCoordinator({
-      ...this.createKernelPorts(),
-      ...options.ports,
-      host: this.reviewHost,
-      confirmationReference: this.actorConfirmationRef
-    }, options.authorityOverrides);
-    this.rehydrateSerialInitiative();
-  }
-  actorConfirmationRef = ({ actorId }) => `${this.parentHost === "claude-code" ? "claude" : this.parentHost}:${actorId}`;
-  observe(event) {
-    this.profile.observe(this.host, event);
-  }
-  bindWorkspace(cwd) {
-    this.cwd = cwd;
-    this.serialInitiative = null;
-    this.rehydrateSerialInitiative();
-  }
-  rehydrateSerialInitiative() {
-    this.serialInitiative = readPersistedSerialInitiative(this.cwd);
-    return this.serialInitiative;
-  }
-  ensureSerialInitiativeLoaded() {
-    const workspace = safeRealpath(this.cwd);
-    if (!this.serialInitiative || workspace && this.serialInitiative.workspace !== workspace) {
-      return this.rehydrateSerialInitiative();
-    }
-    const session = this.serialInitiative;
-    const isDelegated = Boolean(session.delegation_lease_id) || session.request_id.startsWith("delegated_worktree:");
-    if (isDelegated) {
-      let lease = null;
-      try {
-        lease = readWorktreeDelegation(this.cwd);
-      } catch {
-        lease = null;
-      }
-      const matchesLease = lease?.unattended === true && session.request_id === `delegated_worktree:${lease.lease_id}` && (!session.delegation_lease_id || session.delegation_lease_id === lease.lease_id);
-      if (!matchesLease) {
-        this.serialInitiative = null;
-        this.persistSerialInitiative();
-        return null;
-      }
-    }
-    return session;
-  }
-  persistSerialInitiative() {
-    writePersistedSerialInitiative(this.cwd, this.serialInitiative);
-  }
-  bindHostVersion(version) {
-    this.hostVersion = version || undefined;
-  }
-  probeHost() {
-    return (this.options.probeHost ?? this.profile.probeHost)(this.env, process.platform, this.hostVersion);
-  }
-  bindNativeConfirmation(port) {
-    this.requestConfirmation = port;
-  }
-  async shutdown() {
-    this.serialInitiative = null;
-    await this.coordinator.onSessionShutdown();
-    this.reconcileWorkspaceReviewRefs();
-  }
-  reconcileWorkspaceReviewRefs() {
-    try {
-      this.reviewHost.reclaimStaleSnapshots(this.cwd);
-      if (inspectStorageLayout(this.cwd).layout === "ready") {
-        const claim = readBackendClaim(this.cwd);
-        const live = claim ? new Set([claim.task_id]) : new Set;
-        reconcileReviewRefs(this.cwd, live);
-      }
-    } catch {}
-  }
-  serialInitiativeState() {
-    const session = this.ensureSerialInitiativeLoaded();
-    if (!session)
-      return null;
-    return {
-      initiative_id: session.initiative_id,
-      carrier: session.carrier,
-      plan_digest: session.plan_digest,
-      cursor: session.cursor,
-      queue_length: session.queue.length,
-      completed: session.completed.map((item) => ({ ...item, paths: [...item.paths] })),
-      halted: session.halted ? { ...session.halted } : null
-    };
-  }
-  kernelPorts() {
-    return this.createKernelPorts();
-  }
-  createKernelPorts() {
-    return {
-      host: this.reviewHost,
-      confirmationReference: this.actorConfirmationRef,
-      projectTask: (root, taskId) => projectAssurance(root, taskId, diffSnapshotOf),
-      readTaskRecord: async (root, taskId) => readTaskRecordRaw(root, taskId),
-      readTaskIntent: async (root, taskId) => readTaskIntentForRecord(root, taskId),
-      runQa: (snapshot, descriptors, options) => runDeterministicQa(snapshot, descriptors, options),
-      applyOrdinaryOperation: (ctx, input) => this.executeOrdinary(ctx, input),
-      beforeComplete: (ctx, taskId, options) => commitPendingDeliveryBeforeComplete(ctx.cwd, taskId, {
-        signal: options?.signal,
-        sequentialInitiativeAuthorized: this.isSerialAuthorizedSlice(taskId)
-      })
-    };
-  }
-  authority() {
-    this.mutationRegistry ??= createMutationAuthorityRegistry();
-    this.app ??= createCanaryApplication(this.mutationRegistry);
-    return { registry: this.mutationRegistry, app: this.app };
-  }
-  async confirm(input, meta) {
-    if (!this.requestConfirmation)
-      throw new NativeAuthorityError("interaction_not_opened", "native confirmation port is unavailable");
-    return this.requestConfirmation({
-      ...input,
-      ...meta.admissionId ? { admissionId: meta.admissionId } : {},
-      ...meta.workspace ? { workspace: meta.workspace } : {}
-    });
-  }
-  async gate(operation, meta, binding = {}) {
-    throwIfCancelled(meta.signal);
-    const probe = this.probeHost();
-    if (!probe.ok)
-      throw new NativeAuthorityError("unsupported_host", probe.reason);
-    const interactive = meta.interactive ?? this.interactive;
-    if (!interactive)
-      throw new NativeAuthorityError("unsupported_host", "interactive MCP elicitation is unavailable");
-    if (!isPrivilegedOperation(operation))
-      throw new Error(`unsupported native operation ${operation}`);
-    const result = await this.confirm({ operation, taskId: meta.taskId, toolCallId: meta.toolCallId, signal: meta.signal, ...binding }, meta);
-    throwIfCancelled(meta.signal);
-    const gate = evaluateNativeGate({ operation, interactive, decision: result.decision });
-    if (!gate.ok)
-      throw gate.error;
-    const { reworkExits: _exits, verifierDispute: _dispute, initiativeSerial, ...refBinding } = binding;
-    return {
-      requestId: result.requestId,
-      confirmation_ref: this.profile.confirmationRef({
-        connectionId: meta.sessionId,
-        toolCallId: meta.toolCallId,
-        requestId: result.requestId,
-        operation,
-        taskId: meta.taskId,
-        ...initiativeSerial ? { initiativeSlug: initiativeSerial.initiativeId, planDigest: initiativeSerial.planDigest } : {},
-        ...refBinding
-      }),
-      ...result.reworkChoice ? { reworkChoice: result.reworkChoice } : {},
-      ...result.verifierChoice ? { verifierChoice: result.verifierChoice } : {}
-    };
-  }
-  async status(taskId, nextScope) {
-    return nextScope ? this.project(taskId, nextScope) : projectTaskStatus(this.cwd, taskId);
-  }
-  async project(taskId, nextScope) {
-    return projectAssurance(this.cwd, taskId, nextScope ? nextScopeDiffProvider(nextScope) : diffSnapshotOf);
-  }
-  isSerialAuthorizedSlice(taskId) {
-    const session = this.ensureSerialInitiativeLoaded();
-    if (!session || session.halted)
-      return false;
-    const current = session.queue[session.cursor];
-    return current?.task_id === taskId;
-  }
-  observeSerialSliceResult(taskId, result) {
-    const session = this.ensureSerialInitiativeLoaded();
-    if (!session || result === null || typeof result !== "object")
-      return result;
-    const current = session.queue[session.cursor];
-    if (current?.task_id !== taskId)
-      return result;
-    const recordObj = result;
-    const lifecycle = recordObj.record?.lifecycle;
-    if (recordObj.state === "completed" || lifecycle === "done") {
-      const settle = recordObj.settle_commit;
-      if (!settle || !settle.committed) {
-        session.halted = {
-          reason: "commit_failed",
-          task_id: taskId,
-          detail: settle && !settle.committed ? settle.reason : "serial Initiative slice did not create a settle commit"
-        };
-      } else {
-        session.completed.push({
-          task_id: current.task_id,
-          slice_id: current.slice_id,
-          commit: settle.commit,
-          paths: [...settle.paths]
-        });
-        session.cursor += 1;
-        if (session.cursor === session.queue.length && session.halted_at) {
-          session.halted = {
-            reason: session.halted_at.status === "critical_stop" ? "critical_slice" : "enrollment_refused",
-            task_id: session.halted_at.task_id,
-            detail: session.halted_at.status === "critical_stop" ? `critical Slice ${session.halted_at.slice_id} (${session.halted_at.task_id}) requires explicit human confirmation` : session.halted_at.reason
-          };
-        }
-      }
-      this.persistSerialInitiative();
-    } else {
-      const halt = classifySerialHaltFromResult(taskId, recordObj);
-      if (halt) {
-        session.halted = halt;
-        this.persistSerialInitiative();
-      }
-    }
-    return { ...recordObj, serial_initiative: this.serialInitiativeState() };
-  }
-  async reviseIntent(taskId, nextIntent) {
-    return this.executeOrdinary({ cwd: this.cwd }, {
-      taskId,
-      operation: { op: "revise_intent", next_intent: nextIntent, actor_id: "executor" }
-    });
-  }
-  async resolveFinding(taskId, findingId) {
-    return this.executeOrdinary({ cwd: this.cwd }, {
-      taskId,
-      operation: { op: "resolve_finding", finding_id: findingId, actor_id: "executor" }
-    });
-  }
-  async refuteFinding(taskId, findingId, attestationId) {
-    return this.executeOrdinary({ cwd: this.cwd }, {
-      taskId,
-      operation: {
-        op: "refute_finding",
-        finding_id: findingId,
-        attestation_id: attestationId,
-        actor_id: "executor"
-      }
-    });
-  }
-  async executeOrdinary(ctx, input) {
-    const { app } = await this.authority();
-    return executeOrdinaryKernelOperation({ root: ctx.cwd, taskId: input.taskId, operation: input.operation, app });
-  }
-  previewing = false;
-  async previewConfirmation(run) {
-    if (this.previewing)
-      throw new Error("a confirmation preview is already running on this runtime");
-    this.previewing = true;
-    const previous = this.requestConfirmation;
-    this.requestConfirmation = async (input) => {
-      throw new ConfirmationPreviewSignal(input);
-    };
-    try {
-      await run();
-      return null;
-    } catch (error) {
-      if (error instanceof ConfirmationPreviewSignal)
-        return error.input;
-      throw error;
-    } finally {
-      this.requestConfirmation = previous;
-      this.previewing = false;
-    }
-  }
-}
-
-// plugins/immune-brain/runtime/host-core/run_continuation_session.ts
-var NATIVE_OPERATIONS = new Set(["enroll", "request_authorization", "approve_breaking_intent_revision", "request_stop", "stop"]);
-var SUSPENDED_REVIEW_OPERATIONS = new Set(["advance_assurance", "submit_review", "submit_verification"]);
-var MAX_METADATA_BYTES = 256 * 1024;
-var NATIVE_FAILURE_LIMIT = 3;
-var PAUSED_GATE_GUIDANCE = "reply in this session to resume before another native gate";
-var blank = () => ({
-  state: null,
-  sequence: 0,
-  review: "unobserved",
-  reviewer_prompt: null,
-  reviewer_call_id: null,
-  reviewer_agent_id: null,
-  review_session_output: null,
-  review_operation: null,
-  recovery_action: null,
-  paused: null,
-  stop_blocks: 0,
-  native_failures: 0
-});
-var statePath = (host, sessionId, root) => join26(cacheDir(root, host.cache_name), `${sessionHash(sessionId)}.continuation`);
-var callPath = (host, toolId, root) => join26(cacheDir(root, host.cache_name), `${sessionHash(toolId)}.continuation-call`);
-function drop(host, path, root) {
-  if (!existsSync13(path))
-    return;
-  if (!ensurePrivateDir(cacheDir(root, host.cache_name)))
-    return;
-  try {
-    const stat = lstatSync16(path);
-    if (stat.isFile() && ownedByUs(stat))
-      rmSync12(path);
-  } catch {}
-}
-function readLast(path, dir) {
-  if (dir && existsSync13(dir) && !ensurePrivateDir(dir))
-    throw new Error("continuation directory could not be verified");
-  let stat;
-  try {
-    stat = lstatSync16(path);
-  } catch (error) {
-    if (error.code === "ENOENT")
-      return null;
-    throw error;
-  }
-  if (!stat.isFile() || !ownedByUs(stat))
-    throw new Error("unsafe continuation metadata");
-  if (stat.size > MAX_METADATA_BYTES)
-    return null;
-  const text = readPrivate(path, MAX_METADATA_BYTES);
-  if (text === undefined)
-    throw new Error("continuation metadata could not be read");
-  const lines = text.trim().split(`
-`);
-  return JSON.parse(lines.at(-1) ?? "null");
-}
-function readMetadata(host, sessionId, root) {
-  const value = readLast(statePath(host, sessionId, root), cacheDir(root, host.cache_name));
-  if (!value)
-    return blank();
-  value.native_failures ??= 0;
-  value.review_session_output ??= null;
-  value.review_operation ??= null;
-  if (typeof value !== "object" || !Number.isInteger(value.sequence) || value.sequence < 0 || !Number.isInteger(value.stop_blocks) || value.stop_blocks < 0 || !Number.isInteger(value.native_failures ?? 0) || (value.native_failures ?? 0) < 0 || !["unobserved", "ready", "running", "returned", "rejected"].includes(value.review) || ![value.reviewer_prompt, value.reviewer_call_id, value.reviewer_agent_id, value.review_session_output, value.recovery_action, value.paused].every((v) => v === null || typeof v === "string") || !(value.review_operation === null || value.review_operation === "review" || value.review_operation === "verification"))
-    throw new Error("invalid continuation metadata");
-  if (value.state) {
-    const { binding } = value.state;
-    if (binding?.kind === "parent")
-      return { ...value, state: null };
-    if (!binding || binding.session_id !== sessionId || !Number.isInteger(value.state.unchanged_observations) || value.state.unchanged_observations < 0 || !(value.state.progress_digest === null || typeof value.state.progress_digest === "string") || !(value.state.boundary_id === null || typeof value.state.boundary_id === "string"))
-      throw new Error("invalid bound run metadata");
-    bindRun(binding);
-  }
-  return value;
-}
-function save(host, sessionId, root, value) {
-  const path = statePath(host, sessionId, root);
-  const temporary = `${path}.${randomUUID12()}`;
-  if (!appendPrivate(temporary, cacheDir(root, host.cache_name), JSON.stringify(value) + `
-`))
-    throw new Error("continuation metadata could not be written");
-  try {
-    renameSync5(temporary, path);
-  } finally {
-    drop(host, temporary, root);
-  }
-}
-function pauseRun(host, metadata, sessionId, root, reason, revoke = false) {
-  metadata.paused = reason;
-  save(host, sessionId, root, metadata);
-  if (revoke)
-    host.revoke_entry(sessionId);
-}
-function resumeSuspendedRun(host, root, sessionId) {
-  const metadata = readMetadata(host, sessionId, root);
-  if (!metadata.paused && !metadata.native_failures && !metadata.stop_blocks)
-    return;
-  metadata.paused = null;
-  metadata.native_failures = 0;
-  metadata.stop_blocks = 0;
-  save(host, sessionId, root, metadata);
-}
-async function observeNativeFailure(host, metadata, correlation, root, reason) {
-  metadata.native_failures++;
-  if (metadata.native_failures < NATIVE_FAILURE_LIMIT) {
-    save(host, correlation.session_id, root, metadata);
-    return;
-  }
-  pauseRun(host, metadata, correlation.session_id, root, reason);
-}
-function observeSessionSlot(workspace, outputPath) {
-  if (!outputPath)
-    return null;
-  let realWorkspace;
-  let realSlotDir;
-  try {
-    realWorkspace = realpathSync18(workspace);
-    const resolvedOutput = isAbsolute12(outputPath) ? outputPath : resolve16(realWorkspace, outputPath);
-    const slotDir = dirname15(resolvedOutput);
-    if (!lstatSync16(slotDir).isDirectory())
-      return "unobserved";
-    realSlotDir = realpathSync18(slotDir);
-  } catch {
-    return "unobserved";
-  }
-  const rel = relative5(realWorkspace, realSlotDir);
-  if (!rel || rel.startsWith("..") || isAbsolute12(rel))
-    return "unobserved";
-  const resolvedOutput = join26(realSlotDir, basename4(outputPath));
-  try {
-    const stat = lstatSync16(resolvedOutput);
-    if (stat.isFile() && stat.size > 0)
-      return "returned";
-  } catch {}
-  const awaitPath = join26(realSlotDir, "session-await.json");
-  try {
-    const stat = lstatSync16(awaitPath);
-    if (stat.isFile())
-      return stat.size > 0 ? "returned" : "running";
-  } catch {}
-  return "ready";
-}
-function clearReviewTracking(metadata) {
-  metadata.review = "unobserved";
-  metadata.reviewer_prompt = null;
-  metadata.reviewer_call_id = null;
-  metadata.reviewer_agent_id = null;
-  metadata.review_session_output = null;
-  metadata.review_operation = null;
-  metadata.recovery_action = null;
-}
-function bindSessionSlot(metadata, outputPath, operation) {
-  metadata.review_session_output = outputPath;
-  metadata.review_operation = operation;
-  metadata.reviewer_prompt = null;
-  metadata.reviewer_call_id = null;
-  metadata.reviewer_agent_id = null;
-  metadata.recovery_action = null;
-  metadata.review = "ready";
-}
-function readSessionToolCall(host, root, toolId, operation, workspace) {
-  const record = readLast(callPath(host, toolId, root), cacheDir(root, host.cache_name));
-  if (!record || record.operation !== operation || record.tool_use_id !== toolId || record.workspace !== realpathSync18(workspace) || typeof record.session_id !== "string" || !record.session_id || !host.entry_state(record.session_id)?.run_live)
-    return null;
-  return record.session_id;
-}
-async function applyRunContinuationEvent(host, root, session, event) {
-  const sessionId = session.session_id;
-  const { workspace } = session;
-  if (event.kind === "session_end") {
-    drop(host, statePath(host, sessionId, root), root);
-    host.drop_entry_log(sessionId);
-    return { kind: "none" };
-  }
-  if (event.kind === "prompt") {
-    if (event.releases)
-      drop(host, statePath(host, sessionId, root), root);
-    else if (existsSync13(statePath(host, sessionId, root)))
-      resumeSuspendedRun(host, root, sessionId);
-    return { kind: "none" };
-  }
-  if (event.kind === "tool_call") {
-    const metadata = readMetadata(host, sessionId, root);
-    if (metadata.paused && (NATIVE_OPERATIONS.has(event.operation) || SUSPENDED_REVIEW_OPERATIONS.has(event.operation)))
-      return { kind: "deny", reason: metadata.paused };
-    const entry = host.entry_state(sessionId);
-    if (!entry?.run_live)
-      return { kind: "none" };
-    if (entry.workspace && entry.workspace !== workspace)
-      return { kind: "none" };
-    const correlation = {
-      session_id: sessionId,
-      workspace,
-      tool_use_id: event.tool_id,
-      operation: event.operation,
-      task_id: event.task_id
-    };
-    if (!appendPrivate(callPath(host, event.tool_id, root), cacheDir(root, host.cache_name), JSON.stringify(correlation) + `
-`))
-      throw new Error("tool correlation could not be recorded");
-    return { kind: "none" };
-  }
-  const metadata = readMetadata(host, sessionId, root);
-  if (metadata.paused)
-    return event.kind === "stop" ? { kind: "paused", reason: metadata.paused } : { kind: "none" };
-  if (event.kind === "tool_result") {
-    const correlated = readLast(callPath(host, event.tool_id, root), cacheDir(root, host.cache_name));
-    if (!correlated || correlated.session_id !== sessionId || correlated.workspace !== workspace || correlated.operation !== event.operation || readSessionToolCall(host, root, event.tool_id, event.operation, workspace) !== sessionId)
-      return { kind: "none" };
-    drop(host, callPath(host, event.tool_id, root), root);
-    if (event.failed) {
-      if (NATIVE_OPERATIONS.has(event.operation))
-        await observeNativeFailure(host, metadata, correlated, root, `${event.operation} failed ${NATIVE_FAILURE_LIMIT} times under this entry; no further automatic retry`);
-      else if (event.operation === "submit_review" || event.operation === "submit_verification") {
-        metadata.review = "rejected";
-        save(host, sessionId, root, metadata);
-      }
-      return { kind: "none" };
-    }
-    const response = event.response;
-    const resolvedTaskId = correlated.task_id ?? ((event.operation === "enroll" || event.operation === "status") && typeof response?.task_id === "string" && response.task_id.trim() ? response.task_id.trim() : null);
-    if (event.operation === "enroll" && response?.state === "enrolled" && resolvedTaskId && metadata.state && resolvedTaskId !== metadata.state.binding.task_id) {
-      const previous = await projectTaskStatus(workspace, metadata.state.binding.task_id);
-      const previousClaimReleased = !previous.claim || previous.projection.lifecycle === "done" || previous.projection.lifecycle === "stopped" || previous.claim.task_id === resolvedTaskId && !readTaskRecordRaw(workspace, metadata.state.binding.task_id).record;
-      if (previousClaimReleased) {
-        const enrolled = await projectTaskStatus(workspace, resolvedTaskId);
-        if (!enrolled.error && enrolled.claim?.task_id === resolvedTaskId && enrolled.projection.lifecycle === "active" && enrolled.projection.run_id) {
-          metadata.state = bindRun({ kind: "task", workspace, session_id: sessionId, task_id: resolvedTaskId, run_id: enrolled.projection.run_id });
-          clearReviewTracking(metadata);
-        }
-      }
-    }
-    if (!metadata.state && resolvedTaskId && (event.operation === "status" || event.operation === "enroll")) {
-      const status = await projectTaskStatus(workspace, resolvedTaskId);
-      if (!status.error && status.claim?.task_id === resolvedTaskId && status.projection.lifecycle === "active" && status.projection.run_id)
-        metadata.state = bindRun({ kind: "task", workspace, session_id: sessionId, task_id: resolvedTaskId, run_id: status.projection.run_id });
-    }
-    if (metadata.state && resolvedTaskId !== metadata.state.binding.task_id)
-      return { kind: "none" };
-    if (event.operation === "advance_assurance" && response?.state === "review_ready") {
-      const reviewSession = response.review_session;
-      if (typeof reviewSession?.output_path === "string" && reviewSession.output_path) {
-        bindSessionSlot(metadata, reviewSession.output_path, "review");
-      } else {
-        const params = response.agent_params;
-        if (typeof params?.prompt === "string" && digestOfReviewerBytes(params.prompt) !== metadata.reviewer_prompt) {
-          metadata.reviewer_prompt = digestOfReviewerBytes(params.prompt);
-          metadata.reviewer_call_id = null;
-          metadata.reviewer_agent_id = null;
-          metadata.review_session_output = null;
-          metadata.review_operation = null;
-          metadata.review = "ready";
-        }
-      }
-    }
-    if ((event.operation === "advance_assurance" || event.operation === "submit_review") && response?.state === "verification_ready") {
-      const verificationSession = response.verification_session;
-      if (typeof verificationSession?.output_path === "string" && verificationSession.output_path) {
-        bindSessionSlot(metadata, verificationSession.output_path, "verification");
-      } else {
-        const params = response.agent_params;
-        if (typeof params?.prompt === "string") {
-          metadata.reviewer_prompt = digestOfReviewerBytes(params.prompt);
-          metadata.reviewer_call_id = null;
-          metadata.reviewer_agent_id = null;
-          metadata.review_session_output = null;
-          metadata.review_operation = "verification";
-          metadata.recovery_action = null;
-          metadata.review = "ready";
-        }
-      }
-    }
-    if (["advance_assurance", "submit_review"].includes(event.operation) && response?.state === "review_incomplete") {
-      pauseRun(host, metadata, sessionId, root, `review_incomplete: ${String(response.recovery_action)}`);
-      return { kind: "none" };
-    }
-    if (event.operation === "submit_review" && response?.state !== "verification_ready") {
-      if (response?.reason === "review_incomplete_retry") {
-        clearReviewTracking(metadata);
-      } else if (["blocked", "rejected", "failed"].includes(String(response?.state))) {
-        metadata.review = "rejected";
-        const recovery = response?.recovery_action ?? response?.next_action;
-        metadata.recovery_action = typeof recovery === "string" ? recovery : null;
-      } else {
-        clearReviewTracking(metadata);
-      }
-    }
-    if (event.operation === "submit_verification") {
-      const reviewSession = response?.review_session;
-      if (response?.state === "review_ready" && typeof reviewSession?.output_path === "string" && reviewSession.output_path) {
-        bindSessionSlot(metadata, reviewSession.output_path, "review");
-      } else if (["blocked", "rejected", "failed"].includes(String(response?.state))) {
-        metadata.review = "rejected";
-        const recovery = response?.recovery_action ?? response?.next_action;
-        metadata.recovery_action = typeof recovery === "string" ? recovery : null;
-      } else {
-        clearReviewTracking(metadata);
-      }
-    }
-    if (NATIVE_OPERATIONS.has(event.operation) && ["blocked", "cancelled", "rejected", "failed"].includes(String(response?.state)))
-      await observeNativeFailure(host, metadata, correlated, root, `${event.operation} did not apply ${NATIVE_FAILURE_LIMIT} times under this entry; inspect the same-Host recovery`);
-    else if (NATIVE_OPERATIONS.has(event.operation) && metadata.native_failures) {
-      metadata.native_failures = 0;
-      save(host, sessionId, root, metadata);
-    }
-    if (metadata.state)
-      save(host, sessionId, root, metadata);
-    return { kind: "none" };
-  }
-  if (event.kind === "reviewer" && metadata.state && metadata.reviewer_prompt) {
-    if (event.phase === "dispatch" && event.call_id && event.prompt_digest !== null && event.prompt_digest === metadata.reviewer_prompt) {
-      if (metadata.reviewer_call_id) {
-        metadata.review = "rejected";
-      } else {
-        metadata.reviewer_call_id = event.call_id;
-        metadata.review = "running";
-      }
-      save(host, sessionId, root, metadata);
-    }
-    if (event.phase === "return" && event.call_id === metadata.reviewer_call_id) {
-      if (event.asynchronous)
-        metadata.reviewer_agent_id = event.agent_id;
-      else
-        metadata.review = "returned";
-      save(host, sessionId, root, metadata);
-    }
-    return { kind: "none" };
-  }
-  if (event.kind === "reviewer_stop") {
-    if (metadata.reviewer_agent_id && event.agent_id === metadata.reviewer_agent_id) {
-      metadata.review = "returned";
-      save(host, sessionId, root, metadata);
-    }
-    return { kind: "none" };
-  }
-  if (event.kind !== "stop" || !metadata.state)
-    return { kind: "none" };
-  if (!host.entry_state(sessionId)?.run_live) {
-    drop(host, statePath(host, sessionId, root), root);
-    return { kind: "none" };
-  }
-  if (metadata.state.binding.workspace !== workspace) {
-    drop(host, statePath(host, sessionId, root), root);
-    return { kind: "paused", reason: "workspace changed; enter drive explicitly in this workspace" };
-  }
-  const boundary = event.boundary();
-  if (!boundary)
-    return { kind: "none" };
-  metadata.sequence++;
-  if (metadata.review_session_output && metadata.review !== "rejected") {
-    const slotState = observeSessionSlot(workspace, metadata.review_session_output);
-    if (slotState !== null) {
-      metadata.review = slotState;
-      if (slotState === "unobserved") {
-        metadata.review_session_output = null;
-        metadata.review_operation = null;
-      }
-    }
-  }
-  const taskId = metadata.state.binding.task_id;
-  const status = await projectTaskStatus(workspace, taskId);
-  const record = readTaskRecordRaw(workspace, taskId);
-  const observation = {
-    kind: "task",
-    workspace,
-    session_id: sessionId,
-    boundary_id: boundary,
-    status,
-    source_digest: record.record ? scopedSourceDigest(workspace, record.record.intent_snapshot.scope_hint) : "terminal",
-    review: metadata.review,
-    ...metadata.review_operation ? { review_operation: metadata.review_operation } : {},
-    recovery_action: metadata.recovery_action ?? undefined
-  };
-  const decision = decideRunContinuation(metadata.state, observation);
-  if (decision.action === "unbound" || decision.action === "settled") {
-    if (decision.action === "settled") {
-      const serial = readPersistedSerialInitiative(workspace);
-      const nextSlice = serial && !serial.halted && serial.cursor < serial.queue.length ? serial.queue[serial.cursor] : null;
-      if (nextSlice && nextSlice.task_id !== taskId && nextSlice.risk !== "critical") {
-        drop(host, statePath(host, sessionId, root), root);
-        return {
-          kind: "continue",
-          label: nextSlice.task_id,
-          next_action: `Slice ${taskId} settled; enroll next queued serial Initiative slice ${nextSlice.task_id} (initiative ${serial.initiative_id}) to continue.`
-        };
-      }
-      host.revoke_entry(sessionId);
-    }
-    drop(host, statePath(host, sessionId, root), root);
-    return { kind: "none" };
-  }
-  if (decision.action === "wait") {
-    metadata.state = decision.state;
-    save(host, sessionId, root, metadata);
-    return { kind: "none" };
-  }
-  if (decision.action === "pause" && decision.stalled) {
-    metadata.state = decision.state;
-    metadata.stop_blocks = 0;
-    save(host, sessionId, root, metadata);
-    return { kind: "none" };
-  }
-  if (!event.stop_hook_active)
-    metadata.stop_blocks = 0;
-  metadata.state = decision.state;
-  metadata.stop_blocks++;
-  if (decision.action === "pause" || metadata.stop_blocks >= 7) {
-    const hostName = host.host_name ?? "Claude";
-    const reason = decision.action === "pause" ? decision.reason : `${hostName} consecutive Stop boundary reached; reply in this session to resume`;
-    pauseRun(host, metadata, sessionId, root, reason, decision.action === "pause" && decision.revoke === true);
-    return { kind: "paused", reason: metadata.paused };
-  }
-  save(host, sessionId, root, metadata);
-  return { kind: "continue", label: taskId, next_action: decision.next_action };
-}
-
-// plugins/immune-brain/runtime/claude/run_continuation.ts
-var MCP_TOOL = /^mcp__.*immune-brain.*__(\w+)$/;
-var claudeContinuationHost = (root) => ({
-  cache_name: CLAUDE_CACHE_DIR,
-  entry_state: (sessionId) => readPhaseEntryState(sessionId, root),
-  revoke_entry: (sessionId) => revokeEntryToken(sessionId, "spent", root),
-  drop_entry_log: (sessionId) => dropPhaseEntryLog(sessionId, root)
-});
-function readRunToolSession(toolId, operation, workspace, root = tmpdir7()) {
-  return readSessionToolCall(claudeContinuationHost(root), root, toolId, operation, workspace);
-}
-function stopBoundary(payload) {
-  if (typeof payload.transcript_path !== "string" || !payload.transcript_path)
-    return null;
-  const fd = openSync9(payload.transcript_path, "r");
-  try {
-    const stat = fstatSync8(fd);
-    if (!stat.isFile())
-      throw new Error("Stop transcript must be a regular file");
-    const bytes = Buffer.alloc(Math.min(stat.size, 256 * 1024));
-    readSync5(fd, bytes, 0, bytes.length, stat.size - bytes.length);
-    for (const line of bytes.toString("utf8").trim().split(`
-`).reverse()) {
-      let value;
-      try {
-        value = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (value.type === "assistant" && !value.isSidechain && typeof value.uuid === "string" && value.uuid)
-        return digestOfReviewerBytes(`${payload.transcript_path}
-${value.uuid}`);
-    }
-    return null;
-  } finally {
-    closeSync9(fd);
-  }
-}
-function toolResponse(payload) {
-  const response = payload.tool_response;
-  if (Array.isArray(response)) {
-    const text = response.filter((item) => item?.type === "text" && typeof item.text === "string").map((item) => item.text).join("");
-    try {
-      return JSON.parse(text);
-    } catch {
-      return null;
-    }
-  }
-  if (response && typeof response === "object" && !Array.isArray(response)) {
-    const object = response;
-    if (typeof object.state === "string")
-      return object;
-    if (Array.isArray(object.content)) {
-      const text = object.content.filter((item) => item?.type === "text" && typeof item.text === "string").map((item) => item.text).join("");
-      try {
-        return JSON.parse(text);
-      } catch {
-        return null;
-      }
-    }
-    return object;
-  }
-  if (typeof response === "string") {
-    try {
-      return JSON.parse(response);
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-function warning(reason) {
-  return JSON.stringify({ systemMessage: `Immune-Brain run paused: ${reason}` });
-}
-function continuationEvent(payload, workspace) {
-  const event = String(payload.hook_event_name ?? "");
-  const operation = MCP_TOOL.exec(String(payload.tool_name ?? ""))?.[1];
-  const toolId = typeof payload.tool_use_id === "string" ? payload.tool_use_id : "";
-  if (event === "SessionEnd")
-    return { kind: "session_end" };
-  if (event === "UserPromptSubmit") {
-    const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
-    const entry = recognizePhaseEntry(prompt, claudeLocalNames(workspace, homedir4()), "claude");
-    return { kind: "prompt", releases: releasesRunBinding(prompt, entry === "plan" ? "planner" : null) || entry === "run" };
-  }
-  if (event === "PreToolUse" && operation && toolId) {
-    const input = payload.tool_input ?? {};
-    return { kind: "tool_call", operation, tool_id: toolId, task_id: typeof input.task_id === "string" ? input.task_id : null };
-  }
-  if ((event === "PostToolUse" || event === "PostToolUseFailure") && operation && toolId)
-    return { kind: "tool_result", operation, tool_id: toolId, response: toolResponse(payload), failed: event === "PostToolUseFailure" };
-  if (payload.tool_name === "Agent" && (event === "PreToolUse" || event === "PostToolUse" || event === "PostToolUseFailure")) {
-    const input = payload.tool_input;
-    const response = event === "PreToolUse" ? null : toolResponse(payload);
-    return {
-      kind: "reviewer",
-      phase: event === "PreToolUse" ? "dispatch" : "return",
-      call_id: toolId,
-      prompt_digest: typeof input?.prompt === "string" ? digestOfReviewerBytes(input.prompt) : null,
-      agent_id: typeof response?.agentId === "string" ? response.agentId : null,
-      asynchronous: response?.isAsync === true || response?.status === "async_launched"
-    };
-  }
-  if (event === "SubagentStop")
-    return { kind: "reviewer_stop", agent_id: typeof payload.agent_id === "string" ? payload.agent_id : null };
-  if (event === "Stop")
-    return { kind: "stop", boundary: () => stopBoundary(payload), stop_hook_active: payload.stop_hook_active === true };
-  return null;
-}
-function render(outcome) {
-  switch (outcome.kind) {
-    case "deny":
-      return JSON.stringify({ hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: `Run paused: ${outcome.reason}; ${PAUSED_GATE_GUIDANCE}`
-      } });
-    case "paused":
-      return warning(outcome.reason);
-    case "continue":
-      return JSON.stringify({
-        decision: "block",
-        reason: `Explicit drive is bound to ${outcome.label}; Kernel settlement is incomplete. ${outcome.next_action}. Continue the authorized Loop. ${USER_WAIT_GUIDANCE}`
-      });
-    default:
-      return null;
-  }
-}
-async function runContinuationHookOutput(payload, root = tmpdir7()) {
-  const sessionId = typeof payload.session_id === "string" ? payload.session_id : "";
-  if (!sessionId)
-    return null;
-  const workspace = realpathSync19(typeof payload.cwd === "string" && payload.cwd ? payload.cwd : process.cwd());
-  const event = continuationEvent(payload, workspace);
-  if (!event)
-    return null;
-  try {
-    return render(await applyRunContinuationEvent(claudeContinuationHost(root), root, { session_id: sessionId, workspace }, event));
-  } catch (error) {
-    return warning(`continuation facts could not be verified: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
-// plugins/immune-brain/runtime/assurance/enrollment_git_base.ts
-import { execFileSync as execFileSync17, spawnSync as spawnSync8 } from "node:child_process";
-
 // plugins/immune-brain/runtime/kernel/pi_canary_prepare.ts
-import { createHash as createHash26 } from "node:crypto";
+import { createHash as createHash25 } from "node:crypto";
 import { spawnSync as spawnSync7 } from "node:child_process";
-import { resolve as resolve17 } from "node:path";
+import { resolve as resolve16 } from "node:path";
 var SOURCE_PATH = stateDatabasePath();
 var GIT_OBJECT_ID4 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 function readGitHead(root) {
@@ -16844,7 +15661,7 @@ function readGitHead(root) {
   return head.toLowerCase();
 }
 function sha256Hex2(bytes) {
-  return createHash26("sha256").update(bytes).digest("hex");
+  return createHash25("sha256").update(bytes).digest("hex");
 }
 function stableStringify2(value) {
   if (value === null || typeof value !== "object")
@@ -16857,8 +15674,8 @@ function stableStringify2(value) {
 function preparePiCanary(root, input) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(input.task_id))
     throw new Error("task id must match [A-Za-z0-9][A-Za-z0-9._-]{0,127}");
-  const canonicalRoot = resolve17(root);
-  const statePath = resolve17(canonicalRoot, SOURCE_PATH);
+  const canonicalRoot = resolve16(root);
+  const statePath = resolve16(canonicalRoot, SOURCE_PATH);
   let intent = null;
   if (input.inline_intent) {
     intent = {
@@ -16934,64 +15751,291 @@ function preparePiCanary(root, input) {
   return preparation;
 }
 
-// plugins/immune-brain/runtime/assurance/enrollment_git_base.ts
-function inspectUpstreamDivergence(root) {
-  const headCheck = spawnSync8("git", ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], {
-    cwd: root,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"]
+// plugins/immune-brain/runtime/kernel/enrollment.ts
+function classifySingleTaskEnrollmentDirt(root, intentPath, intent) {
+  const binding = inspectSpecBinding(intent);
+  return classifyDirtyWorkspacePaths(root, [intentPath, ...binding.ok && binding.binding ? [binding.binding.active] : []], intent.scope_hint);
+}
+function formatEnrollmentDirtMessage(classified) {
+  const parts = [];
+  if (classified.staged_in_scope.length > 0) {
+    parts.push(`staged_in_scope: ${classified.staged_in_scope.join(", ")} (unstage with \`git reset HEAD -- ${classified.staged_in_scope.join(" ")}\`)`);
+  }
+  if (classified.unstaged_in_scope.length > 0) {
+    parts.push(`unstaged_in_scope: ${classified.unstaged_in_scope.join(", ")} (inspect in-scope working-tree changes or adjust scope_hint before enrolling)`);
+  }
+  const detail = parts.length > 0 ? ` [${parts.join("; ")}]` : "";
+  return `workspace_not_clean: ${classified.all.join(", ")}${detail}`;
+}
+class EnrollmentRehearsalError extends Error {
+  blockers;
+  constructor(blockers) {
+    super(`Kernel enrollment rehearsal failed: ${blockers.join("; ")}`);
+    this.name = "EnrollmentRehearsalError";
+    this.blockers = blockers;
+  }
+}
+function runEnrollmentPreconditionChecks(root, input, capability, registry, mode, beforeLock, onReady) {
+  const blockers = [];
+  let validated = null;
+  try {
+    validated = registry.inspect(capability, input.capability_binding);
+    if (mode === "fail_fast" && validated.task_id !== input.task_id)
+      throw new Error("enrollment capability task mismatch");
+  } catch (error) {
+    if (mode === "fail_fast")
+      throw error;
+    blockers.push(`capability: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  beforeLock(validated);
+  return withKernelStoreLock(root, () => {
+    let current = null;
+    let workspace = null;
+    let intent = null;
+    let gitBaseHead = null;
+    let claimedScopePaths = [];
+    const fail = (report, error) => {
+      if (mode === "fail_fast")
+        throw error instanceof Error ? error : new Error(String(error));
+      blockers.push(report);
+    };
+    const localRun = reconcileKernelAuthority(root, input.task_id);
+    const localTerminal = localRun.state === "terminal_owner" && withKernelRead(root, (db) => readRunRowByTask(db, input.task_id)) !== null;
+    if (localTerminal) {
+      fail("local run is terminal; same-task re-enrollment is forbidden", new Error(`task ${input.task_id} is terminal; same-task re-enrollment is forbidden`));
+    } else {
+      current = readTaskRecordRaw(root, input.task_id);
+      if (current.record)
+        fail("task record already exists", new Error(`task ${input.task_id} already has a TaskRecord`));
+    }
+    workspace = readWorkspaceStateRaw(root);
+    if (workspace.state.current_working !== null)
+      fail(`workspace already owned by ${workspace.state.current_working}`, new Error(`workspace is already owned by ${workspace.state.current_working}`));
+    try {
+      intent = readTaskIntent(root, input.task_id);
+    } catch (error) {
+      fail(`intent: ${error instanceof Error ? error.message : String(error)}`, error);
+    }
+    if (intent) {
+      const binding = inspectSpecBinding(intent.intent);
+      if (!binding.ok)
+        fail(binding.message, new Error(binding.message));
+      if (input.confirmation) {
+        const verdict = verifyEnrollmentConfirmation(root, input.confirmation, {
+          risk: intent.intent.risk,
+          scope_hint: intent.intent.scope_hint
+        });
+        if (!verdict.ok) {
+          const message = `confirmation: ${verdict.reason}`;
+          fail(message, new Error(message));
+        }
+      }
+    }
+    try {
+      gitBaseHead = readGitHead(root);
+    } catch (error) {
+      fail(`git base: ${error instanceof Error ? error.message : String(error)}`, error);
+    }
+    if (intent && gitBaseHead) {
+      try {
+        const binding = inspectSpecBinding(intent.intent);
+        claimedScopePaths = [input.intent_path, ...binding.ok && binding.binding ? [binding.binding.active] : []];
+        const dirty = classifySingleTaskEnrollmentDirt(root, input.intent_path, intent.intent);
+        if (dirty.all.length > 0) {
+          const message = formatEnrollmentDirtMessage(dirty);
+          fail(message, new Error(message));
+        }
+      } catch (error) {
+        fail(`scope: ${error instanceof Error ? error.message : String(error)}`, error);
+      }
+    }
+    const state = {
+      validated,
+      current,
+      workspace,
+      intent,
+      gitBaseHead,
+      claimedScopePaths
+    };
+    return onReady ? onReady(state) : { ...state, blockers };
   });
-  if (headCheck.status !== 0)
-    return null;
-  const readRef = (args) => {
-    const res = spawnSync8("git", args, {
-      cwd: root,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"]
-    });
-    if (res.status !== 0)
-      return null;
-    const ref = res.stdout.trim();
-    return ref || null;
+}
+function buildTaskRecordForEnrollment(input, intent, gitBaseHead) {
+  const base = {
+    task_id: input.task_id,
+    intent_snapshot: intent.intent,
+    intent_ref: {
+      path: input.intent_path,
+      content_hash: intent.content_hash
+    },
+    lifecycle: "active",
+    artifact_state: "active",
+    baseline: intent.content_hash,
+    git_base_head: gitBaseHead,
+    attestations: [],
+    findings: [],
+    history: []
   };
-  const upstreamRef = readRef(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]) ?? readRef(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-  if (!upstreamRef)
-    return null;
-  const countRes = spawnSync8("git", ["rev-list", "--count", `${upstreamRef}..HEAD`], {
-    cwd: root,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"]
-  });
-  if (countRes.status !== 0)
-    return null;
-  const ahead = Number(countRes.stdout.trim());
-  if (!Number.isSafeInteger(ahead) || ahead <= 0)
-    return null;
+  if (input.confirmation?.source === "delegated_worktree") {
+    return {
+      contract: TASK_RECORD_CONTRACT_V5,
+      ...base,
+      confirmation_source: "delegated_worktree",
+      authority_source: "delegated_worktree"
+    };
+  }
   return {
-    upstream_ref: upstreamRef,
-    ahead_commits: ahead,
-    notice: `Advisory: local HEAD is ${ahead} commit(s) ahead of ${upstreamRef} (unmerged local commits exist on this branch)`
+    contract: TASK_RECORD_CONTRACT_V4,
+    ...base,
+    ...input.confirmation?.source === "external_approval" ? { confirmation_source: "external_approval" } : {}
   };
 }
-// plugins/immune-brain/runtime/authorization_operation.ts
-function reviewRetryNotice(retry) {
-  return `Authorize exactly one additional Review of this frozen snapshot under contract ${retry.review_contract_hash}. Previous contract: ${retry.previous_contract_hash ?? "unknown (legacy history; contract change cannot be verified)"}. Preserve all incomplete history and QA; this does not approve Review or permit implementation changes.`;
+function runEnrollmentRehearsal(root, input, capability, registry) {
+  const preconditions = runEnrollmentPreconditionChecks(root, input, capability, registry, "report", () => {
+    return;
+  });
+  return {
+    rehearsed: true,
+    writes_performed: false,
+    evidence: {
+      contract: "assurance_kernel/enrollment_rehearsal/v1",
+      task_id: input.task_id,
+      outcome: preconditions.blockers.length === 0 ? "ready" : "not_ready",
+      blockers: preconditions.blockers,
+      claimed_scope_paths: preconditions.claimedScopePaths,
+      generated_at: input.now
+    }
+  };
 }
-function deriveAuthorizationOperation(input) {
-  if (input.readiness.state === "resolve_user_decision")
-    return { operation: "resolve-user-decision" };
-  if (input.readiness.state === "authorize_review_retry")
-    return { operation: "authorize-review-retry" };
-  if (input.readiness.state === "authorize_rework")
-    return { operation: "authorize-rework" };
-  if (input.readiness.blocked)
-    return { blocked: input.readiness.blocked };
-  return { blocked: "no unique host-derived authorization operation" };
+function enrollmentEventId(taskId, now) {
+  return enrollmentEventIdFor(taskId, now);
 }
+var CANCELLATION_BOUNDARY = Promise.resolve();
+async function enrollTask(root, registry, request) {
+  const { binding, now, checkpoint, confirmation } = request;
+  const capability = registry.issue(binding);
+  const input = {
+    task_id: binding.task_id,
+    intent_path: binding.intent_path,
+    intent_revision: binding.intent_revision,
+    preparation_digest: binding.preparation_digest,
+    capability,
+    capability_binding: binding,
+    ...confirmation ? { confirmation } : {},
+    now
+  };
+  const { eventId, digest } = digestForEnrollment(input);
+  const committed = readCommittedEnrollmentResult(root, input.task_id, eventId, digest);
+  if (committed) {
+    const result = {
+      record: committed.record,
+      backend_claim: committed.claim,
+      workspace: { revision: "", state: committed.workspace }
+    };
+    return checkpoint ? { outcome: "enrolled", result } : result;
+  }
+  const rehearsal = runEnrollmentRehearsal(root, input, capability, registry);
+  if (!rehearsal.rehearsed || rehearsal.evidence.outcome !== "ready")
+    throw new EnrollmentRehearsalError(rehearsal.evidence.blockers);
+  await CANCELLATION_BOUNDARY;
+  if (checkpoint && !checkpoint())
+    return { outcome: "cancelled" };
+  const result = enrollCanaryTask(root, input, registry);
+  return checkpoint ? { outcome: "enrolled", result } : result;
+}
+function digestForEnrollment(input) {
+  const eventId = enrollmentEventId(input.task_id, input.now);
+  return {
+    eventId,
+    digest: enrollmentRequestDigest({
+      task_id: input.task_id,
+      intent_path: input.intent_path,
+      intent_revision: input.intent_revision,
+      intent_content_hash: input.capability_binding.intent_content_hash,
+      preparation_digest: input.preparation_digest,
+      enrollment_event_id: eventId,
+      actor_id: input.capability_binding.actor_id,
+      confirmation_ref: input.capability_binding.confirmation_ref,
+      nonce: input.capability_binding.nonce
+    })
+  };
+}
+function enrollCanaryTask(root, input, registry) {
+  const { eventId, digest } = digestForEnrollment(input);
+  const replayed = readCommittedEnrollmentResult(root, input.task_id, eventId, digest);
+  if (replayed)
+    return {
+      record: replayed.record,
+      backend_claim: replayed.claim,
+      workspace: { revision: "", state: replayed.workspace }
+    };
+  let gitBaseHead = null;
+  return runEnrollmentPreconditionChecks(root, input, input.capability, registry, "fail_fast", () => {
+    const recomputed = preparePiCanary(root, { task_id: input.task_id, now: input.now });
+    if (recomputed.digest !== input.preparation_digest)
+      throw new Error("enrollment preparation digest mismatch");
+    gitBaseHead = recomputed.git_base_head;
+    if (!gitBaseHead)
+      throw new Error(recomputed.git_error ?? "enrollment requires a committed Git HEAD");
+  }, (checks) => {
+    if (!checks.validated || !checks.intent || !checks.workspace || !checks.current)
+      throw new Error("enrollment precondition state incomplete");
+    const locked = preparePiCanary(root, { task_id: input.task_id, now: input.now });
+    if (locked.digest !== input.preparation_digest)
+      throw new Error("enrollment preparation digest mismatch");
+    if (checks.intent.intent.revision !== input.intent_revision)
+      throw new Error("intent revision mismatch");
+    if (checks.intent.content_hash !== checks.validated.intent_content_hash)
+      throw new Error("intent content hash mismatch");
+    if (checks.gitBaseHead !== gitBaseHead)
+      throw new Error("Git HEAD moved after the enrollment confirmation");
+    registry.consume(input.capability, input.capability_binding);
+    if (!gitBaseHead)
+      throw new Error("enrollment requires a committed Git HEAD");
+    const record = buildTaskRecordForEnrollment(input, checks.intent, gitBaseHead);
+    const nextWorkspace = {
+      ...checks.workspace.state,
+      current_working: input.task_id
+    };
+    const claim = {
+      contract: "assurance_kernel/backend_claim/v2",
+      backend: "kernel",
+      task_id: input.task_id,
+      intent_revision: input.intent_revision,
+      intent_content_hash: checks.intent.content_hash,
+      enrollment_event_id: eventId,
+      lifecycle_status: "active",
+      created_at: input.now,
+      updated_at: input.now
+    };
+    const mutation = commitEnrollmentLocked(root, input.task_id, {
+      contract: "assurance_kernel/workspace_transaction/v2",
+      task_id: input.task_id,
+      expected_record_hash: checks.current.revision,
+      next_record_content: `${JSON.stringify(record, null, 2)}
+`,
+      expected_workspace_hash: checks.workspace.revision,
+      next_workspace_content: `${JSON.stringify(nextWorkspace, null, 2)}
+`
+    }, claim, digest);
+    writeEnrollmentBaseline(root, checks.claimedScopePaths, true);
+    return {
+      record: mutation.record,
+      backend_claim: claim,
+      workspace: { revision: "", state: mutation.workspace }
+    };
+  });
+}
+
+// plugins/immune-brain/runtime/local_initiative.ts
+import { execFileSync as execFileSync15 } from "node:child_process";
+import { createHash as createHash26 } from "node:crypto";
+import { lstatSync as lstatSync15, readFileSync as readFileSync16 } from "node:fs";
+import { resolve as resolve20 } from "node:path";
 
 // plugins/immune-brain/runtime/github_issue_tracker_core.ts
 import { spawn as spawn2 } from "node:child_process";
-import { resolve as resolve18 } from "node:path";
+import { resolve as resolve17 } from "node:path";
 var CONTRACT = "immune_brain/github_issue_tracker_result/v1";
 var PROTOCOL_MARKER = "<!-- immune-brain-tracker:v1 -->";
 var KIND_INITIATIVE_MARKER = "<!-- immune-brain:kind=initiative -->";
@@ -17409,7 +16453,7 @@ async function readBlockedByIds(root, gh, operation, repository, childNumber) {
 }
 async function observeGithubInitiative(root, initiativeId, gh = createGhTransport()) {
   const id = identifier(initiativeId, "initiative_id");
-  const source = await snapshot(resolve18(root), gh, "create-initiative");
+  const source = await snapshot(resolve17(root), gh, "create-initiative");
   if ("contract" in source)
     throw new Error(source.message);
   const parent = initiativeLookup(source.issues, source.repository.id, id);
@@ -17467,7 +16511,7 @@ async function observeGithubInitiative(root, initiativeId, gh = createGhTranspor
   };
 }
 // plugins/immune-brain/runtime/github_issue_tracker_operations.ts
-import { basename as basename5, relative as relative6, resolve as resolve20, sep as sep7 } from "node:path";
+import { basename as basename4, relative as relative5, resolve as resolve19, sep as sep7 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/parent_completion.ts
 function isDelivered(root, taskId) {
@@ -17490,8 +16534,8 @@ function observeSettledParentCompletion(root, requiredTaskIds) {
 }
 
 // plugins/immune-brain/runtime/github_issue_tracker_bodies.ts
-import { existsSync as existsSync14 } from "node:fs";
-import { resolve as resolve19 } from "node:path";
+import { existsSync as existsSync13 } from "node:fs";
+import { resolve as resolve18 } from "node:path";
 function displayName(value, name, max) {
   if (typeof value !== "string" || !value.trim())
     throw new Error(`${name} is required: publish a bounded display name instead of the full goal text`);
@@ -17556,7 +16600,7 @@ async function attachBlockedBy(root, gh, operation, repository, childNumber, blo
   return confirmed;
 }
 function carrierConflict(root, operation, initiativeId) {
-  if (!existsSync14(resolve19(root, "docs", "initiatives", `${initiativeId}.md`)))
+  if (!existsSync13(resolve18(root, "docs", "initiatives", `${initiativeId}.md`)))
     return null;
   return result(operation, "permanent_failure", `Initiative carrier conflict: docs/initiatives/${initiativeId}.md already owns this slug locally; remove the duplicate carrier before using the GitHub projection`);
 }
@@ -18206,7 +17250,7 @@ async function runGithubTrackerOperation(root, input, gh = createGhTransport()) 
   } catch (error) {
     return result(input.op, "permanent_failure", error instanceof Error ? error.message : String(error));
   }
-  const absoluteRoot = resolve20(root);
+  const absoluteRoot = resolve19(root);
   try {
     assertTrackerWriteAllowed(absoluteRoot);
   } catch (error) {
@@ -18241,294 +17285,14 @@ function issueTerminalEventId(body) {
     return "malformed";
   return eventId;
 }
-// plugins/immune-brain/runtime/kernel/enrollment.ts
-function classifySingleTaskEnrollmentDirt(root, intentPath, intent) {
-  const binding = inspectSpecBinding(intent);
-  return classifyDirtyWorkspacePaths(root, [intentPath, ...binding.ok && binding.binding ? [binding.binding.active] : []], intent.scope_hint);
-}
-function formatEnrollmentDirtMessage(classified) {
-  const parts = [];
-  if (classified.staged_outside_task.length > 0) {
-    parts.push(`staged_outside_task: ${classified.staged_outside_task.join(", ")} (unstage with \`git reset HEAD -- ${classified.staged_outside_task.join(" ")}\`)`);
-  }
-  if (classified.unstaged_in_scope.length > 0) {
-    parts.push(`unstaged_in_scope: ${classified.unstaged_in_scope.join(", ")} (inspect in-scope working-tree changes or adjust scope_hint before enrolling)`);
-  }
-  const detail = parts.length > 0 ? ` [${parts.join("; ")}]` : "";
-  return `workspace_not_clean: ${classified.all.join(", ")}${detail}`;
-}
-class EnrollmentRehearsalError extends Error {
-  blockers;
-  constructor(blockers) {
-    super(`Kernel enrollment rehearsal failed: ${blockers.join("; ")}`);
-    this.name = "EnrollmentRehearsalError";
-    this.blockers = blockers;
-  }
-}
-function runEnrollmentPreconditionChecks(root, input, capability, registry, mode, beforeLock, onReady) {
-  const blockers = [];
-  let validated = null;
-  try {
-    validated = registry.inspect(capability, input.capability_binding);
-    if (mode === "fail_fast" && validated.task_id !== input.task_id)
-      throw new Error("enrollment capability task mismatch");
-  } catch (error) {
-    if (mode === "fail_fast")
-      throw error;
-    blockers.push(`capability: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  beforeLock(validated);
-  return withKernelStoreLock(root, () => {
-    let current = null;
-    let workspace = null;
-    let intent = null;
-    let gitBaseHead = null;
-    let claimedScopePaths = [];
-    const fail = (report, error) => {
-      if (mode === "fail_fast")
-        throw error instanceof Error ? error : new Error(String(error));
-      blockers.push(report);
-    };
-    const localRun = reconcileKernelAuthority(root, input.task_id);
-    const localTerminal = localRun.state === "terminal_owner" && withKernelRead(root, (db) => readRunRowByTask(db, input.task_id)) !== null;
-    if (localTerminal) {
-      fail("local run is terminal; same-task re-enrollment is forbidden", new Error(`task ${input.task_id} is terminal; same-task re-enrollment is forbidden`));
-    } else {
-      current = readTaskRecordRaw(root, input.task_id);
-      if (current.record)
-        fail("task record already exists", new Error(`task ${input.task_id} already has a TaskRecord`));
-    }
-    workspace = readWorkspaceStateRaw(root);
-    if (workspace.state.current_working !== null)
-      fail(`workspace already owned by ${workspace.state.current_working}`, new Error(`workspace is already owned by ${workspace.state.current_working}`));
-    try {
-      intent = readTaskIntent(root, input.task_id);
-    } catch (error) {
-      fail(`intent: ${error instanceof Error ? error.message : String(error)}`, error);
-    }
-    if (intent) {
-      const binding = inspectSpecBinding(intent.intent);
-      if (!binding.ok)
-        fail(binding.message, new Error(binding.message));
-      if (input.confirmation) {
-        const verdict = verifyEnrollmentConfirmation(root, input.confirmation, {
-          risk: intent.intent.risk,
-          scope_hint: intent.intent.scope_hint
-        });
-        if (!verdict.ok) {
-          const message = `confirmation: ${verdict.reason}`;
-          fail(message, new Error(message));
-        }
-      }
-    }
-    try {
-      gitBaseHead = readGitHead(root);
-    } catch (error) {
-      fail(`git base: ${error instanceof Error ? error.message : String(error)}`, error);
-    }
-    if (intent && gitBaseHead) {
-      try {
-        const binding = inspectSpecBinding(intent.intent);
-        claimedScopePaths = [input.intent_path, ...binding.ok && binding.binding ? [binding.binding.active] : []];
-        const dirty = classifySingleTaskEnrollmentDirt(root, input.intent_path, intent.intent);
-        if (dirty.all.length > 0) {
-          const message = formatEnrollmentDirtMessage(dirty);
-          fail(message, new Error(message));
-        }
-      } catch (error) {
-        fail(`scope: ${error instanceof Error ? error.message : String(error)}`, error);
-      }
-    }
-    const state = {
-      validated,
-      current,
-      workspace,
-      intent,
-      gitBaseHead,
-      claimedScopePaths
-    };
-    return onReady ? onReady(state) : { ...state, blockers };
-  });
-}
-function buildTaskRecordForEnrollment(input, intent, gitBaseHead) {
-  const base = {
-    task_id: input.task_id,
-    intent_snapshot: intent.intent,
-    intent_ref: {
-      path: input.intent_path,
-      content_hash: intent.content_hash
-    },
-    lifecycle: "active",
-    artifact_state: "active",
-    baseline: intent.content_hash,
-    git_base_head: gitBaseHead,
-    attestations: [],
-    findings: [],
-    history: []
-  };
-  if (input.confirmation?.source === "delegated_worktree") {
-    return {
-      contract: TASK_RECORD_CONTRACT_V5,
-      ...base,
-      confirmation_source: "delegated_worktree",
-      authority_source: "delegated_worktree"
-    };
-  }
-  return {
-    contract: TASK_RECORD_CONTRACT_V4,
-    ...base,
-    ...input.confirmation?.source === "external_approval" ? { confirmation_source: "external_approval" } : {}
-  };
-}
-function runEnrollmentRehearsal(root, input, capability, registry) {
-  const preconditions = runEnrollmentPreconditionChecks(root, input, capability, registry, "report", () => {
-    return;
-  });
-  return {
-    rehearsed: true,
-    writes_performed: false,
-    evidence: {
-      contract: "assurance_kernel/enrollment_rehearsal/v1",
-      task_id: input.task_id,
-      outcome: preconditions.blockers.length === 0 ? "ready" : "not_ready",
-      blockers: preconditions.blockers,
-      claimed_scope_paths: preconditions.claimedScopePaths,
-      generated_at: input.now
-    }
-  };
-}
-function enrollmentEventId(taskId, now) {
-  return enrollmentEventIdFor(taskId, now);
-}
-var CANCELLATION_BOUNDARY = Promise.resolve();
-async function enrollTask(root, registry, request) {
-  const { binding, now, checkpoint, confirmation } = request;
-  const capability = registry.issue(binding);
-  const input = {
-    task_id: binding.task_id,
-    intent_path: binding.intent_path,
-    intent_revision: binding.intent_revision,
-    preparation_digest: binding.preparation_digest,
-    capability,
-    capability_binding: binding,
-    ...confirmation ? { confirmation } : {},
-    now
-  };
-  const { eventId, digest } = digestForEnrollment(input);
-  const committed = readCommittedEnrollmentResult(root, input.task_id, eventId, digest);
-  if (committed) {
-    const result = {
-      record: committed.record,
-      backend_claim: committed.claim,
-      workspace: { revision: "", state: committed.workspace }
-    };
-    return checkpoint ? { outcome: "enrolled", result } : result;
-  }
-  const rehearsal = runEnrollmentRehearsal(root, input, capability, registry);
-  if (!rehearsal.rehearsed || rehearsal.evidence.outcome !== "ready")
-    throw new EnrollmentRehearsalError(rehearsal.evidence.blockers);
-  await CANCELLATION_BOUNDARY;
-  if (checkpoint && !checkpoint())
-    return { outcome: "cancelled" };
-  const result = enrollCanaryTask(root, input, registry);
-  return checkpoint ? { outcome: "enrolled", result } : result;
-}
-function digestForEnrollment(input) {
-  const eventId = enrollmentEventId(input.task_id, input.now);
-  return {
-    eventId,
-    digest: enrollmentRequestDigest({
-      task_id: input.task_id,
-      intent_path: input.intent_path,
-      intent_revision: input.intent_revision,
-      intent_content_hash: input.capability_binding.intent_content_hash,
-      preparation_digest: input.preparation_digest,
-      enrollment_event_id: eventId,
-      actor_id: input.capability_binding.actor_id,
-      confirmation_ref: input.capability_binding.confirmation_ref,
-      nonce: input.capability_binding.nonce
-    })
-  };
-}
-function enrollCanaryTask(root, input, registry) {
-  const { eventId, digest } = digestForEnrollment(input);
-  const replayed = readCommittedEnrollmentResult(root, input.task_id, eventId, digest);
-  if (replayed)
-    return {
-      record: replayed.record,
-      backend_claim: replayed.claim,
-      workspace: { revision: "", state: replayed.workspace }
-    };
-  let gitBaseHead = null;
-  return runEnrollmentPreconditionChecks(root, input, input.capability, registry, "fail_fast", () => {
-    const recomputed = preparePiCanary(root, { task_id: input.task_id, now: input.now });
-    if (recomputed.digest !== input.preparation_digest)
-      throw new Error("enrollment preparation digest mismatch");
-    gitBaseHead = recomputed.git_base_head;
-    if (!gitBaseHead)
-      throw new Error(recomputed.git_error ?? "enrollment requires a committed Git HEAD");
-  }, (checks) => {
-    if (!checks.validated || !checks.intent || !checks.workspace || !checks.current)
-      throw new Error("enrollment precondition state incomplete");
-    const locked = preparePiCanary(root, { task_id: input.task_id, now: input.now });
-    if (locked.digest !== input.preparation_digest)
-      throw new Error("enrollment preparation digest mismatch");
-    if (checks.intent.intent.revision !== input.intent_revision)
-      throw new Error("intent revision mismatch");
-    if (checks.intent.content_hash !== checks.validated.intent_content_hash)
-      throw new Error("intent content hash mismatch");
-    if (checks.gitBaseHead !== gitBaseHead)
-      throw new Error("Git HEAD moved after the enrollment confirmation");
-    registry.consume(input.capability, input.capability_binding);
-    if (!gitBaseHead)
-      throw new Error("enrollment requires a committed Git HEAD");
-    const record = buildTaskRecordForEnrollment(input, checks.intent, gitBaseHead);
-    const nextWorkspace = {
-      ...checks.workspace.state,
-      current_working: input.task_id
-    };
-    const claim = {
-      contract: "assurance_kernel/backend_claim/v2",
-      backend: "kernel",
-      task_id: input.task_id,
-      intent_revision: input.intent_revision,
-      intent_content_hash: checks.intent.content_hash,
-      enrollment_event_id: eventId,
-      lifecycle_status: "active",
-      created_at: input.now,
-      updated_at: input.now
-    };
-    const mutation = commitEnrollmentLocked(root, input.task_id, {
-      contract: "assurance_kernel/workspace_transaction/v2",
-      task_id: input.task_id,
-      expected_record_hash: checks.current.revision,
-      next_record_content: `${JSON.stringify(record, null, 2)}
-`,
-      expected_workspace_hash: checks.workspace.revision,
-      next_workspace_content: `${JSON.stringify(nextWorkspace, null, 2)}
-`
-    }, claim, digest);
-    writeEnrollmentBaseline(root, checks.claimedScopePaths, true);
-    return {
-      record: mutation.record,
-      backend_claim: claim,
-      workspace: { revision: "", state: mutation.workspace }
-    };
-  });
-}
-
 // plugins/immune-brain/runtime/local_initiative.ts
-import { execFileSync as execFileSync18 } from "node:child_process";
-import { createHash as createHash27 } from "node:crypto";
-import { lstatSync as lstatSync17, readFileSync as readFileSync19 } from "node:fs";
-import { resolve as resolve21 } from "node:path";
 function untrackedTaskIntentPath(root, taskId) {
   const path = `${INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
-  const stat = lstatSync17(resolve21(root, path), { throwIfNoEntry: false });
+  const stat = lstatSync15(resolve20(root, path), { throwIfNoEntry: false });
   if (!stat?.isFile())
     return null;
   try {
-    execFileSync18("git", ["ls-files", "--error-unmatch", "--", path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+    execFileSync15("git", ["ls-files", "--error-unmatch", "--", path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
     return null;
   } catch (error) {
     if (typeof error === "object" && error !== null && error.status === 1)
@@ -18545,7 +17309,7 @@ function localInitiativePath(initiativeSlug) {
   return `docs/initiatives/${initiativeSlug}.md`;
 }
 function hasLocalInitiative(root, initiativeSlug) {
-  const stat = lstatSync17(resolve21(root, localInitiativePath(initiativeSlug)), { throwIfNoEntry: false });
+  const stat = lstatSync15(resolve20(root, localInitiativePath(initiativeSlug)), { throwIfNoEntry: false });
   if (!stat)
     return false;
   if (!stat.isFile())
@@ -18564,7 +17328,7 @@ function observeLocalInitiative(root, initiativeSlug) {
   const slices = [];
   let inTasks = false;
   let fence = false;
-  for (const raw of readFileSync19(resolve21(root, path), "utf8").split(/\r?\n/)) {
+  for (const raw of readFileSync16(resolve20(root, path), "utf8").split(/\r?\n/)) {
     const line = raw.trim();
     if (line.startsWith("```")) {
       fence = !fence;
@@ -18837,7 +17601,7 @@ function planSerialInitiativeQueue(root, observation, options = {}) {
     status: firstStop.status,
     reason: firstStop.reason ?? firstStop.status
   } : null;
-  const plan_digest = `sha256:${createHash27("sha256").update(JSON.stringify({
+  const plan_digest = `sha256:${createHash26("sha256").update(JSON.stringify({
     initiative_id: observation.initiative_id,
     carrier,
     queue: queue.map((item) => ({
@@ -18859,6 +17623,1346 @@ function planSerialInitiativeQueue(root, observation, options = {}) {
     plan_digest,
     untracked_intents: untrackedIntents
   };
+}
+
+// plugins/immune-brain/runtime/staged_intent.ts
+import { execFileSync as execFileSync16 } from "node:child_process";
+import { readFileSync as readFileSync17, writeFileSync as writeFileSync9 } from "node:fs";
+import { join as join23 } from "node:path";
+function captureStagedIntent(root, relativePath) {
+  return {
+    path: relativePath,
+    bytes: readFileSync17(join23(root, relativePath)),
+    index_state: execFileSync16("git", ["ls-files", "--stage", "-z", "--", relativePath], {
+      cwd: root,
+      stdio: ["ignore", "pipe", "pipe"]
+    })
+  };
+}
+function restoreStagedIntent(root, snapshot) {
+  writeFileSync9(join23(root, snapshot.path), snapshot.bytes);
+  execFileSync16("git", ["update-index", "--force-remove", "--", snapshot.path], {
+    cwd: root,
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  if (snapshot.index_state.length > 0) {
+    execFileSync16("git", ["update-index", "-z", "--index-info"], {
+      cwd: root,
+      input: snapshot.index_state,
+      stdio: ["pipe", "ignore", "pipe"]
+    });
+  }
+  const restoredBytes = readFileSync17(join23(root, snapshot.path));
+  if (!restoredBytes.equals(snapshot.bytes)) {
+    throw new Error("failed to restore prior intent bytes");
+  }
+  execFileSync16("git", ["update-index", "-q", "--refresh"], {
+    cwd: root,
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  const restoredIndex = execFileSync16("git", ["ls-files", "--stage", "-z", "--", snapshot.path], {
+    cwd: root,
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  if (!restoredIndex.equals(snapshot.index_state)) {
+    throw new Error("failed to restore prior intent git index entry");
+  }
+}
+
+// plugins/immune-brain/runtime/host-core/runtime_support.ts
+import { execFileSync as execFileSync17 } from "node:child_process";
+import { readFileSync as readFileSync18, writeFileSync as writeFileSync10 } from "node:fs";
+import { join as join24 } from "node:path";
+function diffSnapshotOf(root, record) {
+  return taskDeliveryIdentity(root, record);
+}
+function nextScopeDiffProvider(nextScope) {
+  return (root, record) => diffSnapshotOf(root, withNextScope(record, nextScope));
+}
+function readTaskIntentForRecord(root, taskId) {
+  recoverKernelStoreFollowUps(root, taskId);
+  const record = readTaskRecordRaw(root, taskId).record;
+  return readTaskIntent(root, taskId, record?.intent_ref.path, record?.intent_snapshot);
+}
+async function executeOrdinaryKernelOperation(input) {
+  const { root, taskId, app } = input;
+  const operation = input.operation.op === "revise_intent" ? { ...input.operation, next_intent: parseProjectTaskIntent(root, input.operation.next_intent) } : input.operation;
+  const priorIntent = (input.readIntent ?? readTaskIntentForRecord)(root, taskId);
+  const nextScope = operation.op === "revise_intent" ? operation.next_intent.scope_hint : undefined;
+  const isLocal = isLocalIntentPath(priorIntent.intent_ref.path);
+  const sidecar = join24(root, priorIntent.intent_ref.path);
+  const priorBytes = operation.op === "revise_intent" ? readFileSync18(sidecar) : null;
+  const priorStaged = priorBytes !== null && !isLocal ? captureStagedIntent(root, priorIntent.intent_ref.path) : null;
+  try {
+    if (priorBytes) {
+      writeFileSync10(sidecar, `${JSON.stringify(operation.next_intent, null, 2)}
+`);
+      if (!isLocal) {
+        execFileSync17("git", ["add", "--", priorIntent.intent_ref.path], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+      }
+    }
+    const result = await app.execute({
+      root,
+      task_id: taskId,
+      operation,
+      reviewContractHash: currentReviewContractHash(),
+      prior_intent_token: priorIntent.token,
+      diffProvider: nextScope ? nextScopeDiffProvider(nextScope) : diffSnapshotOf,
+      now: new Date().toISOString()
+    });
+    if (operation.op === "freeze_artifacts" || operation.op === "stop")
+      stagePlanningArtifactTransition(root, result.record);
+    return result;
+  } catch (error) {
+    if (priorStaged) {
+      const current = await readTaskRecordRaw(root, taskId);
+      if (current.record?.intent_snapshot.revision === priorIntent.intent.revision)
+        restoreStagedIntent(root, priorStaged);
+    } else if (isLocal && priorBytes !== null) {
+      const current = await readTaskRecordRaw(root, taskId);
+      if (current.record?.intent_snapshot.revision === priorIntent.intent.revision)
+        writeFileSync10(sidecar, priorBytes);
+    }
+    throw error;
+  }
+}
+async function submitHostReview(host, coordinator, ctx, taskId, verdictInput) {
+  return submitMediatedReview(coordinator, ctx, taskId, verdictInput, () => host.inspectReviewForTask(taskId));
+}
+function settledKernelResult(result) {
+  const state = result.state;
+  if (state === "completed" || state === "stopped")
+    return true;
+  const lifecycle = result.record?.lifecycle;
+  return lifecycle === "done" || lifecycle === "stopped";
+}
+function stopReason(value) {
+  return typeof value === "string" && value.length > 0 ? value : "user stop";
+}
+function assertProjectionBinding(before, after, allowDiffChange = false) {
+  const fields = allowDiffChange ? ["record_revision", "workspace_revision", "intent_revision", "intent_content_hash"] : ["record_revision", "workspace_revision", "intent_revision", "intent_content_hash", "diff_hash"];
+  if (before.error || !before.claim || after.error || !after.claim || before.claim.task_id !== after.claim.task_id || fields.some((field) => before.projection[field] !== after.projection[field])) {
+    throw new Error("Task changed after native confirmation; authority aborted before capability issuance");
+  }
+}
+async function mintCapability(registry, input) {
+  const action = capabilityActionFor({
+    op: input.action_kind,
+    task_id: input.task_id,
+    at: input.now,
+    actor_id: input.actor_id,
+    ...input.reason !== undefined ? { reason: input.reason } : {},
+    ...input.rounds !== undefined ? { rounds: input.rounds } : {},
+    ...input.review_contract_hash ? { review_contract_hash: input.review_contract_hash, intent_content_hash: input.intent_content_hash } : {},
+    ...input.findings !== undefined ? { findings: input.findings } : {},
+    ...input.approval !== undefined ? { approval: input.approval } : {},
+    ...input.next_intent !== undefined ? { next_intent: input.next_intent } : {},
+    ...input.next_intent_ref !== undefined ? { next_intent_ref: input.next_intent_ref } : {},
+    ...input.finding_id !== undefined ? { finding_id: input.finding_id } : {},
+    ...input.resolution !== undefined ? { resolution: input.resolution } : {}
+  });
+  const binding = {
+    authority_kind: input.authority_kind,
+    task_id: input.task_id,
+    ...input.run_id ? { run_id: input.run_id } : {},
+    action_digest: digestOfAction(action),
+    expected_record_hash: input.expected_record_hash,
+    intent_revision: input.intent_revision,
+    intent_content_hash: input.intent_content_hash,
+    diff_hash: input.diff_hash,
+    actor_id: input.actor_id,
+    confirmation_ref: input.confirmation_ref,
+    findings_digest: input.action_kind === "request_rework" ? findingsDigestV2(input.findings) : null
+  };
+  return registry.issue(binding);
+}
+function throwIfCancelled(signal) {
+  if (signal?.aborted)
+    throw new NativeAuthorityError("user_cancelled", "Tool call was cancelled");
+}
+
+class ConfirmationPreviewSignal extends Error {
+  input;
+  constructor(input) {
+    super("native confirmation preview");
+    this.input = input;
+  }
+}
+function classifyDirtyDiagnostic(detail) {
+  return /baseline_dirt_modified|workspace_not_clean|dirty|protected_input_or_output_drift/i.test(detail);
+}
+function classifySerialHaltFromResult(taskId, result) {
+  const state = result.state;
+  const operation = result.operation;
+  const summary = typeof result.summary === "string" ? result.summary : "";
+  const reasonText = typeof result.reason === "string" ? result.reason : "";
+  const recoveryError = typeof result.recovery_error === "string" ? result.recovery_error : "";
+  const diag = [summary, reasonText, recoveryError].filter(Boolean).join("; ");
+  if (state === "rework") {
+    return {
+      reason: operation === "qa" ? "qa_failed" : "review_rework",
+      task_id: taskId,
+      detail: diag || (operation === "qa" ? "deterministic QA requested rework" : "Review requested rework")
+    };
+  }
+  if (state === "awaiting_user") {
+    return { reason: "awaiting_user", task_id: taskId, detail: diag || "awaiting literal-user decision" };
+  }
+  if (state === "cancelled") {
+    return { reason: "user_cancelled", task_id: taskId, detail: diag || "cancelled" };
+  }
+  if (state === "stopped") {
+    return { reason: "stopped", task_id: taskId, detail: diag || "task stopped" };
+  }
+  if (state === "failed" || state === "blocked" || state === "review_preparation_failed" || state === "settlement_unknown") {
+    const settleCommit = result.settle_commit && typeof result.settle_commit === "object" ? result.settle_commit : null;
+    if (operation === "complete" || settleCommit && settleCommit.committed === false) {
+      const commitDetail = typeof settleCommit?.reason === "string" && settleCommit.reason ? settleCommit.reason : diag;
+      return { reason: "commit_failed", task_id: taskId, detail: commitDetail || "settle commit failed" };
+    }
+    if (classifyDirtyDiagnostic(diag)) {
+      return { reason: "dirty_conflict", task_id: taskId, detail: diag || "dirty conflict" };
+    }
+    if (operation === "qa" || /\bqa\b/i.test(diag)) {
+      return { reason: "qa_failed", task_id: taskId, detail: diag || "deterministic QA failed" };
+    }
+    return { reason: "review_blocked", task_id: taskId, detail: diag || `blocked (${String(state)})` };
+  }
+  return null;
+}
+
+// plugins/immune-brain/runtime/host-core/runtime_base.ts
+var SERIAL_INITIATIVE_STATE_CONTRACT = "immune_brain/serial_initiative_session/v1";
+var VALID_HALT_REASONS = new Set([
+  "qa_failed",
+  "review_rework",
+  "review_blocked",
+  "commit_failed",
+  "critical_slice",
+  "dirty_conflict",
+  "awaiting_user",
+  "user_cancelled",
+  "stopped",
+  "enrollment_refused"
+]);
+function safeRealpath(root) {
+  try {
+    return realpathSync17(root);
+  } catch {
+    return null;
+  }
+}
+function serialInitiativeStatePath(root) {
+  return join25(root, SERIAL_INITIATIVE_STATE_RELATIVE);
+}
+function computeSerialPlanDigest(session) {
+  return `sha256:${createHash27("sha256").update(JSON.stringify({
+    initiative_id: session.initiative_id,
+    carrier: session.carrier,
+    queue: session.queue.map((item) => ({
+      task_id: item.task_id,
+      slice_id: item.slice_id,
+      intent_path: item.intent_path,
+      intent_revision: item.intent_revision,
+      intent_content_hash: item.intent_content_hash,
+      risk: item.risk
+    }))
+  })).digest("hex")}`;
+}
+function isValidQueueItem(value, allowCritical = false) {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return false;
+  const item = value;
+  return typeof item.task_id === "string" && item.task_id.length > 0 && typeof item.slice_id === "string" && item.slice_id.length > 0 && Array.isArray(item.blocked_by) && item.blocked_by.every((b) => typeof b === "string") && (item.risk === "routine" || item.risk === "material" || allowCritical && item.risk === "critical") && typeof item.intent_path === "string" && item.intent_path.length > 0 && typeof item.intent_revision === "number" && Number.isInteger(item.intent_revision) && item.intent_revision >= 1 && typeof item.intent_content_hash === "string" && item.intent_content_hash.length > 0;
+}
+function isValidCompletedSlice(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return false;
+  const item = value;
+  return typeof item.task_id === "string" && item.task_id.length > 0 && typeof item.slice_id === "string" && item.slice_id.length > 0 && typeof item.commit === "string" && item.commit.length > 0 && Array.isArray(item.paths) && item.paths.every((p) => typeof p === "string");
+}
+function isValidSliceStatus(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return false;
+  const item = value;
+  return typeof item.task_id === "string" && item.task_id.length > 0 && typeof item.slice_id === "string" && item.slice_id.length > 0 && Array.isArray(item.blocked_by) && item.blocked_by.every((b) => typeof b === "string") && typeof item.status === "string" && (item.reason === null || typeof item.reason === "string");
+}
+function readPersistedSerialInitiative(root) {
+  const expectedWorkspace = safeRealpath(root);
+  if (!expectedWorkspace)
+    return null;
+  const filePath = serialInitiativeStatePath(root);
+  let stat;
+  try {
+    stat = lstatSync16(filePath);
+  } catch {
+    return null;
+  }
+  if (stat.isSymbolicLink() || !stat.isFile())
+    return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync19(filePath, "utf8"));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    return null;
+  const raw = parsed;
+  if (raw.contract !== SERIAL_INITIATIVE_STATE_CONTRACT)
+    return null;
+  if (typeof raw.initiative_id !== "string" || !raw.initiative_id)
+    return null;
+  if (raw.carrier !== "local" && raw.carrier !== "github")
+    return null;
+  const carrier = raw.carrier;
+  if (typeof raw.workspace !== "string" || raw.workspace !== expectedWorkspace)
+    return null;
+  if (typeof raw.request_id !== "string" || !raw.request_id)
+    return null;
+  if (raw.delegation_lease_id !== undefined && raw.delegation_lease_id !== null && (typeof raw.delegation_lease_id !== "string" || raw.delegation_lease_id.length === 0)) {
+    return null;
+  }
+  const delegationLeaseId = typeof raw.delegation_lease_id === "string" ? raw.delegation_lease_id : null;
+  const isDelegatedSession = raw.request_id.startsWith("delegated_worktree:") || delegationLeaseId !== null;
+  if (isDelegatedSession) {
+    let activeLease = null;
+    try {
+      activeLease = readWorktreeDelegation(root);
+    } catch {
+      return null;
+    }
+    if (!activeLease?.unattended)
+      return null;
+    if (delegationLeaseId !== null && activeLease.lease_id !== delegationLeaseId)
+      return null;
+    if (raw.request_id !== `delegated_worktree:${activeLease.lease_id}`)
+      return null;
+  }
+  if (typeof raw.plan_digest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(raw.plan_digest))
+    return null;
+  if (!Array.isArray(raw.queue) || !raw.queue.every((entry) => isValidQueueItem(entry, isDelegatedSession)))
+    return null;
+  const sessionCandidate = {
+    initiative_id: raw.initiative_id,
+    carrier,
+    queue: raw.queue
+  };
+  if (computeSerialPlanDigest(sessionCandidate) !== raw.plan_digest)
+    return null;
+  if (typeof raw.cursor !== "number" || !Number.isInteger(raw.cursor) || raw.cursor < 0 || raw.cursor > raw.queue.length)
+    return null;
+  if (!Array.isArray(raw.completed) || !raw.completed.every(isValidCompletedSlice))
+    return null;
+  const ordered = Array.isArray(raw.ordered) && raw.ordered.every(isValidSliceStatus) ? raw.ordered : [];
+  let haltedAt = null;
+  if (raw.halted_at !== null && raw.halted_at !== undefined) {
+    if (typeof raw.halted_at !== "object" || Array.isArray(raw.halted_at))
+      return null;
+    const h = raw.halted_at;
+    if (typeof h.task_id !== "string" || typeof h.slice_id !== "string" || typeof h.status !== "string" || typeof h.reason !== "string") {
+      return null;
+    }
+    haltedAt = {
+      task_id: h.task_id,
+      slice_id: h.slice_id,
+      status: h.status,
+      reason: h.reason
+    };
+  }
+  let halted = null;
+  if (raw.halted !== null && raw.halted !== undefined) {
+    if (typeof raw.halted !== "object" || Array.isArray(raw.halted))
+      return null;
+    const h = raw.halted;
+    if (typeof h.reason !== "string" || !VALID_HALT_REASONS.has(h.reason) || typeof h.task_id !== "string" || typeof h.detail !== "string") {
+      return null;
+    }
+    halted = {
+      reason: h.reason,
+      task_id: h.task_id,
+      detail: h.detail
+    };
+  }
+  return {
+    initiative_id: raw.initiative_id,
+    carrier: raw.carrier,
+    workspace: raw.workspace,
+    request_id: raw.request_id,
+    ...delegationLeaseId !== null ? { delegation_lease_id: delegationLeaseId } : {},
+    plan_digest: raw.plan_digest,
+    queue: raw.queue.map((item) => ({ ...item, blocked_by: [...item.blocked_by] })),
+    ordered: ordered.map((item) => ({ ...item, blocked_by: [...item.blocked_by] })),
+    halted_at: haltedAt ? { ...haltedAt } : null,
+    cursor: raw.cursor,
+    completed: raw.completed.map((item) => ({ ...item, paths: [...item.paths] })),
+    halted
+  };
+}
+function writePersistedSerialInitiative(root, session) {
+  const filePath = serialInitiativeStatePath(root);
+  if (session === null) {
+    try {
+      const stat = lstatSync16(filePath);
+      if (!stat.isSymbolicLink() && stat.isFile())
+        rmSync11(filePath);
+    } catch {}
+    return;
+  }
+  mkdirSync9(dirname14(filePath), { recursive: true });
+  try {
+    if (lstatSync16(filePath).isSymbolicLink())
+      throw new Error("refusing symlinked serial initiative state file");
+  } catch (error) {
+    if (error.code !== "ENOENT")
+      throw error;
+  }
+  const payload = {
+    contract: SERIAL_INITIATIVE_STATE_CONTRACT,
+    ...session
+  };
+  const tmpPath = `${filePath}.${randomUUID11()}.tmp`;
+  try {
+    writeFileSync11(tmpPath, `${JSON.stringify(payload, null, 2)}
+`, { encoding: "utf8", mode: 384 });
+    renameSync4(tmpPath, filePath);
+  } catch (error) {
+    try {
+      rmSync11(tmpPath, { force: true });
+    } catch {}
+    throw error;
+  }
+}
+
+class HostRuntimeBase {
+  profile;
+  parentHost;
+  host;
+  reviewHost;
+  coordinator;
+  cwd;
+  options;
+  env;
+  interactive;
+  requestConfirmation;
+  hostVersion;
+  mutationRegistry = null;
+  enrollmentRegistry = createEnrollmentAuthorityRegistry();
+  app = null;
+  serialInitiative = null;
+  constructor(profile, options) {
+    this.profile = profile;
+    this.cwd = options.cwd;
+    this.options = options;
+    this.env = options.env ?? process.env;
+    this.interactive = options.interactive ?? true;
+    this.parentHost = options.parentHost ?? profile.hostId;
+    this.requestConfirmation = options.requestConfirmation;
+    this.host = options.host ?? profile.createHost();
+    this.reviewHost = new CliReviewHost(this.host, { env: this.env });
+    this.coordinator = new AssuranceCoordinator({
+      ...this.createKernelPorts(),
+      ...options.ports,
+      host: this.reviewHost,
+      confirmationReference: this.actorConfirmationRef
+    }, options.authorityOverrides);
+    this.rehydrateSerialInitiative();
+  }
+  actorConfirmationRef = ({ actorId }) => `${this.parentHost === "claude-code" ? "claude" : this.parentHost}:${actorId}`;
+  observe(event) {
+    this.profile.observe(this.host, event);
+  }
+  bindWorkspace(cwd) {
+    this.cwd = cwd;
+    this.serialInitiative = null;
+    this.rehydrateSerialInitiative();
+  }
+  rehydrateSerialInitiative() {
+    this.serialInitiative = readPersistedSerialInitiative(this.cwd);
+    return this.serialInitiative;
+  }
+  ensureSerialInitiativeLoaded() {
+    const workspace = safeRealpath(this.cwd);
+    if (!this.serialInitiative || workspace && this.serialInitiative.workspace !== workspace) {
+      return this.rehydrateSerialInitiative();
+    }
+    const session = this.serialInitiative;
+    const isDelegated = Boolean(session.delegation_lease_id) || session.request_id.startsWith("delegated_worktree:");
+    if (isDelegated) {
+      let lease = null;
+      try {
+        lease = readWorktreeDelegation(this.cwd);
+      } catch {
+        lease = null;
+      }
+      const matchesLease = lease?.unattended === true && session.request_id === `delegated_worktree:${lease.lease_id}` && (!session.delegation_lease_id || session.delegation_lease_id === lease.lease_id);
+      if (!matchesLease) {
+        this.serialInitiative = null;
+        this.persistSerialInitiative();
+        return null;
+      }
+    }
+    return session;
+  }
+  persistSerialInitiative() {
+    writePersistedSerialInitiative(this.cwd, this.serialInitiative);
+  }
+  bindHostVersion(version) {
+    this.hostVersion = version || undefined;
+  }
+  probeHost() {
+    return (this.options.probeHost ?? this.profile.probeHost)(this.env, process.platform, this.hostVersion);
+  }
+  bindNativeConfirmation(port) {
+    this.requestConfirmation = port;
+  }
+  async shutdown() {
+    this.serialInitiative = null;
+    await this.coordinator.onSessionShutdown();
+    this.reconcileWorkspaceReviewRefs();
+  }
+  reconcileWorkspaceReviewRefs() {
+    try {
+      this.reviewHost.reclaimStaleSnapshots(this.cwd);
+      if (inspectStorageLayout(this.cwd).layout === "ready") {
+        const claim = readBackendClaim(this.cwd);
+        const live = claim ? new Set([claim.task_id]) : new Set;
+        reconcileReviewRefs(this.cwd, live);
+      }
+    } catch {}
+  }
+  serialInitiativeState() {
+    const session = this.ensureSerialInitiativeLoaded();
+    if (!session)
+      return null;
+    return {
+      initiative_id: session.initiative_id,
+      carrier: session.carrier,
+      plan_digest: session.plan_digest,
+      cursor: session.cursor,
+      queue_length: session.queue.length,
+      completed: session.completed.map((item) => ({ ...item, paths: [...item.paths] })),
+      halted: session.halted ? { ...session.halted } : null
+    };
+  }
+  kernelPorts() {
+    return this.createKernelPorts();
+  }
+  createKernelPorts() {
+    return {
+      host: this.reviewHost,
+      confirmationReference: this.actorConfirmationRef,
+      projectTask: (root, taskId) => projectAssurance(root, taskId, diffSnapshotOf),
+      readTaskRecord: async (root, taskId) => readTaskRecordRaw(root, taskId),
+      readTaskIntent: async (root, taskId) => readTaskIntentForRecord(root, taskId),
+      runQa: (snapshot, descriptors, options) => runDeterministicQa(snapshot, descriptors, options),
+      applyOrdinaryOperation: (ctx, input) => this.executeOrdinary(ctx, input),
+      beforeComplete: (ctx, taskId, options) => commitPendingDeliveryBeforeComplete(ctx.cwd, taskId, {
+        signal: options?.signal,
+        sequentialInitiativeAuthorized: this.isSerialAuthorizedSlice(taskId)
+      })
+    };
+  }
+  authority() {
+    this.mutationRegistry ??= createMutationAuthorityRegistry();
+    this.app ??= createCanaryApplication(this.mutationRegistry);
+    return { registry: this.mutationRegistry, app: this.app };
+  }
+  async confirm(input, meta) {
+    if (!this.requestConfirmation)
+      throw new NativeAuthorityError("interaction_not_opened", "native confirmation port is unavailable");
+    return this.requestConfirmation({
+      ...input,
+      ...meta.admissionId ? { admissionId: meta.admissionId } : {},
+      ...meta.workspace ? { workspace: meta.workspace } : {}
+    });
+  }
+  async gate(operation, meta, binding = {}) {
+    throwIfCancelled(meta.signal);
+    const probe = this.probeHost();
+    if (!probe.ok)
+      throw new NativeAuthorityError("unsupported_host", probe.reason);
+    const interactive = meta.interactive ?? this.interactive;
+    if (!interactive)
+      throw new NativeAuthorityError("unsupported_host", "interactive MCP elicitation is unavailable");
+    if (!isPrivilegedOperation(operation))
+      throw new Error(`unsupported native operation ${operation}`);
+    const result = await this.confirm({ operation, taskId: meta.taskId, toolCallId: meta.toolCallId, signal: meta.signal, ...binding }, meta);
+    throwIfCancelled(meta.signal);
+    const gate = evaluateNativeGate({ operation, interactive, decision: result.decision });
+    if (!gate.ok)
+      throw gate.error;
+    const { reworkExits: _exits, verifierDispute: _dispute, initiativeSerial, ...refBinding } = binding;
+    return {
+      requestId: result.requestId,
+      confirmation_ref: this.profile.confirmationRef({
+        connectionId: meta.sessionId,
+        toolCallId: meta.toolCallId,
+        requestId: result.requestId,
+        operation,
+        taskId: meta.taskId,
+        ...initiativeSerial ? { initiativeSlug: initiativeSerial.initiativeId, planDigest: initiativeSerial.planDigest } : {},
+        ...refBinding
+      }),
+      ...result.reworkChoice ? { reworkChoice: result.reworkChoice } : {},
+      ...result.verifierChoice ? { verifierChoice: result.verifierChoice } : {}
+    };
+  }
+  async status(taskId, nextScope) {
+    return nextScope ? this.project(taskId, nextScope) : projectTaskStatus(this.cwd, taskId);
+  }
+  hasTaskRecordOrTombstone(taskId) {
+    return Boolean(readTaskRecordRaw(this.cwd, taskId).record || readTaskTombstone(this.cwd, taskId));
+  }
+  async preflightEnrollmentBlockers(options) {
+    if (readBackendClaim(this.cwd) !== null)
+      return [];
+    const explicitTaskId = options.taskId?.trim() ?? "";
+    const initiativeSlug = options.initiativeSlug?.trim() ?? "";
+    let targetTaskId = explicitTaskId;
+    if (!targetTaskId && initiativeSlug) {
+      try {
+        const slug = normalizeInitiativeSlug(initiativeSlug);
+        const observation = await observeInitiative(this.cwd, slug);
+        const plan = planSerialInitiativeQueue(this.cwd, observation, { allowCritical: true });
+        targetTaskId = plan.queue[0]?.task_id ?? plan.halted_at?.task_id ?? "";
+        if (!targetTaskId)
+          return [];
+      } catch (error) {
+        return [error instanceof Error ? error.message : String(error)];
+      }
+    }
+    if (!targetTaskId)
+      return [];
+    if (this.hasTaskRecordOrTombstone(targetTaskId))
+      return [];
+    let candidate;
+    try {
+      candidate = readTaskIntent(this.cwd, targetTaskId);
+    } catch (error) {
+      if (initiativeSlug && !explicitTaskId) {
+        return [error instanceof Error ? error.message : String(error)];
+      }
+      return [];
+    }
+    const classified = classifySingleTaskEnrollmentDirt(this.cwd, candidate.intent_ref.path, candidate.intent);
+    return classified.all.length > 0 ? [formatEnrollmentDirtMessage(classified)] : [];
+  }
+  async project(taskId, nextScope) {
+    return projectAssurance(this.cwd, taskId, nextScope ? nextScopeDiffProvider(nextScope) : diffSnapshotOf);
+  }
+  isSerialAuthorizedSlice(taskId) {
+    const session = this.ensureSerialInitiativeLoaded();
+    if (!session || session.halted)
+      return false;
+    const current = session.queue[session.cursor];
+    return current?.task_id === taskId;
+  }
+  observeSerialSliceResult(taskId, result) {
+    const session = this.ensureSerialInitiativeLoaded();
+    if (!session || result === null || typeof result !== "object")
+      return result;
+    const current = session.queue[session.cursor];
+    if (current?.task_id !== taskId)
+      return result;
+    const recordObj = result;
+    const lifecycle = recordObj.record?.lifecycle;
+    if (recordObj.state === "completed" || lifecycle === "done") {
+      const settle = recordObj.settle_commit;
+      if (!settle || !settle.committed) {
+        session.halted = {
+          reason: "commit_failed",
+          task_id: taskId,
+          detail: settle && !settle.committed ? settle.reason : "serial Initiative slice did not create a settle commit"
+        };
+      } else {
+        session.completed.push({
+          task_id: current.task_id,
+          slice_id: current.slice_id,
+          commit: settle.commit,
+          paths: [...settle.paths]
+        });
+        session.cursor += 1;
+        if (session.cursor === session.queue.length && session.halted_at) {
+          session.halted = {
+            reason: session.halted_at.status === "critical_stop" ? "critical_slice" : "enrollment_refused",
+            task_id: session.halted_at.task_id,
+            detail: session.halted_at.status === "critical_stop" ? `critical Slice ${session.halted_at.slice_id} (${session.halted_at.task_id}) requires explicit human confirmation` : session.halted_at.reason
+          };
+        }
+      }
+      this.persistSerialInitiative();
+    } else {
+      const halt = classifySerialHaltFromResult(taskId, recordObj);
+      if (halt) {
+        session.halted = halt;
+        this.persistSerialInitiative();
+      }
+    }
+    return { ...recordObj, serial_initiative: this.serialInitiativeState() };
+  }
+  async reviseIntent(taskId, nextIntent) {
+    return this.executeOrdinary({ cwd: this.cwd }, {
+      taskId,
+      operation: { op: "revise_intent", next_intent: nextIntent, actor_id: "executor" }
+    });
+  }
+  async resolveFinding(taskId, findingId) {
+    return this.executeOrdinary({ cwd: this.cwd }, {
+      taskId,
+      operation: { op: "resolve_finding", finding_id: findingId, actor_id: "executor" }
+    });
+  }
+  async refuteFinding(taskId, findingId, attestationId) {
+    return this.executeOrdinary({ cwd: this.cwd }, {
+      taskId,
+      operation: {
+        op: "refute_finding",
+        finding_id: findingId,
+        attestation_id: attestationId,
+        actor_id: "executor"
+      }
+    });
+  }
+  async executeOrdinary(ctx, input) {
+    const { app } = await this.authority();
+    return executeOrdinaryKernelOperation({ root: ctx.cwd, taskId: input.taskId, operation: input.operation, app });
+  }
+  previewing = false;
+  async previewConfirmation(run) {
+    if (this.previewing)
+      throw new Error("a confirmation preview is already running on this runtime");
+    this.previewing = true;
+    const previous = this.requestConfirmation;
+    this.requestConfirmation = async (input) => {
+      throw new ConfirmationPreviewSignal(input);
+    };
+    try {
+      await run();
+      return null;
+    } catch (error) {
+      if (error instanceof ConfirmationPreviewSignal)
+        return error.input;
+      throw error;
+    } finally {
+      this.requestConfirmation = previous;
+      this.previewing = false;
+    }
+  }
+}
+
+// plugins/immune-brain/runtime/host-core/run_continuation_session.ts
+var NATIVE_OPERATIONS = new Set(["enroll", "request_authorization", "approve_breaking_intent_revision", "request_stop", "stop"]);
+var SUSPENDED_REVIEW_OPERATIONS = new Set(["advance_assurance", "submit_review", "submit_verification"]);
+var MAX_METADATA_BYTES = 256 * 1024;
+var NATIVE_FAILURE_LIMIT = 3;
+var PAUSED_GATE_GUIDANCE = "reply in this session to resume before another native gate";
+var blank = () => ({
+  state: null,
+  sequence: 0,
+  review: "unobserved",
+  reviewer_prompt: null,
+  reviewer_call_id: null,
+  reviewer_agent_id: null,
+  review_session_output: null,
+  review_operation: null,
+  recovery_action: null,
+  paused: null,
+  stop_blocks: 0,
+  native_failures: 0
+});
+var statePath = (host, sessionId, root) => join26(cacheDir(root, host.cache_name), `${sessionHash(sessionId)}.continuation`);
+var callPath = (host, toolId, root) => join26(cacheDir(root, host.cache_name), `${sessionHash(toolId)}.continuation-call`);
+function drop(host, path, root) {
+  if (!existsSync14(path))
+    return;
+  if (!ensurePrivateDir(cacheDir(root, host.cache_name)))
+    return;
+  try {
+    const stat = lstatSync17(path);
+    if (stat.isFile() && ownedByUs(stat))
+      rmSync12(path);
+  } catch {}
+}
+function readLast(path, dir) {
+  if (dir && existsSync14(dir) && !ensurePrivateDir(dir))
+    throw new Error("continuation directory could not be verified");
+  let stat;
+  try {
+    stat = lstatSync17(path);
+  } catch (error) {
+    if (error.code === "ENOENT")
+      return null;
+    throw error;
+  }
+  if (!stat.isFile() || !ownedByUs(stat))
+    throw new Error("unsafe continuation metadata");
+  if (stat.size > MAX_METADATA_BYTES)
+    return null;
+  const text = readPrivate(path, MAX_METADATA_BYTES);
+  if (text === undefined)
+    throw new Error("continuation metadata could not be read");
+  const lines = text.trim().split(`
+`);
+  return JSON.parse(lines.at(-1) ?? "null");
+}
+function readMetadata(host, sessionId, root) {
+  const value = readLast(statePath(host, sessionId, root), cacheDir(root, host.cache_name));
+  if (!value)
+    return blank();
+  value.native_failures ??= 0;
+  value.review_session_output ??= null;
+  value.review_operation ??= null;
+  if (typeof value !== "object" || !Number.isInteger(value.sequence) || value.sequence < 0 || !Number.isInteger(value.stop_blocks) || value.stop_blocks < 0 || !Number.isInteger(value.native_failures ?? 0) || (value.native_failures ?? 0) < 0 || !["unobserved", "ready", "running", "returned", "rejected"].includes(value.review) || ![value.reviewer_prompt, value.reviewer_call_id, value.reviewer_agent_id, value.review_session_output, value.recovery_action, value.paused].every((v) => v === null || typeof v === "string") || !(value.review_operation === null || value.review_operation === "review" || value.review_operation === "verification"))
+    throw new Error("invalid continuation metadata");
+  if (value.state) {
+    const { binding } = value.state;
+    if (binding?.kind === "parent")
+      return { ...value, state: null };
+    if (!binding || binding.session_id !== sessionId || !Number.isInteger(value.state.unchanged_observations) || value.state.unchanged_observations < 0 || !(value.state.progress_digest === null || typeof value.state.progress_digest === "string") || !(value.state.boundary_id === null || typeof value.state.boundary_id === "string"))
+      throw new Error("invalid bound run metadata");
+    bindRun(binding);
+  }
+  return value;
+}
+function save(host, sessionId, root, value) {
+  const path = statePath(host, sessionId, root);
+  const temporary = `${path}.${randomUUID12()}`;
+  if (!appendPrivate(temporary, cacheDir(root, host.cache_name), JSON.stringify(value) + `
+`))
+    throw new Error("continuation metadata could not be written");
+  try {
+    renameSync5(temporary, path);
+  } finally {
+    drop(host, temporary, root);
+  }
+}
+function pauseRun(host, metadata, sessionId, root, reason, revoke = false) {
+  metadata.paused = reason;
+  save(host, sessionId, root, metadata);
+  if (revoke)
+    host.revoke_entry(sessionId);
+}
+function resumeSuspendedRun(host, root, sessionId) {
+  const metadata = readMetadata(host, sessionId, root);
+  if (!metadata.paused && !metadata.native_failures && !metadata.stop_blocks)
+    return;
+  metadata.paused = null;
+  metadata.native_failures = 0;
+  metadata.stop_blocks = 0;
+  save(host, sessionId, root, metadata);
+}
+async function observeNativeFailure(host, metadata, correlation, root, reason) {
+  metadata.native_failures++;
+  if (metadata.native_failures < NATIVE_FAILURE_LIMIT) {
+    save(host, correlation.session_id, root, metadata);
+    return;
+  }
+  pauseRun(host, metadata, correlation.session_id, root, reason);
+}
+function observeSessionSlot(workspace, outputPath) {
+  if (!outputPath)
+    return null;
+  let realWorkspace;
+  let realSlotDir;
+  try {
+    realWorkspace = realpathSync18(workspace);
+    const resolvedOutput = isAbsolute12(outputPath) ? outputPath : resolve21(realWorkspace, outputPath);
+    const slotDir = dirname15(resolvedOutput);
+    if (!lstatSync17(slotDir).isDirectory())
+      return "unobserved";
+    realSlotDir = realpathSync18(slotDir);
+  } catch {
+    return "unobserved";
+  }
+  const rel = relative6(realWorkspace, realSlotDir);
+  if (!rel || rel.startsWith("..") || isAbsolute12(rel))
+    return "unobserved";
+  const resolvedOutput = join26(realSlotDir, basename5(outputPath));
+  try {
+    const stat = lstatSync17(resolvedOutput);
+    if (stat.isFile() && stat.size > 0)
+      return "returned";
+  } catch {}
+  const awaitPath = join26(realSlotDir, "session-await.json");
+  try {
+    const stat = lstatSync17(awaitPath);
+    if (stat.isFile())
+      return stat.size > 0 ? "returned" : "running";
+  } catch {}
+  return "ready";
+}
+function clearReviewTracking(metadata) {
+  metadata.review = "unobserved";
+  metadata.reviewer_prompt = null;
+  metadata.reviewer_call_id = null;
+  metadata.reviewer_agent_id = null;
+  metadata.review_session_output = null;
+  metadata.review_operation = null;
+  metadata.recovery_action = null;
+}
+function bindSessionSlot(metadata, outputPath, operation) {
+  metadata.review_session_output = outputPath;
+  metadata.review_operation = operation;
+  metadata.reviewer_prompt = null;
+  metadata.reviewer_call_id = null;
+  metadata.reviewer_agent_id = null;
+  metadata.recovery_action = null;
+  metadata.review = "ready";
+}
+function readSessionToolCall(host, root, toolId, operation, workspace) {
+  const record = readLast(callPath(host, toolId, root), cacheDir(root, host.cache_name));
+  if (!record || record.operation !== operation || record.tool_use_id !== toolId || record.workspace !== realpathSync18(workspace) || typeof record.session_id !== "string" || !record.session_id || !host.entry_state(record.session_id)?.run_live)
+    return null;
+  return record.session_id;
+}
+async function applyRunContinuationEvent(host, root, session, event) {
+  const sessionId = session.session_id;
+  const { workspace } = session;
+  if (event.kind === "session_end") {
+    drop(host, statePath(host, sessionId, root), root);
+    host.drop_entry_log(sessionId);
+    return { kind: "none" };
+  }
+  if (event.kind === "prompt") {
+    if (event.releases)
+      drop(host, statePath(host, sessionId, root), root);
+    else if (existsSync14(statePath(host, sessionId, root)))
+      resumeSuspendedRun(host, root, sessionId);
+    return { kind: "none" };
+  }
+  if (event.kind === "tool_call") {
+    const metadata = readMetadata(host, sessionId, root);
+    if (metadata.paused && (NATIVE_OPERATIONS.has(event.operation) || SUSPENDED_REVIEW_OPERATIONS.has(event.operation)))
+      return { kind: "deny", reason: metadata.paused };
+    const entry = host.entry_state(sessionId);
+    if (!entry?.run_live)
+      return { kind: "none" };
+    if (entry.workspace && entry.workspace !== workspace)
+      return { kind: "none" };
+    const correlation = {
+      session_id: sessionId,
+      workspace,
+      tool_use_id: event.tool_id,
+      operation: event.operation,
+      task_id: event.task_id
+    };
+    if (!appendPrivate(callPath(host, event.tool_id, root), cacheDir(root, host.cache_name), JSON.stringify(correlation) + `
+`))
+      throw new Error("tool correlation could not be recorded");
+    return { kind: "none" };
+  }
+  const metadata = readMetadata(host, sessionId, root);
+  if (metadata.paused)
+    return event.kind === "stop" ? { kind: "paused", reason: metadata.paused } : { kind: "none" };
+  if (event.kind === "tool_result") {
+    const correlated = readLast(callPath(host, event.tool_id, root), cacheDir(root, host.cache_name));
+    if (!correlated || correlated.session_id !== sessionId || correlated.workspace !== workspace || correlated.operation !== event.operation || readSessionToolCall(host, root, event.tool_id, event.operation, workspace) !== sessionId)
+      return { kind: "none" };
+    drop(host, callPath(host, event.tool_id, root), root);
+    if (event.failed) {
+      if (NATIVE_OPERATIONS.has(event.operation))
+        await observeNativeFailure(host, metadata, correlated, root, `${event.operation} failed ${NATIVE_FAILURE_LIMIT} times under this entry; no further automatic retry`);
+      else if (event.operation === "submit_review" || event.operation === "submit_verification") {
+        metadata.review = "rejected";
+        save(host, sessionId, root, metadata);
+      }
+      return { kind: "none" };
+    }
+    const response = event.response;
+    const resolvedTaskId = correlated.task_id ?? ((event.operation === "enroll" || event.operation === "status") && typeof response?.task_id === "string" && response.task_id.trim() ? response.task_id.trim() : null);
+    if (event.operation === "enroll" && response?.state === "enrolled" && resolvedTaskId && metadata.state && resolvedTaskId !== metadata.state.binding.task_id) {
+      const previous = await projectTaskStatus(workspace, metadata.state.binding.task_id);
+      const previousClaimReleased = !previous.claim || previous.projection.lifecycle === "done" || previous.projection.lifecycle === "stopped" || previous.claim.task_id === resolvedTaskId && !readTaskRecordRaw(workspace, metadata.state.binding.task_id).record;
+      if (previousClaimReleased) {
+        const enrolled = await projectTaskStatus(workspace, resolvedTaskId);
+        if (!enrolled.error && enrolled.claim?.task_id === resolvedTaskId && enrolled.projection.lifecycle === "active" && enrolled.projection.run_id) {
+          metadata.state = bindRun({ kind: "task", workspace, session_id: sessionId, task_id: resolvedTaskId, run_id: enrolled.projection.run_id });
+          clearReviewTracking(metadata);
+        }
+      }
+    }
+    if (!metadata.state && resolvedTaskId && (event.operation === "status" || event.operation === "enroll")) {
+      const status = await projectTaskStatus(workspace, resolvedTaskId);
+      if (!status.error && status.claim?.task_id === resolvedTaskId && status.projection.lifecycle === "active" && status.projection.run_id)
+        metadata.state = bindRun({ kind: "task", workspace, session_id: sessionId, task_id: resolvedTaskId, run_id: status.projection.run_id });
+    }
+    if (metadata.state && resolvedTaskId !== metadata.state.binding.task_id)
+      return { kind: "none" };
+    if (event.operation === "advance_assurance" && response?.state === "review_ready") {
+      const reviewSession = response.review_session;
+      if (typeof reviewSession?.output_path === "string" && reviewSession.output_path) {
+        bindSessionSlot(metadata, reviewSession.output_path, "review");
+      } else {
+        const params = response.agent_params;
+        if (typeof params?.prompt === "string" && digestOfReviewerBytes(params.prompt) !== metadata.reviewer_prompt) {
+          metadata.reviewer_prompt = digestOfReviewerBytes(params.prompt);
+          metadata.reviewer_call_id = null;
+          metadata.reviewer_agent_id = null;
+          metadata.review_session_output = null;
+          metadata.review_operation = null;
+          metadata.review = "ready";
+        }
+      }
+    }
+    if ((event.operation === "advance_assurance" || event.operation === "submit_review") && response?.state === "verification_ready") {
+      const verificationSession = response.verification_session;
+      if (typeof verificationSession?.output_path === "string" && verificationSession.output_path) {
+        bindSessionSlot(metadata, verificationSession.output_path, "verification");
+      } else {
+        const params = response.agent_params;
+        if (typeof params?.prompt === "string") {
+          metadata.reviewer_prompt = digestOfReviewerBytes(params.prompt);
+          metadata.reviewer_call_id = null;
+          metadata.reviewer_agent_id = null;
+          metadata.review_session_output = null;
+          metadata.review_operation = "verification";
+          metadata.recovery_action = null;
+          metadata.review = "ready";
+        }
+      }
+    }
+    if (["advance_assurance", "submit_review"].includes(event.operation) && response?.state === "review_incomplete") {
+      pauseRun(host, metadata, sessionId, root, `review_incomplete: ${String(response.recovery_action)}`);
+      return { kind: "none" };
+    }
+    if (event.operation === "submit_review" && response?.state !== "verification_ready") {
+      if (response?.reason === "review_incomplete_retry") {
+        clearReviewTracking(metadata);
+      } else if (["blocked", "rejected", "failed"].includes(String(response?.state))) {
+        metadata.review = "rejected";
+        const recovery = response?.recovery_action ?? response?.next_action;
+        metadata.recovery_action = typeof recovery === "string" ? recovery : null;
+      } else {
+        clearReviewTracking(metadata);
+      }
+    }
+    if (event.operation === "submit_verification") {
+      const reviewSession = response?.review_session;
+      if (response?.state === "review_ready" && typeof reviewSession?.output_path === "string" && reviewSession.output_path) {
+        bindSessionSlot(metadata, reviewSession.output_path, "review");
+      } else if (["blocked", "rejected", "failed"].includes(String(response?.state))) {
+        metadata.review = "rejected";
+        const recovery = response?.recovery_action ?? response?.next_action;
+        metadata.recovery_action = typeof recovery === "string" ? recovery : null;
+      } else {
+        clearReviewTracking(metadata);
+      }
+    }
+    if (NATIVE_OPERATIONS.has(event.operation) && ["blocked", "cancelled", "rejected", "failed"].includes(String(response?.state)))
+      await observeNativeFailure(host, metadata, correlated, root, `${event.operation} did not apply ${NATIVE_FAILURE_LIMIT} times under this entry; inspect the same-Host recovery`);
+    else if (NATIVE_OPERATIONS.has(event.operation) && metadata.native_failures) {
+      metadata.native_failures = 0;
+      save(host, sessionId, root, metadata);
+    }
+    if (metadata.state)
+      save(host, sessionId, root, metadata);
+    return { kind: "none" };
+  }
+  if (event.kind === "reviewer" && metadata.state && metadata.reviewer_prompt) {
+    if (event.phase === "dispatch" && event.call_id && event.prompt_digest !== null && event.prompt_digest === metadata.reviewer_prompt) {
+      if (metadata.reviewer_call_id) {
+        metadata.review = "rejected";
+      } else {
+        metadata.reviewer_call_id = event.call_id;
+        metadata.review = "running";
+      }
+      save(host, sessionId, root, metadata);
+    }
+    if (event.phase === "return" && event.call_id === metadata.reviewer_call_id) {
+      if (event.asynchronous)
+        metadata.reviewer_agent_id = event.agent_id;
+      else
+        metadata.review = "returned";
+      save(host, sessionId, root, metadata);
+    }
+    return { kind: "none" };
+  }
+  if (event.kind === "reviewer_stop") {
+    if (metadata.reviewer_agent_id && event.agent_id === metadata.reviewer_agent_id) {
+      metadata.review = "returned";
+      save(host, sessionId, root, metadata);
+    }
+    return { kind: "none" };
+  }
+  if (event.kind !== "stop" || !metadata.state)
+    return { kind: "none" };
+  if (!host.entry_state(sessionId)?.run_live) {
+    drop(host, statePath(host, sessionId, root), root);
+    return { kind: "none" };
+  }
+  if (metadata.state.binding.workspace !== workspace) {
+    drop(host, statePath(host, sessionId, root), root);
+    return { kind: "paused", reason: "workspace changed; enter drive explicitly in this workspace" };
+  }
+  const boundary = event.boundary();
+  if (!boundary)
+    return { kind: "none" };
+  metadata.sequence++;
+  if (metadata.review_session_output && metadata.review !== "rejected") {
+    const slotState = observeSessionSlot(workspace, metadata.review_session_output);
+    if (slotState !== null) {
+      metadata.review = slotState;
+      if (slotState === "unobserved") {
+        metadata.review_session_output = null;
+        metadata.review_operation = null;
+      }
+    }
+  }
+  const taskId = metadata.state.binding.task_id;
+  const status = await projectTaskStatus(workspace, taskId);
+  const record = readTaskRecordRaw(workspace, taskId);
+  const observation = {
+    kind: "task",
+    workspace,
+    session_id: sessionId,
+    boundary_id: boundary,
+    status,
+    source_digest: record.record ? scopedSourceDigest(workspace, record.record.intent_snapshot.scope_hint) : "terminal",
+    review: metadata.review,
+    ...metadata.review_operation ? { review_operation: metadata.review_operation } : {},
+    recovery_action: metadata.recovery_action ?? undefined
+  };
+  const decision = decideRunContinuation(metadata.state, observation);
+  if (decision.action === "unbound" || decision.action === "settled") {
+    if (decision.action === "settled") {
+      const serial = readPersistedSerialInitiative(workspace);
+      const nextSlice = serial && !serial.halted && serial.cursor < serial.queue.length ? serial.queue[serial.cursor] : null;
+      if (nextSlice && nextSlice.task_id !== taskId && nextSlice.risk !== "critical") {
+        drop(host, statePath(host, sessionId, root), root);
+        return {
+          kind: "continue",
+          label: nextSlice.task_id,
+          next_action: `Slice ${taskId} settled; enroll next queued serial Initiative slice ${nextSlice.task_id} (initiative ${serial.initiative_id}) to continue.`
+        };
+      }
+      host.revoke_entry(sessionId);
+    }
+    drop(host, statePath(host, sessionId, root), root);
+    return { kind: "none" };
+  }
+  if (decision.action === "wait") {
+    metadata.state = decision.state;
+    save(host, sessionId, root, metadata);
+    return { kind: "none" };
+  }
+  if (decision.action === "pause" && decision.stalled) {
+    metadata.state = decision.state;
+    metadata.stop_blocks = 0;
+    save(host, sessionId, root, metadata);
+    return { kind: "none" };
+  }
+  if (!event.stop_hook_active)
+    metadata.stop_blocks = 0;
+  metadata.state = decision.state;
+  metadata.stop_blocks++;
+  if (decision.action === "pause" || metadata.stop_blocks >= 7) {
+    const hostName = host.host_name ?? "Claude";
+    const reason = decision.action === "pause" ? decision.reason : `${hostName} consecutive Stop boundary reached; reply in this session to resume`;
+    pauseRun(host, metadata, sessionId, root, reason, decision.action === "pause" && decision.revoke === true);
+    return { kind: "paused", reason: metadata.paused };
+  }
+  save(host, sessionId, root, metadata);
+  return { kind: "continue", label: taskId, next_action: decision.next_action };
+}
+
+// plugins/immune-brain/runtime/claude/run_continuation.ts
+var MCP_TOOL = /^mcp__.*immune-brain.*__(\w+)$/;
+var claudeContinuationHost = (root) => ({
+  cache_name: CLAUDE_CACHE_DIR,
+  entry_state: (sessionId) => readPhaseEntryState(sessionId, root),
+  revoke_entry: (sessionId) => revokeEntryToken(sessionId, "spent", root),
+  drop_entry_log: (sessionId) => dropPhaseEntryLog(sessionId, root)
+});
+function readRunToolSession(toolId, operation, workspace, root = tmpdir7()) {
+  return readSessionToolCall(claudeContinuationHost(root), root, toolId, operation, workspace);
+}
+function stopBoundary(payload) {
+  if (typeof payload.transcript_path !== "string" || !payload.transcript_path)
+    return null;
+  const fd = openSync9(payload.transcript_path, "r");
+  try {
+    const stat = fstatSync8(fd);
+    if (!stat.isFile())
+      throw new Error("Stop transcript must be a regular file");
+    const bytes = Buffer.alloc(Math.min(stat.size, 256 * 1024));
+    readSync5(fd, bytes, 0, bytes.length, stat.size - bytes.length);
+    for (const line of bytes.toString("utf8").trim().split(`
+`).reverse()) {
+      let value;
+      try {
+        value = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (value.type === "assistant" && !value.isSidechain && typeof value.uuid === "string" && value.uuid)
+        return digestOfReviewerBytes(`${payload.transcript_path}
+${value.uuid}`);
+    }
+    return null;
+  } finally {
+    closeSync9(fd);
+  }
+}
+function toolResponse(payload) {
+  const response = payload.tool_response;
+  if (Array.isArray(response)) {
+    const text = response.filter((item) => item?.type === "text" && typeof item.text === "string").map((item) => item.text).join("");
+    try {
+      return JSON.parse(text);
+    } catch {
+      return null;
+    }
+  }
+  if (response && typeof response === "object" && !Array.isArray(response)) {
+    const object = response;
+    if (typeof object.state === "string")
+      return object;
+    if (Array.isArray(object.content)) {
+      const text = object.content.filter((item) => item?.type === "text" && typeof item.text === "string").map((item) => item.text).join("");
+      try {
+        return JSON.parse(text);
+      } catch {
+        return null;
+      }
+    }
+    return object;
+  }
+  if (typeof response === "string") {
+    try {
+      return JSON.parse(response);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+function warning(reason) {
+  return JSON.stringify({ systemMessage: `Immune-Brain run paused: ${reason}` });
+}
+function continuationEvent(payload, workspace) {
+  const event = String(payload.hook_event_name ?? "");
+  const operation = MCP_TOOL.exec(String(payload.tool_name ?? ""))?.[1];
+  const toolId = typeof payload.tool_use_id === "string" ? payload.tool_use_id : "";
+  if (event === "SessionEnd")
+    return { kind: "session_end" };
+  if (event === "UserPromptSubmit") {
+    const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
+    const entry = recognizePhaseEntry(prompt, claudeLocalNames(workspace, homedir4()), "claude");
+    return { kind: "prompt", releases: releasesRunBinding(prompt, entry === "plan" ? "planner" : null) || entry === "run" };
+  }
+  if (event === "PreToolUse" && operation && toolId) {
+    const input = payload.tool_input ?? {};
+    return { kind: "tool_call", operation, tool_id: toolId, task_id: typeof input.task_id === "string" ? input.task_id : null };
+  }
+  if ((event === "PostToolUse" || event === "PostToolUseFailure") && operation && toolId)
+    return { kind: "tool_result", operation, tool_id: toolId, response: toolResponse(payload), failed: event === "PostToolUseFailure" };
+  if (payload.tool_name === "Agent" && (event === "PreToolUse" || event === "PostToolUse" || event === "PostToolUseFailure")) {
+    const input = payload.tool_input;
+    const response = event === "PreToolUse" ? null : toolResponse(payload);
+    return {
+      kind: "reviewer",
+      phase: event === "PreToolUse" ? "dispatch" : "return",
+      call_id: toolId,
+      prompt_digest: typeof input?.prompt === "string" ? digestOfReviewerBytes(input.prompt) : null,
+      agent_id: typeof response?.agentId === "string" ? response.agentId : null,
+      asynchronous: response?.isAsync === true || response?.status === "async_launched"
+    };
+  }
+  if (event === "SubagentStop")
+    return { kind: "reviewer_stop", agent_id: typeof payload.agent_id === "string" ? payload.agent_id : null };
+  if (event === "Stop")
+    return { kind: "stop", boundary: () => stopBoundary(payload), stop_hook_active: payload.stop_hook_active === true };
+  return null;
+}
+function render(outcome) {
+  switch (outcome.kind) {
+    case "deny":
+      return JSON.stringify({ hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: `Run paused: ${outcome.reason}; ${PAUSED_GATE_GUIDANCE}`
+      } });
+    case "paused":
+      return warning(outcome.reason);
+    case "continue":
+      return JSON.stringify({
+        decision: "block",
+        reason: `Explicit drive is bound to ${outcome.label}; Kernel settlement is incomplete. ${outcome.next_action}. Continue the authorized Loop. ${USER_WAIT_GUIDANCE}`
+      });
+    default:
+      return null;
+  }
+}
+async function runContinuationHookOutput(payload, root = tmpdir7()) {
+  const sessionId = typeof payload.session_id === "string" ? payload.session_id : "";
+  if (!sessionId)
+    return null;
+  const workspace = realpathSync19(typeof payload.cwd === "string" && payload.cwd ? payload.cwd : process.cwd());
+  const event = continuationEvent(payload, workspace);
+  if (!event)
+    return null;
+  try {
+    return render(await applyRunContinuationEvent(claudeContinuationHost(root), root, { session_id: sessionId, workspace }, event));
+  } catch (error) {
+    return warning(`continuation facts could not be verified: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+// plugins/immune-brain/runtime/assurance/enrollment_git_base.ts
+import { execFileSync as execFileSync18, spawnSync as spawnSync8 } from "node:child_process";
+function inspectUpstreamDivergence(root) {
+  const headCheck = spawnSync8("git", ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], {
+    cwd: root,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  if (headCheck.status !== 0)
+    return null;
+  const readRef = (args) => {
+    const res = spawnSync8("git", args, {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    if (res.status !== 0)
+      return null;
+    const ref = res.stdout.trim();
+    return ref || null;
+  };
+  const upstreamRef = readRef(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]) ?? readRef(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+  if (!upstreamRef)
+    return null;
+  const countRes = spawnSync8("git", ["rev-list", "--count", `${upstreamRef}..HEAD`], {
+    cwd: root,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  if (countRes.status !== 0)
+    return null;
+  const ahead = Number(countRes.stdout.trim());
+  if (!Number.isSafeInteger(ahead) || ahead <= 0)
+    return null;
+  return {
+    upstream_ref: upstreamRef,
+    ahead_commits: ahead,
+    notice: `Advisory: local HEAD is ${ahead} commit(s) ahead of ${upstreamRef} (unmerged local commits exist on this branch)`
+  };
+}
+// plugins/immune-brain/runtime/authorization_operation.ts
+function reviewRetryNotice(retry) {
+  return `Authorize exactly one additional Review of this frozen snapshot under contract ${retry.review_contract_hash}. Previous contract: ${retry.previous_contract_hash ?? "unknown (legacy history; contract change cannot be verified)"}. Preserve all incomplete history and QA; this does not approve Review or permit implementation changes.`;
+}
+function deriveAuthorizationOperation(input) {
+  if (input.readiness.state === "resolve_user_decision")
+    return { operation: "resolve-user-decision" };
+  if (input.readiness.state === "authorize_review_retry")
+    return { operation: "authorize-review-retry" };
+  if (input.readiness.state === "authorize_rework")
+    return { operation: "authorize-rework" };
+  if (input.readiness.blocked)
+    return { blocked: input.readiness.blocked };
+  return { blocked: "no unique host-derived authorization operation" };
 }
 
 // plugins/immune-brain/runtime/host-core/runtime.ts

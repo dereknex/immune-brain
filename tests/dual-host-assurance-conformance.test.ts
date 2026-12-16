@@ -271,10 +271,11 @@ function piCanaryCtx(root: string) {
 	};
 }
 
-// ADR 0044 D2/D3: staged or in-scope dirt still refuses before the gate, while
-// unrelated unstaged/untracked dirt is baselined. The task is material so the
-// native enroll gate opens even under a live drive entry.
-test.each(["claude", "pi"] as const)("%s in-place enroll refuses staged or in-scope dirt before its native gate, then commits a material task in this workspace through one confirmation beside unrelated dirt", async (host) => {
+// S1 non-conflicting baseline: staged or unstaged dirt *inside* scope_hint
+// refuses before the gate, while unrelated staged/unstaged/untracked dirt
+// outside scope_hint coexists safely. The task is material so the native enroll
+// gate opens even under a live drive entry.
+test.each(["claude", "pi"] as const)("%s in-place enroll refuses in-scope staged or unstaged dirt before its native gate, then commits a material task in this workspace through one confirmation beside unrelated staged and unstaged dirt", async (host) => {
 	const taskId = `inplace-enroll-${host}`;
 	const root = mkdtempSync(join(tmpdir(), "imm-inplace-enroll-"));
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
@@ -313,18 +314,19 @@ test.each(["claude", "pi"] as const)("%s in-place enroll refuses staged or in-sc
 		mkdirSync(join(root, "src"), { recursive: true });
 		writeFileSync(join(root, "src/feature.ts"), "in scope\n");
 		expect(await enroll()).toContain("workspace_not_clean: src/feature.ts");
+		git("add", "src/feature.ts");
+		expect(await enroll()).toContain("staged_in_scope: src/feature.ts");
+		git("rm", "-q", "--cached", "src/feature.ts");
 		rmSync(join(root, "src/feature.ts"));
-		writeFileSync(join(root, "staged.txt"), "staged\n");
-		git("add", "staged.txt");
-		expect(await enroll()).toContain("workspace_not_clean: staged.txt");
-		git("rm", "-q", "--cached", "staged.txt");
-		rmSync(join(root, "staged.txt"));
 		expect(gates).toBe(0);
 		expect(readBackendClaim(root)).toBeNull();
 
+		writeFileSync(join(root, "staged.txt"), "staged outside scope\n");
+		git("add", "staged.txt");
 		writeFileSync(join(root, "stray.txt"), "unrelated\n");
 		expect(await enroll()).toContain("enrolled");
 		expect(gates).toBe(1);
+		expect(readFileSync(join(root, "staged.txt"), "utf8")).toBe("staged outside scope\n");
 		expect(readFileSync(join(root, "stray.txt"), "utf8")).toBe("unrelated\n");
 		expect(readBackendClaim(root)?.task_id).toBe(taskId);
 		expect(git("worktree", "list").split("\n")).toHaveLength(1);
@@ -2869,5 +2871,88 @@ describe("MCP host profile", () => {
 		} finally {
 			rmSync(s6.root, { recursive: true, force: true });
 		}
+	});
+});
+
+describe("S1-A3: zero-write status preflight surfaces in-scope enrollment_blockers across Claude and Pi", () => {
+	test.each(["claude", "pi"] as const)("%s status({ task_id }) and status({ initiative_slug }) report in-scope conflicts without writing .imm/state/", async (host) => {
+		const slug = `preflight-${host}`;
+		const taskId = `${slug}-s1`;
+		const root = mkdtempSync(join(tmpdir(), "imm-status-preflight-"));
+		const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+		try {
+			mkdirSync(join(root, "docs", "plans"), { recursive: true });
+			mkdirSync(join(root, "docs", "initiatives"), { recursive: true });
+			mkdirSync(join(root, "src"), { recursive: true });
+			writeFileSync(join(root, ".gitignore"), ".imm/state/\n");
+			writeFileSync(join(root, "src/target.ts"), "export const v = 1;\n");
+			writeFileSync(join(root, "outside.ts"), "export const o = 1;\n");
+			writeFileSync(join(root, "docs/plans", `${taskId}.intent.json`), `${JSON.stringify({
+				contract: "assurance_kernel/task_intent/v1",
+				task_id: taskId,
+				owner: "user",
+				goal: "preflight check",
+				acceptance: [{ id: "A1", assertion: "ok", verification: "bun test" }],
+				scope_hint: [`docs/plans/${taskId}.intent.json`, "src/target.ts"],
+				risk: "material",
+				revision: 1,
+			}, null, 2)}\n`);
+			writeFileSync(join(root, "docs/initiatives", `${slug}.md`), `# ${slug}\n\n## S1: First\nTasks:\n- ${taskId}\n`);
+			git("init", "-q", "-b", "main");
+			git("add", "-A");
+			git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "init");
+
+			const callStatus = async (args: { task_id?: string; initiative_slug?: string }): Promise<Record<string, any>> => {
+				if (host === "claude") {
+					const mcp = createMcpRuntime({ cwd: root, env: HOST_ENV });
+					return await mcp.callTool("status", args, { toolCallId: `toolu-status-${Date.now()}` }) as Record<string, any>;
+				}
+				const tool = piCanaryTool({});
+				const res = await tool.execute(
+					`pi-status-${Date.now()}`,
+					{
+						...(args.task_id ? { task_id: args.task_id } : {}),
+						action: { op: "status", ...(args.initiative_slug ? { initiative_slug: args.initiative_slug } : {}) },
+					},
+					undefined,
+					undefined,
+					piCanaryCtx(root),
+				) as { content: Array<{ text: string }> };
+				return JSON.parse(res.content[0].text);
+			};
+
+			// Only non-conflicting staged & unstaged dirt outside scope_hint -> empty blockers & zero .imm/state writes.
+			writeFileSync(join(root, "outside.ts"), "export const o = 2;\n");
+			git("add", "outside.ts");
+			writeFileSync(join(root, "scratch.txt"), "unrelated\n");
+			const cleanTaskStatus = await callStatus({ task_id: taskId });
+			const cleanInitStatus = await callStatus({ initiative_slug: slug });
+			expect(cleanTaskStatus.enrollment_blockers).toEqual([]);
+			expect(cleanInitStatus.enrollment_blockers).toEqual([]);
+			expect(existsSync(join(root, ".imm/state"))).toBe(false);
+
+			// In-scope staged conflict -> exact blocker naming src/target.ts, still zero .imm/state writes.
+			writeFileSync(join(root, "src/target.ts"), "export const v = 2;\n");
+			git("add", "src/target.ts");
+			const dirtyTaskStatus = await callStatus({ task_id: taskId });
+			const dirtyInitStatus = await callStatus({ initiative_slug: slug });
+			expect(dirtyTaskStatus.enrollment_blockers).toHaveLength(1);
+			expect(dirtyTaskStatus.enrollment_blockers[0]).toContain("workspace_not_clean: src/target.ts");
+			expect(dirtyTaskStatus.enrollment_blockers[0]).toContain("staged_in_scope: src/target.ts");
+			expect(dirtyTaskStatus.enrollment_blockers[0]).not.toContain("outside.ts");
+			expect(dirtyInitStatus.enrollment_blockers).toEqual(dirtyTaskStatus.enrollment_blockers);
+			expect(existsSync(join(root, ".imm/state"))).toBe(false);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test("S1-A3: checked-in Claude MCP bundle matches runtime sources via build-claude-plugin.ts --check", () => {
+		const result = spawnSync(process.execPath, ["scripts/build-claude-plugin.ts", "--check"], {
+			cwd: resolve(import.meta.dir, ".."),
+			encoding: "utf8",
+		});
+		expect(result.status).toBe(0);
+		expect(result.stdout).toContain("claude plugin bundle is current");
 	});
 });

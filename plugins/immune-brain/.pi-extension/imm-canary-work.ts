@@ -313,7 +313,7 @@ export default function (
 		parameters: Type.Object({
 			task_id: Type.Optional(Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" })),
 			action: Type.Union([
-				Type.Object({ op: Type.Literal("status") }),
+				Type.Object({ op: Type.Literal("status"), initiative_slug: Type.Optional(Type.String()) }),
 				Type.Object({
 					op: Type.Literal("enroll"),
 					initiative_slug: Type.Optional(Type.String()),
@@ -362,11 +362,19 @@ export default function (
 			runtime.bindWorkspace(ctx.cwd);
 			if (action.op === "status") {
 				const explicitTaskId = rawTaskId;
+				const initiativeSlug = typeof action.initiative_slug === "string" ? action.initiative_slug.trim() : "";
 				const layoutPreflight = statusLayoutPreflight(await inspectStorageLayout(ctx.cwd));
 				const localIntents = listLocalCandidateIntents(ctx.cwd);
 				const bundleStale = bundle.stale();
 				const activeTaskId = layoutPreflight.blocked_by || explicitTaskId ? null : runtime.resolveActiveTaskId();
 				const targetTaskId = explicitTaskId || activeTaskId;
+				const enrollmentBlockers = !layoutPreflight.blocked_by && (explicitTaskId || initiativeSlug)
+					? await runtime.runtime.preflightEnrollmentBlockers({
+							...(explicitTaskId ? { taskId: explicitTaskId } : {}),
+							...(initiativeSlug ? { initiativeSlug } : {}),
+						})
+					: null;
+				const isUnenrolledCandidate = Boolean(!layoutPreflight.blocked_by && explicitTaskId && !runtime.runtime.hasTaskRecordOrTombstone(explicitTaskId));
 				const riskFloor = {
 					present: existsSync(join(ctx.cwd, RISK_FLOOR_DECLARATION_PATH)),
 					path: RISK_FLOOR_DECLARATION_PATH,
@@ -388,6 +396,7 @@ export default function (
 						? { blocked_by: layoutPreflight.blocked_by, recovery_action: layoutPreflight.recovery_action }
 						: {};
 				const commonExtras = {
+					...(enrollmentBlockers !== null ? { enrollment_blockers: enrollmentBlockers } : {}),
 					risk_floor: riskFloor,
 					storage_layout: layoutPreflight.storage_layout,
 					local_intents: localIntents,
@@ -396,8 +405,8 @@ export default function (
 					...blocked,
 				};
 				// Short-circuit before touching the SQLite store when storage layout is
-				// blocked or no target task exists, so a broken layout fails fast.
-				if (layoutPreflight.blocked_by || !targetTaskId) {
+				// blocked, no target task exists, or the explicit task is an un-enrolled candidate.
+				if (layoutPreflight.blocked_by || !targetTaskId || isUnenrolledCandidate) {
 					const preference = readGitIntegrationPreference(ctx.cwd);
 					const config = resolveConfig(ctx.cwd);
 					const skew = pluginSourceSkewWarning(ctx.cwd);
