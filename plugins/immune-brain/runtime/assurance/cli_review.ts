@@ -13,7 +13,7 @@
 // retire-process-review-transport D1, D2; Spec review-transport-herdr-core D1).
 
 import { execFileSync } from "node:child_process";
-import { accessSync, closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -371,15 +371,17 @@ function sessionSpec(transport: ReviewTransport, label: string, input: {
 	entry: string;
 	hostArgs: string[];
 	output: string;
+	metaRecord: string;
 	awaitRecord: string;
 }): ReviewSessionSpec {
 	const command = (verb: string, ...argv: string[]) =>
 		[transport.runner, "session", verb, "--provider", transport.provider, ...argv].map(shellQuote).join(" ");
-	const create = (...resume: string[]) => command("create", "--cwd", input.root, "--label", label, "--host", input.host,
-		"--entry", input.entry, ...resume, ...(input.hostArgs.length ? ["--", ...input.hostArgs] : []));
+	const create = (...extra: string[]) => command("create", "--cwd", input.root, "--label", label, "--host", input.host,
+		"--entry", input.entry, "--meta-out", input.metaRecord, ...extra, ...(input.hostArgs.length ? ["--", ...input.hostArgs] : []));
 	return {
 		output_path: input.output,
 		create_command: create(),
+		run_command: create("--await-out", input.awaitRecord),
 		resume_command: create("--resume", "<handle>"),
 		await_command: `${command("await", "<handle>")} | tee ${shellQuote(input.awaitRecord)}`,
 		stop_command: command("stop", "<handle>"),
@@ -560,8 +562,11 @@ interface CliVerificationReservation {
 	/** The selected verifier model, exactly as the coordinator asked for it. */
 	model: string;
 	slot: ResultSlot;
-	/** Where the session's `await_command` copies its result. */
+	/** Where `create --meta-out` persists `{ provider, handle }` for auto-stop. */
+	metaRecord: string;
+	/** Where the session's `await_command` / `run_command` copies its result. */
 	awaitRecord: string;
+	transport: ReviewTransport;
 }
 
 interface CliReviewReservation {
@@ -572,8 +577,11 @@ interface CliReviewReservation {
 	actorId: string;
 	/** The brief in, the receipt out: the slot's result file. */
 	slot: ResultSlot;
-	/** Where the session's `await_command` copies its result. */
+	/** Where `create --meta-out` persists `{ provider, handle }` for auto-stop. */
+	metaRecord: string;
+	/** Where the session's `await_command` / `run_command` copies its result. */
 	awaitRecord: string;
+	transport: ReviewTransport;
 	tree: ReviewTreeState;
 }
 
@@ -612,6 +620,7 @@ export class CliReviewHost implements AssuranceHostPort {
 		requireReviewBinary(profile);
 		const slotId = `verify-${request.operationId}`;
 		const slot = allocateResultSlot(review.root, slotId, request.prompt, "verify-packet.md");
+		const metaRecord = join(slot.directory, "session-meta.json");
 		const awaitRecord = join(slot.directory, "session-await.json");
 		const label = `verify ${request.taskId}`.slice(0, 32);
 		const actorId = `cli-verifier:${profile.host}:${request.operationId}`;
@@ -621,9 +630,10 @@ export class CliReviewHost implements AssuranceHostPort {
 			entry: `${verificationInstruction(slot.brief)}\n\n${receiptInstruction(profile.host, slotId, slot.result)}`,
 			hostArgs: sessionHostArguments(profile, { model: request.model, pluginDir: runtimeClaudePluginDir() }),
 			output: slot.result,
+			metaRecord,
 			awaitRecord,
 		}));
-		this.verifications.set(request.operationId, { taskId: request.taskId, actorId, model: request.model, slot, awaitRecord });
+		this.verifications.set(request.operationId, { taskId: request.taskId, actorId, model: request.model, slot, metaRecord, awaitRecord, transport });
 		return {
 			id: request.operationId,
 			dispatch: { verification_session: session, verifier_model: request.model },
@@ -692,6 +702,7 @@ export class CliReviewHost implements AssuranceHostPort {
 	private reserveReview(request: ReviewRequest, root: string, profile: ReviewProfile, transport: ReviewTransport, tree: ReviewTreeState): HostReviewReservation {
 		const slotId = `review-${request.operationId}`;
 		const slot = allocateResultSlot(root, slotId, request.snapshotPrompt);
+		const metaRecord = join(slot.directory, "session-meta.json");
 		const awaitRecord = join(slot.directory, "session-await.json");
 		const actorId = `cli:${profile.host}:${request.operationId}`;
 		// D1: an explicit interactive session the user can watch; its verdict comes
@@ -702,11 +713,12 @@ export class CliReviewHost implements AssuranceHostPort {
 			entry: `${reviewContractPrompt(slot)}\n\n${receiptInstruction(profile.host, slotId, slot.result)}`,
 			hostArgs: sessionHostArguments(profile, { pluginDir: runtimeClaudePluginDir() }),
 			output: slot.result,
+			metaRecord,
 			awaitRecord,
 		}));
 		this.reservations.set(request.operationId, {
 			taskId: request.taskId, operationId: request.operationId, root,
-			profile, actorId, slot, awaitRecord, tree,
+			profile, actorId, slot, metaRecord, awaitRecord, transport, tree,
 		});
 		return {
 			id: request.operationId,
@@ -766,6 +778,37 @@ export class CliReviewHost implements AssuranceHostPort {
 	/** Review submission and verifier submission share this entry; see `review_mediation`. */
 	inspectReviewForTask(taskId: string): ReviewObservation {
 		return this.inspectReview(taskId);
+	}
+
+	prepareSessionStop(reservation: HostReviewReservation): (() => boolean) | null {
+		const owned = this.verifications.get(reservation.id) ?? this.reservations.get(reservation.id);
+		if (!owned) return null;
+		let meta: { provider?: unknown; handle?: unknown } | null = null;
+		try {
+			if (lstatSync(owned.metaRecord).isSymbolicLink()) return null;
+			meta = JSON.parse(readFileSync(owned.metaRecord, "utf8")) as { provider?: unknown; handle?: unknown };
+		} catch {
+			return null;
+		}
+		const provider = typeof meta?.provider === "string" && meta.provider === owned.transport.provider ? meta.provider : null;
+		const handle = typeof meta?.handle === "string" && meta.handle ? meta.handle : null;
+		if (!provider || !handle) return null;
+		const runner = owned.transport.runner;
+		const env = this.env;
+		return () => {
+			try {
+				const out = execFileSync(runner, ["session", "stop", "--provider", provider, handle], {
+					env,
+					encoding: "utf8",
+					stdio: ["ignore", "pipe", "pipe"],
+					timeout: 15_000,
+				});
+				const parsed = JSON.parse(out.trim()) as { ok?: unknown };
+				return parsed?.ok === true;
+			} catch {
+				return false;
+			}
+		};
 	}
 
 	releaseReview(reservation: HostReviewReservation): void {

@@ -442,4 +442,43 @@ describe("Claude run continuation", () => {
 			h.dispose();
 		}
 	});
+
+	test("S3-A1: header/duration-prefixed advance_assurance result binds review_session.output_path and 0B session-await.json waits cleanly", async () => {
+		const h = fixture();
+		const projection = spyOn(coordinator, "projectTaskStatus");
+		try {
+			await h.enter();
+			const live = await coordinator.projectTaskStatus(h.root, "slice-a");
+			projection.mockResolvedValue({
+				...live,
+				projection: { ...live.projection, artifact_state: "frozen", next_obligation: "run_review" },
+			});
+			const slotDir = join(h.root, ".imm/state/sessions/review-cl-s3");
+			mkdirSync(slotDir, { recursive: true });
+			const outputPath = join(slotDir, "result.json");
+			const advCall = h.tool("advance_assurance");
+			await h.hook({ hook_event_name: "PreToolUse", ...advCall });
+			await h.hook({
+				hook_event_name: "PostToolUse",
+				...advCall,
+				tool_response: {
+					content: [{ type: "text", text: `Duration: 12s\n${JSON.stringify({ state: "review_ready", review_session: { output_path: outputPath } })}\n` }],
+				},
+			});
+			writeFileSync(join(slotDir, "session-await.json"), "");
+			expect(await h.stop()).toBeNull();
+			writeFileSync(join(slotDir, "session-await.json"), '{"ok":true,"state":"done"}\n');
+			const afterAwait = JSON.parse((await h.stop())!);
+			expect(afterAwait.decision).toBe("block");
+			expect(afterAwait.reason).toContain("submit_review");
+
+			// Non-JSON garbage never throws on PostToolUse.
+			const badCall = h.tool("advance_assurance");
+			await h.hook({ hook_event_name: "PreToolUse", ...badCall });
+			await h.hook({ hook_event_name: "PostToolUse", ...badCall, tool_response: "garbage non-json" });
+		} finally {
+			projection.mockRestore();
+			h.dispose();
+		}
+	});
 });

@@ -5,6 +5,9 @@
 // adapter against a stand-in `hc`.
 
 import { afterEach, describe, expect, it } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createFakeSessionProvider } from "../plugins/immune-brain/runtime/session/fake_provider";
 import { herdrSubject, type SessionSubject as Subject } from "./helpers/fake-herdr";
 import { herdrCoreSubject } from "./helpers/fake-herdr-core";
@@ -269,5 +272,54 @@ describe("Supervised Session Port admission", () => {
 		const admitted = admitSessionProvider(port);
 		expect(admitted).toMatchObject({ ok: true });
 		if (admitted.ok) expect(admitted.missing_optional).toEqual(["waitForState", "subscribeEvents", "snapshot", "manageWorktree", "reportState", "attachSession", "runCommand"]);
+	});
+
+	it("S3-A2: runSessionCli create --meta-out --await-out writes session-meta and session-await and handles entry_submitted: false", async () => {
+		const { runSessionCli } = await import("../plugins/immune-brain/runtime/session/cli");
+		const { port, control } = createFakeSessionProvider();
+		const dir = mkdtempSync(join(tmpdir(), "imm-cli-run-cmd-"));
+		try {
+			const metaPath = join(dir, "session-meta.json");
+			const awaitPath = join(dir, "session-await.json");
+			const runPromise = runSessionCli(
+				["create", "--provider", "herdr", "--cwd", INPUT.cwd, "--label", "s3-cli", "--host", "pi", "--entry", "run", "--meta-out", metaPath, "--await-out", awaitPath],
+				{},
+				() => port,
+			);
+			// While awaiting, session-meta.json has the handle and session-await.json starts as 0 bytes.
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			const midMeta = JSON.parse(readFileSync(metaPath, "utf8")) as { provider: string; handle: string };
+			expect(midMeta.provider).toBe("fake");
+			expect(readFileSync(awaitPath, "utf8")).toBe("");
+			control.setState(midMeta.handle, "done");
+
+			const out = await runPromise;
+			expect(out.returncode).toBe(0);
+			const parsed = JSON.parse(out.stdout);
+			expect(parsed).toMatchObject({ ok: true, transition: "changed", state: "done", handle: midMeta.handle, entry_submitted: true });
+			expect(JSON.parse(readFileSync(awaitPath, "utf8"))).toMatchObject({ ok: true, transition: "changed", state: "done" });
+
+			// Startup dialog holding entry back skips awaitTransition and leaves entry_submitted: false.
+			const dialogDir = mkdtempSync(join(tmpdir(), "imm-cli-dialog-"));
+			try {
+				control.blockNextStart();
+				const dialogOut = await runSessionCli(
+					["create", "--provider", "herdr", "--cwd", INPUT.cwd, "--label", "s3-dialog", "--host", "claude-code", "--entry", "trust?", "--meta-out", join(dialogDir, "meta.json"), "--await-out", join(dialogDir, "await.json")],
+					{},
+					() => port,
+				);
+				expect(dialogOut.returncode).toBe(0);
+				expect(JSON.parse(dialogOut.stdout)).toMatchObject({ ok: true, entry_submitted: false, state: "blocked" });
+				expect(existsSync(join(dialogDir, "await.json"))).toBe(false);
+			} finally {
+				rmSync(dialogDir, { recursive: true, force: true });
+			}
+
+			// Non-create verbs reject --meta-out and --await-out cleanly.
+			const bad = await runSessionCli(["observe", "h-1", "--provider", "herdr", "--meta-out", metaPath], {}, () => port);
+			expect(bad.returncode).toBe(2);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

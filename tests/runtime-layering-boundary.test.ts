@@ -319,4 +319,25 @@ describe("runtime layering boundary", () => {
 			expect(offenders).toEqual([]);
 		});
 	});
+
+	test("S3-A3: runtime/assurance/ never imports runtime/session/", () => {
+		const assuranceDir = "plugins/immune-brain/runtime/assurance";
+		const sessionDir = "plugins/immune-brain/runtime/session";
+		const sessionViolations = (files: SourceFile[]): string[] => {
+			const offenders: string[] = [];
+			for (const file of files) {
+				if (!file.path.startsWith(`${assuranceDir}/`)) continue;
+				for (const target of importedTargets(file)) {
+					if (target === sessionDir || target.startsWith(`${sessionDir}/`)) {
+						offenders.push(`${file.path} -> ${target}`);
+					}
+				}
+			}
+			return offenders;
+		};
+		expect(sessionViolations(real)).toEqual([]);
+		expect(sessionViolations([
+			{ path: "plugins/immune-brain/runtime/assurance/x.ts", source: 'import { runSessionCli } from "../session/cli";' },
+		])).toEqual(["plugins/immune-brain/runtime/assurance/x.ts -> plugins/immune-brain/runtime/session/cli"]);
+	});
 });

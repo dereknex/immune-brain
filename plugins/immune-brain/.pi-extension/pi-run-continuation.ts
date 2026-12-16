@@ -18,6 +18,7 @@ import { releasesRunBinding } from "../runtime/assurance/run_continuation";
 import {
 	applyRunContinuationEvent,
 	PAUSED_GATE_GUIDANCE,
+	parseToolResponsePayload,
 	readSessionMetadata,
 	readSessionToolCall,
 	suspendRun,
@@ -268,10 +269,10 @@ export function registerPiRunContinuation(
 		pendingCalls.delete(event.toolCallId);
 		if (!call) return;
 
-		const details = (event.details ?? (event as any).result ?? {}) as Record<string, unknown>;
-		const response = call.taskId && !details.initiative_slug
-			? { ...details, initiative_slug: call.taskId }
-			: details;
+		const parsed = parseToolResponsePayload(event.details ?? (event as any).result ?? (event as any).content) ?? {};
+		const response = call.taskId && !parsed.initiative_slug
+			? { ...parsed, initiative_slug: call.taskId }
+			: parsed;
 
 		await applyRunContinuationEvent(host, storeRoot, session, {
 			kind: "tool_result",

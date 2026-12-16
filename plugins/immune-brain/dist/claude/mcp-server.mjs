@@ -7542,8 +7542,21 @@ function reviewDispatchFailure(error) {
   return error instanceof ReviewPreparationError ? { code: error.code, recovery_action: error.recovery_action } : undefined;
 }
 var RECEIPT_CONSUMED_STATES = new Set(["verification_ready", "rework", "awaiting_user", "completed", "review_incomplete"]);
-function withSessionStop(result, session) {
-  return session && RECEIPT_CONSUMED_STATES.has(result.state) ? { ...result, stop_command: session.stop_command } : result;
+function withSessionStop(result, session, stopSession) {
+  if (!session || !RECEIPT_CONSUMED_STATES.has(result.state))
+    return result;
+  if (stopSession) {
+    let stopped = false;
+    try {
+      stopped = stopSession() === true;
+    } catch {
+      stopped = false;
+    }
+    if (stopped)
+      return { ...result, session_stopped: true };
+    return { ...result, session_stopped: false, stop_command: session.stop_command };
+  }
+  return { ...result, stop_command: session.stop_command };
 }
 function deliveryOf(diffHash, settleCommit) {
   return {
@@ -10568,9 +10581,11 @@ class AssuranceCoordinator {
     }
   }
   async submitReview(taskId, ctx, verdictInput, options) {
-    const session = this.reviewReservations.get(taskId)?.hostReservation.review_session;
+    const reservation = this.reviewReservations.get(taskId);
+    const session = reservation?.hostReservation.review_session;
+    const stopSession = reservation ? this.ports.host.prepareSessionStop?.(reservation.hostReservation) ?? null : null;
     const result = await this.submitReviewOnce(taskId, ctx, verdictInput, options);
-    return this.withRecovery(taskId, ctx, withSessionStop(result, session));
+    return this.withRecovery(taskId, ctx, withSessionStop(result, session, stopSession));
   }
   async submitReviewOnce(taskId, ctx, verdictInput, options) {
     const unknown = this.unknownOperations.get(taskId);
@@ -10880,6 +10895,8 @@ Counter-path: ${counterPath}`
       this.releaseVerificationReservation(taskId, pending);
       return { state: "blocked", reason: projection.error ?? "assurance snapshot changed before verification submission" };
     }
+    const session = pending.dispatch.reservation.verification_session;
+    const stopSession = this.ports.host.prepareSessionStop?.(pending.dispatch.reservation) ?? null;
     const consumed = consumeReviewVerification({
       host: this.ports.host,
       dispatch: pending.dispatch,
@@ -10897,8 +10914,19 @@ Counter-path: ${counterPath}`
     this.verificationReservations.delete(taskId);
     this.removeEvidence(pending.review);
     const result = await this.applyVerifiedReview(taskId, ctx, pending.review, pending.verdict, pending.verdictSha256, consumed.attestation, pending.dispatchedAt);
-    const session = pending.dispatch.reservation.verification_session;
-    return session && consumed.attestation.valid && result.state !== "blocked" && result.state !== "settlement_unknown" ? { ...result, stop_command: session.stop_command } : result;
+    if (session && consumed.attestation.valid && result.state !== "blocked" && result.state !== "settlement_unknown") {
+      if (stopSession) {
+        let stopped = false;
+        try {
+          stopped = stopSession() === true;
+        } catch {
+          stopped = false;
+        }
+        return stopped ? { ...result, session_stopped: true } : { ...result, session_stopped: false, stop_command: session.stop_command };
+      }
+      return { ...result, stop_command: session.stop_command };
+    }
+    return result;
   }
   async applyVerifiedReview(taskId, ctx, review, verdict, verdictSha256, attestation, dispatchedAt) {
     const refutations = attestation.results.filter((result) => result.verdict === "refuted").map((result) => ({
@@ -13913,18 +13941,18 @@ async function submitMediatedReview(coordinator, ctx, taskId, verdictInput, insp
 }
 
 // plugins/immune-brain/runtime/host-core/run_continuation_session.ts
-import { existsSync as existsSync14, lstatSync as lstatSync17, realpathSync as realpathSync18, renameSync as renameSync5, rmSync as rmSync12 } from "node:fs";
+import { existsSync as existsSync14, lstatSync as lstatSync18, realpathSync as realpathSync18, renameSync as renameSync5, rmSync as rmSync12 } from "node:fs";
 import { randomUUID as randomUUID12 } from "node:crypto";
 import { basename as basename5, dirname as dirname15, isAbsolute as isAbsolute12, join as join26, relative as relative6, resolve as resolve21 } from "node:path";
 
 // plugins/immune-brain/runtime/host-core/runtime_base.ts
 import { createHash as createHash27, randomUUID as randomUUID11 } from "node:crypto";
-import { lstatSync as lstatSync16, mkdirSync as mkdirSync9, readFileSync as readFileSync19, realpathSync as realpathSync17, renameSync as renameSync4, rmSync as rmSync11, writeFileSync as writeFileSync11 } from "node:fs";
+import { lstatSync as lstatSync17, mkdirSync as mkdirSync9, readFileSync as readFileSync19, realpathSync as realpathSync17, renameSync as renameSync4, rmSync as rmSync11, writeFileSync as writeFileSync11 } from "node:fs";
 import { dirname as dirname14, join as join25 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/cli_review.ts
 import { execFileSync as execFileSync11 } from "node:child_process";
-import { accessSync as accessSync2, closeSync as closeSync8, constants as constants7, existsSync as existsSync12, fstatSync as fstatSync7, openSync as openSync8, readFileSync as readFileSync14, readSync as readSync4, realpathSync as realpathSync14, rmSync as rmSync8, writeFileSync as writeFileSync7 } from "node:fs";
+import { accessSync as accessSync2, closeSync as closeSync8, constants as constants7, existsSync as existsSync12, fstatSync as fstatSync7, lstatSync as lstatSync13, openSync as openSync8, readFileSync as readFileSync14, readSync as readSync4, realpathSync as realpathSync14, rmSync as rmSync8, writeFileSync as writeFileSync7 } from "node:fs";
 import { createHash as createHash22 } from "node:crypto";
 import { delimiter as delimiter2, dirname as dirname12, join as join20, resolve as resolve13 } from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
@@ -14180,10 +14208,11 @@ function withSlot(slot, build) {
 }
 function sessionSpec(transport, label, input) {
   const command = (verb, ...argv) => [transport.runner, "session", verb, "--provider", transport.provider, ...argv].map(shellQuote).join(" ");
-  const create = (...resume) => command("create", "--cwd", input.root, "--label", label, "--host", input.host, "--entry", input.entry, ...resume, ...input.hostArgs.length ? ["--", ...input.hostArgs] : []);
+  const create = (...extra) => command("create", "--cwd", input.root, "--label", label, "--host", input.host, "--entry", input.entry, "--meta-out", input.metaRecord, ...extra, ...input.hostArgs.length ? ["--", ...input.hostArgs] : []);
   return {
     output_path: input.output,
     create_command: create(),
+    run_command: create("--await-out", input.awaitRecord),
     resume_command: create("--resume", "<handle>"),
     await_command: `${command("await", "<handle>")} | tee ${shellQuote(input.awaitRecord)}`,
     stop_command: command("stop", "<handle>")
@@ -14330,6 +14359,7 @@ class CliReviewHost {
     requireReviewBinary(profile);
     const slotId = `verify-${request.operationId}`;
     const slot = allocateResultSlot(review.root, slotId, request.prompt, "verify-packet.md");
+    const metaRecord = join20(slot.directory, "session-meta.json");
     const awaitRecord = join20(slot.directory, "session-await.json");
     const label = `verify ${request.taskId}`.slice(0, 32);
     const actorId = `cli-verifier:${profile.host}:${request.operationId}`;
@@ -14341,9 +14371,10 @@ class CliReviewHost {
 ${receiptInstruction(profile.host, slotId, slot.result)}`,
       hostArgs: sessionHostArguments(profile, { model: request.model, pluginDir: runtimeClaudePluginDir() }),
       output: slot.result,
+      metaRecord,
       awaitRecord
     }));
-    this.verifications.set(request.operationId, { taskId: request.taskId, actorId, model: request.model, slot, awaitRecord });
+    this.verifications.set(request.operationId, { taskId: request.taskId, actorId, model: request.model, slot, metaRecord, awaitRecord, transport });
     return {
       id: request.operationId,
       dispatch: { verification_session: session, verifier_model: request.model },
@@ -14404,6 +14435,7 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
   reserveReview(request, root, profile, transport, tree) {
     const slotId = `review-${request.operationId}`;
     const slot = allocateResultSlot(root, slotId, request.snapshotPrompt);
+    const metaRecord = join20(slot.directory, "session-meta.json");
     const awaitRecord = join20(slot.directory, "session-await.json");
     const actorId = `cli:${profile.host}:${request.operationId}`;
     const session = withSlot(slot, () => sessionSpec(transport, `review ${request.taskId}`.slice(0, 32), {
@@ -14414,6 +14446,7 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
 ${receiptInstruction(profile.host, slotId, slot.result)}`,
       hostArgs: sessionHostArguments(profile, { pluginDir: runtimeClaudePluginDir() }),
       output: slot.result,
+      metaRecord,
       awaitRecord
     }));
     this.reservations.set(request.operationId, {
@@ -14423,7 +14456,9 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
       profile,
       actorId,
       slot,
+      metaRecord,
       awaitRecord,
+      transport,
       tree
     });
     return {
@@ -14487,6 +14522,39 @@ ${receiptInstruction(profile.host, slotId, slot.result)}`,
   inspectReviewForTask(taskId) {
     return this.inspectReview(taskId);
   }
+  prepareSessionStop(reservation) {
+    const owned = this.verifications.get(reservation.id) ?? this.reservations.get(reservation.id);
+    if (!owned)
+      return null;
+    let meta = null;
+    try {
+      if (lstatSync13(owned.metaRecord).isSymbolicLink())
+        return null;
+      meta = JSON.parse(readFileSync14(owned.metaRecord, "utf8"));
+    } catch {
+      return null;
+    }
+    const provider = typeof meta?.provider === "string" && meta.provider === owned.transport.provider ? meta.provider : null;
+    const handle = typeof meta?.handle === "string" && meta.handle ? meta.handle : null;
+    if (!provider || !handle)
+      return null;
+    const runner = owned.transport.runner;
+    const env = this.env;
+    return () => {
+      try {
+        const out = execFileSync11(runner, ["session", "stop", "--provider", provider, handle], {
+          env,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+          timeout: 15000
+        });
+        const parsed = JSON.parse(out.trim());
+        return parsed?.ok === true;
+      } catch {
+        return false;
+      }
+    };
+  }
   releaseReview(reservation) {
     const verification = this.verifications.get(reservation.id);
     if (verification) {
@@ -14511,7 +14579,7 @@ import { execFileSync as execFileSync13 } from "node:child_process";
 // plugins/immune-brain/runtime/assurance/delivery_workspace.ts
 import { execFileSync as execFileSync12 } from "node:child_process";
 import { createHash as createHash23 } from "node:crypto";
-import { chmodSync, lstatSync as lstatSync13, mkdirSync as mkdirSync7, mkdtempSync as mkdtempSync2, readdirSync as readdirSync6, readFileSync as readFileSync15, readlinkSync as readlinkSync2, realpathSync as realpathSync15, rmSync as rmSync9 } from "node:fs";
+import { chmodSync, lstatSync as lstatSync14, mkdirSync as mkdirSync7, mkdtempSync as mkdtempSync2, readdirSync as readdirSync6, readFileSync as readFileSync15, readlinkSync as readlinkSync2, realpathSync as realpathSync15, rmSync as rmSync9 } from "node:fs";
 import { tmpdir as tmpdir5 } from "node:os";
 import { dirname as dirname13, isAbsolute as isAbsolute10, join as join21, parse, relative as relative4, resolve as resolve14, sep as sep6 } from "node:path";
 
@@ -14525,7 +14593,7 @@ function removeTaskOwnedTree(root) {
   const makeDirectoriesWritable = (path) => {
     let stat;
     try {
-      stat = lstatSync13(path);
+      stat = lstatSync14(path);
     } catch (error) {
       if (error.code === "ENOENT")
         return;
@@ -14588,7 +14656,7 @@ function resolvedSymlinkTarget(path) {
     }
     const next = join21(current, part);
     try {
-      if (!lstatSync13(next).isSymbolicLink()) {
+      if (!lstatSync14(next).isSymbolicLink()) {
         current = next;
         continue;
       }
@@ -14610,7 +14678,7 @@ function assertNoEscapingSymlinks(root, dir = root) {
   const realRoot = realpathSync15(root);
   for (const name of readdirSync6(dir)) {
     const path = join21(dir, name);
-    const stat = lstatSync13(path);
+    const stat = lstatSync14(path);
     if (stat.isSymbolicLink()) {
       assertInside(realRoot, resolvedSymlinkTarget(path), `symlink ${relative4(root, path)}`);
     } else if (stat.isDirectory()) {
@@ -14650,10 +14718,10 @@ function writeDeliveryTree(sourceRoot, snapshot) {
 }
 function workspaceFiles(root, dir = root, result = Object.create(null)) {
   if (dir === root)
-    result["."] = `${lstatSync13(root).mode & 4095}:directory`;
+    result["."] = `${lstatSync14(root).mode & 4095}:directory`;
   for (const name of readdirSync6(dir).sort()) {
     const path = join21(dir, name), rel = relative4(root, path);
-    const stat = lstatSync13(path);
+    const stat = lstatSync14(path);
     if (stat.isSymbolicLink())
       result[rel] = `link:${stat.mode & 4095}:${readlinkSync2(path)}`;
     else if (stat.isDirectory()) {
@@ -14680,7 +14748,7 @@ function assertDeliveryClean(root, tree, seal, writablePaths = []) {
   }
   if (seal === "[]") {
     for (const name of readdirSync6(root)) {
-      const stat = lstatSync13(join21(root, name));
+      const stat = lstatSync14(join21(root, name));
       if (!stat.isDirectory() || name !== ".git")
         throw new DeliveryWorkspaceError("delivery workspace was contaminated");
     }
@@ -15029,7 +15097,7 @@ async function runDeterministicQa(snapshot, descriptors, options = {}) {
 
 // plugins/immune-brain/runtime/assurance/workflow_autocommit.ts
 import { execFileSync as execFileSync14, spawnSync as spawnSync6 } from "node:child_process";
-import { accessSync as accessSync3, chmodSync as chmodSync2, constants as constants8, lstatSync as lstatSync14, mkdirSync as mkdirSync8, mkdtempSync as mkdtempSync3, readdirSync as readdirSync7, realpathSync as realpathSync16, readlinkSync as readlinkSync3, rmSync as rmSync10, writeFileSync as writeFileSync8 } from "node:fs";
+import { accessSync as accessSync3, chmodSync as chmodSync2, constants as constants8, lstatSync as lstatSync15, mkdirSync as mkdirSync8, mkdtempSync as mkdtempSync3, readdirSync as readdirSync7, realpathSync as realpathSync16, readlinkSync as readlinkSync3, rmSync as rmSync10, writeFileSync as writeFileSync8 } from "node:fs";
 import { isAbsolute as isAbsolute11, join as join22, resolve as resolve15 } from "node:path";
 import { tmpdir as tmpdir6 } from "node:os";
 function identityEnv(root) {
@@ -15079,7 +15147,7 @@ function assertListedPath(root, path) {
     current = join22(current, part);
     let stat;
     try {
-      stat = lstatSync14(current);
+      stat = lstatSync15(current);
     } catch {
       return;
     }
@@ -15091,7 +15159,7 @@ function snapshotWorktreeBlobs(root, paths) {
   const result = Object.create(null);
   for (const path of paths) {
     const full = join22(root, path);
-    const stat = lstatSync14(full, { throwIfNoEntry: false });
+    const stat = lstatSync15(full, { throwIfNoEntry: false });
     if (!stat) {
       result[path] = null;
       continue;
@@ -15333,7 +15401,7 @@ function settledRunAuditPaths(root, taskId, evidence) {
   })();
   return candidates.filter((path) => {
     try {
-      return lstatSync14(join22(root, path)).isFile();
+      return lstatSync15(join22(root, path)).isFile();
     } catch {
       return false;
     }
@@ -16030,7 +16098,7 @@ function enrollCanaryTask(root, input, registry) {
 // plugins/immune-brain/runtime/local_initiative.ts
 import { execFileSync as execFileSync15 } from "node:child_process";
 import { createHash as createHash26 } from "node:crypto";
-import { lstatSync as lstatSync15, readFileSync as readFileSync16 } from "node:fs";
+import { lstatSync as lstatSync16, readFileSync as readFileSync16 } from "node:fs";
 import { resolve as resolve20 } from "node:path";
 
 // plugins/immune-brain/runtime/github_issue_tracker_core.ts
@@ -17288,7 +17356,7 @@ function issueTerminalEventId(body) {
 // plugins/immune-brain/runtime/local_initiative.ts
 function untrackedTaskIntentPath(root, taskId) {
   const path = `${INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
-  const stat = lstatSync15(resolve20(root, path), { throwIfNoEntry: false });
+  const stat = lstatSync16(resolve20(root, path), { throwIfNoEntry: false });
   if (!stat?.isFile())
     return null;
   try {
@@ -17309,7 +17377,7 @@ function localInitiativePath(initiativeSlug) {
   return `docs/initiatives/${initiativeSlug}.md`;
 }
 function hasLocalInitiative(root, initiativeSlug) {
-  const stat = lstatSync15(resolve20(root, localInitiativePath(initiativeSlug)), { throwIfNoEntry: false });
+  const stat = lstatSync16(resolve20(root, localInitiativePath(initiativeSlug)), { throwIfNoEntry: false });
   if (!stat)
     return false;
   if (!stat.isFile())
@@ -17894,7 +17962,7 @@ function readPersistedSerialInitiative(root) {
   const filePath = serialInitiativeStatePath(root);
   let stat;
   try {
-    stat = lstatSync16(filePath);
+    stat = lstatSync17(filePath);
   } catch {
     return null;
   }
@@ -18005,7 +18073,7 @@ function writePersistedSerialInitiative(root, session) {
   const filePath = serialInitiativeStatePath(root);
   if (session === null) {
     try {
-      const stat = lstatSync16(filePath);
+      const stat = lstatSync17(filePath);
       if (!stat.isSymbolicLink() && stat.isFile())
         rmSync11(filePath);
     } catch {}
@@ -18013,7 +18081,7 @@ function writePersistedSerialInitiative(root, session) {
   }
   mkdirSync9(dirname14(filePath), { recursive: true });
   try {
-    if (lstatSync16(filePath).isSymbolicLink())
+    if (lstatSync17(filePath).isSymbolicLink())
       throw new Error("refusing symlinked serial initiative state file");
   } catch (error) {
     if (error.code !== "ENOENT")
@@ -18359,6 +18427,60 @@ var SUSPENDED_REVIEW_OPERATIONS = new Set(["advance_assurance", "submit_review",
 var MAX_METADATA_BYTES = 256 * 1024;
 var NATIVE_FAILURE_LIMIT = 3;
 var PAUSED_GATE_GUIDANCE = "reply in this session to resume before another native gate";
+function parseJsonObjectText(text) {
+  const trimmed = text.trim();
+  if (!trimmed)
+    return null;
+  const tryObject = (candidate) => {
+    try {
+      const parsed = JSON.parse(candidate);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+  const direct = tryObject(trimmed);
+  if (direct)
+    return direct;
+  const lines = trimmed.split(/\r?\n/);
+  const jsonLineIndex = lines.findIndex((line) => line.trimStart().startsWith("{"));
+  if (jsonLineIndex >= 0) {
+    const fromLine = lines.slice(jsonLineIndex).join(`
+`);
+    const parsed = tryObject(fromLine);
+    if (parsed)
+      return parsed;
+    const lastBrace = fromLine.lastIndexOf("}");
+    if (lastBrace > 0) {
+      const sliced = tryObject(fromLine.slice(0, lastBrace + 1));
+      if (sliced)
+        return sliced;
+    }
+  }
+  const firstBrace = trimmed.indexOf("{");
+  const lastBrace = trimmed.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    return tryObject(trimmed.slice(firstBrace, lastBrace + 1));
+  }
+  return null;
+}
+function parseToolResponsePayload(raw) {
+  if (typeof raw === "string")
+    return parseJsonObjectText(raw);
+  if (Array.isArray(raw)) {
+    const text = raw.filter((item) => item?.type === "text" && typeof item?.text === "string").map((item) => item.text).join("");
+    return parseJsonObjectText(text);
+  }
+  if (raw && typeof raw === "object") {
+    const obj = raw;
+    if (Array.isArray(obj.content)) {
+      const text = obj.content.filter((item) => item?.type === "text" && typeof item?.text === "string").map((item) => item.text).join("");
+      return parseJsonObjectText(text);
+    }
+    return obj;
+  }
+  return null;
+}
 var blank = () => ({
   state: null,
   sequence: 0,
@@ -18381,7 +18503,7 @@ function drop(host, path, root) {
   if (!ensurePrivateDir(cacheDir(root, host.cache_name)))
     return;
   try {
-    const stat = lstatSync17(path);
+    const stat = lstatSync18(path);
     if (stat.isFile() && ownedByUs(stat))
       rmSync12(path);
   } catch {}
@@ -18391,7 +18513,7 @@ function readLast(path, dir) {
     throw new Error("continuation directory could not be verified");
   let stat;
   try {
-    stat = lstatSync17(path);
+    stat = lstatSync18(path);
   } catch (error) {
     if (error.code === "ENOENT")
       return null;
@@ -18471,7 +18593,7 @@ function observeSessionSlot(workspace, outputPath) {
     realWorkspace = realpathSync18(workspace);
     const resolvedOutput = isAbsolute12(outputPath) ? outputPath : resolve21(realWorkspace, outputPath);
     const slotDir = dirname15(resolvedOutput);
-    if (!lstatSync17(slotDir).isDirectory())
+    if (!lstatSync18(slotDir).isDirectory())
       return "unobserved";
     realSlotDir = realpathSync18(slotDir);
   } catch {
@@ -18482,13 +18604,13 @@ function observeSessionSlot(workspace, outputPath) {
     return "unobserved";
   const resolvedOutput = join26(realSlotDir, basename5(outputPath));
   try {
-    const stat = lstatSync17(resolvedOutput);
+    const stat = lstatSync18(resolvedOutput);
     if (stat.isFile() && stat.size > 0)
       return "returned";
   } catch {}
   const awaitPath = join26(realSlotDir, "session-await.json");
   try {
-    const stat = lstatSync17(awaitPath);
+    const stat = lstatSync18(awaitPath);
     if (stat.isFile())
       return stat.size > 0 ? "returned" : "running";
   } catch {}
@@ -18807,37 +18929,11 @@ ${value.uuid}`);
   }
 }
 function toolResponse(payload) {
-  const response = payload.tool_response;
-  if (Array.isArray(response)) {
-    const text = response.filter((item) => item?.type === "text" && typeof item.text === "string").map((item) => item.text).join("");
-    try {
-      return JSON.parse(text);
-    } catch {
-      return null;
-    }
+  const raw = payload.tool_response;
+  if (raw && typeof raw === "object" && !Array.isArray(raw) && typeof raw.state === "string") {
+    return raw;
   }
-  if (response && typeof response === "object" && !Array.isArray(response)) {
-    const object = response;
-    if (typeof object.state === "string")
-      return object;
-    if (Array.isArray(object.content)) {
-      const text = object.content.filter((item) => item?.type === "text" && typeof item.text === "string").map((item) => item.text).join("");
-      try {
-        return JSON.parse(text);
-      } catch {
-        return null;
-      }
-    }
-    return object;
-  }
-  if (typeof response === "string") {
-    try {
-      return JSON.parse(response);
-    } catch {
-      return null;
-    }
-  }
-  return null;
+  return parseToolResponsePayload(raw);
 }
 function warning(reason) {
   return JSON.stringify({ systemMessage: `Immune-Brain run paused: ${reason}` });

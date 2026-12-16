@@ -356,4 +356,41 @@ describe("Pi run continuation boundary", () => {
 			h.dispose();
 		}
 	});
+
+	test("S3-A1: wrapped/header-prefixed advance_assurance result binds review_session.output_path in Pi while garbage leaves review unobserved", async () => {
+		const h = fixture();
+		const projection = spyOn(coordinator, "projectTaskStatus");
+		try {
+			await h.enter();
+			const live = await coordinator.projectTaskStatus(h.root, "slice-a");
+			projection.mockResolvedValue({
+				...live,
+				projection: { ...live.projection, artifact_state: "frozen", next_obligation: "run_review" },
+			});
+			// Non-JSON garbage does not throw.
+			await h.emit("tool_call", { toolName: "imm_kernel_canary", toolCallId: "adv-bad", input: { task_id: "slice-a", action: { op: "advance_assurance" } } });
+			await h.emit("tool_result", { toolName: "imm_kernel_canary", toolCallId: "adv-bad", details: "unparsable non-json", isError: false });
+
+			const slotDir = join(h.root, ".imm/state/sessions/review-pi-s3");
+			mkdirSync(slotDir, { recursive: true });
+			const outputPath = join(slotDir, "result.json");
+			await h.emit("tool_call", { toolName: "imm_kernel_canary", toolCallId: "adv-s3", input: { task_id: "slice-a", action: { op: "advance_assurance" } } });
+			await h.emit("tool_result", {
+				toolName: "imm_kernel_canary",
+				toolCallId: "adv-s3",
+				details: `Created At: 2026-12-16\nDuration: 5s\n${JSON.stringify({ state: "review_ready", review_session: { output_path: outputPath } })}`,
+				isError: false,
+			});
+			writeFileSync(join(slotDir, "session-await.json"), "");
+			expect(await h.settle()).toBeUndefined();
+			writeFileSync(join(slotDir, "session-await.json"), '{"ok":true,"state":"done"}\n');
+			expect(await h.settle()).toMatchObject({
+				continue: true,
+				entries: [{ customType: "immune-brain-run-continuation", content: expect.stringContaining("submit_review") }],
+			});
+		} finally {
+			projection.mockRestore();
+			h.dispose();
+		}
+	});
 });

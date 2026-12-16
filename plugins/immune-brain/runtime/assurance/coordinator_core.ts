@@ -567,9 +567,11 @@ export class AssuranceCoordinator {
 	}
 
 	async submitReview(taskId: string, ctx: HostContext, verdictInput: unknown, options?: ReviewSubmissionOptions): Promise<AssuranceSubmitReviewResult> {
-		const session = this.reviewReservations.get(taskId)?.hostReservation.review_session;
+		const reservation = this.reviewReservations.get(taskId);
+		const session = reservation?.hostReservation.review_session;
+		const stopSession = reservation ? (this.ports.host.prepareSessionStop?.(reservation.hostReservation) ?? null) : null;
 		const result = await this.submitReviewOnce(taskId, ctx, verdictInput, options);
-		return this.withRecovery(taskId, ctx, withSessionStop(result, session));
+		return this.withRecovery(taskId, ctx, withSessionStop(result, session, stopSession));
 	}
 
 	private async submitReviewOnce(taskId: string, ctx: HostContext, verdictInput: unknown, options?: ReviewSubmissionOptions): Promise<AssuranceSubmitReviewResult> {
@@ -823,6 +825,8 @@ export class AssuranceCoordinator {
 			this.releaseVerificationReservation(taskId, pending);
 			return { state: "blocked", reason: projection.error ?? "assurance snapshot changed before verification submission" };
 		}
+		const session = pending.dispatch.reservation.verification_session;
+		const stopSession = this.ports.host.prepareSessionStop?.(pending.dispatch.reservation) ?? null;
 		const consumed = consumeReviewVerification({ host: this.ports.host, dispatch: pending.dispatch, root: ctx.cwd,
 			reviewerModel: pending.dispatch.reviewer_model, relayedResult,
 			...(Date.now() >= pending.deadline ? { failure: "timeout" as const } : {}) });
@@ -835,9 +839,21 @@ export class AssuranceCoordinator {
 		const result = await this.applyVerifiedReview(taskId, ctx, pending.review, pending.verdict, pending.verdictSha256, consumed.attestation, pending.dispatchedAt);
 		// A valid verification is consumed whatever the Kernel does next; a failed one keeps
 		// every finding, and its tab stays open for inspection (D5).
-		const session = pending.dispatch.reservation.verification_session;
-		return session && consumed.attestation.valid && result.state !== "blocked" && result.state !== "settlement_unknown"
-			? { ...result, stop_command: session.stop_command } : result;
+		if (session && consumed.attestation.valid && result.state !== "blocked" && result.state !== "settlement_unknown") {
+			if (stopSession) {
+				let stopped = false;
+				try {
+					stopped = stopSession() === true;
+				} catch {
+					stopped = false;
+				}
+				return stopped
+					? { ...result, session_stopped: true }
+					: { ...result, session_stopped: false, stop_command: session.stop_command };
+			}
+			return { ...result, stop_command: session.stop_command };
+		}
+		return result;
 	}
 
 	private async applyVerifiedReview(taskId: string, ctx: HostContext, review: ReviewReservation, verdict: AssuranceVerdict, verdictSha256: string,

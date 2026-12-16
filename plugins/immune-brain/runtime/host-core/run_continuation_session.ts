@@ -35,6 +35,71 @@ const NATIVE_FAILURE_LIMIT = 3;
 /** Recovery a paused native gate names: a plain reply in the same session resumes a suspended run. */
 export const PAUSED_GATE_GUIDANCE = "reply in this session to resume before another native gate";
 
+function parseJsonObjectText(text: string): Record<string, unknown> | null {
+	const trimmed = text.trim();
+	if (!trimmed) return null;
+	const tryObject = (candidate: string): Record<string, unknown> | null => {
+		try {
+			const parsed = JSON.parse(candidate);
+			return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+				? (parsed as Record<string, unknown>)
+				: null;
+		} catch {
+			return null;
+		}
+	};
+	const direct = tryObject(trimmed);
+	if (direct) return direct;
+	// Antigravity/host generic tool wrappers may prepend metadata headers
+	// (e.g. "Created At: ...\nDuration: 50s\n{...}") and append trailing lines.
+	const lines = trimmed.split(/\r?\n/);
+	const jsonLineIndex = lines.findIndex((line) => line.trimStart().startsWith("{"));
+	if (jsonLineIndex >= 0) {
+		const fromLine = lines.slice(jsonLineIndex).join("\n");
+		const parsed = tryObject(fromLine);
+		if (parsed) return parsed;
+		const lastBrace = fromLine.lastIndexOf("}");
+		if (lastBrace > 0) {
+			const sliced = tryObject(fromLine.slice(0, lastBrace + 1));
+			if (sliced) return sliced;
+		}
+	}
+	const firstBrace = trimmed.indexOf("{");
+	const lastBrace = trimmed.lastIndexOf("}");
+	if (firstBrace >= 0 && lastBrace > firstBrace) {
+		return tryObject(trimmed.slice(firstBrace, lastBrace + 1));
+	}
+	return null;
+}
+
+/**
+ * Shared Host tool-response parser across Antigravity, Claude Code, and Pi:
+ * extracts one plain JSON object from raw objects, MCP `{ content }` wrappers,
+ * text arrays, JSON strings, or metadata-prefixed tool outputs.
+ */
+export function parseToolResponsePayload(raw: unknown): Record<string, unknown> | null {
+	if (typeof raw === "string") return parseJsonObjectText(raw);
+	if (Array.isArray(raw)) {
+		const text = raw
+			.filter((item) => item?.type === "text" && typeof item?.text === "string")
+			.map((item) => item.text as string)
+			.join("");
+		return parseJsonObjectText(text);
+	}
+	if (raw && typeof raw === "object") {
+		const obj = raw as Record<string, unknown>;
+		if (Array.isArray(obj.content)) {
+			const text = obj.content
+				.filter((item) => item?.type === "text" && typeof item?.text === "string")
+				.map((item) => item.text as string)
+				.join("");
+			return parseJsonObjectText(text);
+		}
+		return obj;
+	}
+	return null;
+}
+
 interface Correlation { session_id: string; workspace: string; tool_use_id: string; operation: string; task_id: string | null }
 interface ContinuationMetadata {
 	state: RunContinuationState | null;

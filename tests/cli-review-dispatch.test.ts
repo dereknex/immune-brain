@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, te
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import {
 	AssuranceCoordinator,
 	snapshotDigest,
@@ -1070,13 +1070,14 @@ describe("explicit review session", () => {
 		expect(settled).toMatchObject({ state: "blocked" });
 		expect((settled as { reason: string }).reason).toContain("review_output_invalid");
 		expect(settled).not.toHaveProperty("stop_command");
+		expect(settled).not.toHaveProperty("session_stopped");
 		expect(kernel.coordinator.active(TASK)).toBeNull();
 		expect(reviewsOf(kernel)).toHaveLength(0);
 		// Preparation launches nothing itself (BR-OUT-1), and a failed round runs no stop.
 		expect(JSON.parse(readFileSync(state, "utf8")).calls ?? []).toEqual([]);
 	});
 
-	test("after a consumed receipt the Parent's stop closes the single round", async () => {
+	test("after a consumed receipt submit_review closes the single round automatically (S3-A2)", async () => {
 		const root = reviewRepo("pi");
 		const kernel = kernelFor(root);
 		const verdict = reworkVerdict(kernel.snapshot);
@@ -1088,9 +1089,8 @@ describe("explicit review session", () => {
 		writeFileSync(session.output_path, `${JSON.stringify(verdict)}\n`);
 		runSessionVerb(session.await_command, String(created.handle));
 		const consumed = await submitMediatedReview(kernel.coordinator, ctx(root), TASK, undefined, () => kernel.cli.inspectReview(TASK));
-		// The consumed result itself names the stop, so the Parent need not carry it from review_ready.
-		expect(consumed).toMatchObject({ state: "rework", stop_command: session.stop_command });
-		expect(runSessionVerb(consumed.stop_command!, String(created.handle))).toMatchObject({ ok: true });
+		expect(consumed).toMatchObject({ state: "rework", session_stopped: true });
+		expect(consumed).not.toHaveProperty("stop_command");
 		const panes = Object.values(JSON.parse(readFileSync(state, "utf8")).panes) as Array<{ closed: boolean }>;
 		expect(panes.every((pane) => pane.closed)).toBe(true);
 	});
@@ -1493,5 +1493,78 @@ describe("explicit session launch arguments", () => {
 		const withoutFloor = setupRepo(false);
 		expect(withoutFloor.facts.risk_floor_present).toBe(false);
 		expect(withoutFloor.brief).toContain("Risk floor declaration (.imm/risk-floor.json): absent.");
+	});
+});
+
+describe("S3-A2: single-step run_command and auto-stop session lifecycle", () => {
+	test("review_session and verification_session expose run_command writing meta/await, auto-stop on consumed submit, leave failed sessions open, and preserve verdict on stop failure", async () => {
+		const root = reviewRepo("pi");
+		const kernel = kernelFor(root);
+		const state = enterHerdr();
+		onPath([fakeReviewer("exit 0"), join(__dirname, "fixtures/fake-herdr")].join(":"));
+		const ready = await kernel.coordinator.advance(TASK, ctx(root)) as { review_session?: ReviewSessionSpec };
+		const session = ready.review_session!;
+		expect(session.run_command).toBeDefined();
+		expect(session.run_command).toContain("'--meta-out'");
+		expect(session.run_command).toContain("'--await-out'");
+
+		// Write pass receipt and run single-step run_command.
+		const pass = passVerdict(kernel.snapshot);
+		writeFileSync(session.output_path, `${JSON.stringify(pass)}\n`);
+		const runOut = runSessionVerb(session.run_command!);
+		expect(runOut).toMatchObject({ ok: true, transition: "changed", entry_submitted: true });
+		const metaPath = join(dirname(session.output_path), "session-meta.json");
+		expect(JSON.parse(readFileSync(metaPath, "utf8"))).toMatchObject({ provider: "herdr", handle: runOut.handle });
+		expect(JSON.parse(readFileSync(join(dirname(session.output_path), "session-await.json"), "utf8"))).toMatchObject({ ok: true });
+
+		// Consumed submit_review auto-stops the session with session_stopped: true.
+		const settled = await submitMediatedReview(kernel.coordinator, ctx(root), TASK, undefined, () => kernel.cli.inspectReview(TASK));
+		expect(settled).toMatchObject({ state: "completed", session_stopped: true });
+		const panes = Object.values(JSON.parse(readFileSync(state, "utf8")).panes) as Array<{ closed: boolean }>;
+		expect(panes.every((pane) => pane.closed)).toBe(true);
+
+		// Auto-stop failure preserves the settled verdict and returns session_stopped: false + fallback stop_command.
+		const failStopRoot = reviewRepo("pi");
+		const failKernel = kernelFor(failStopRoot);
+		enterHerdr();
+		onPath([fakeReviewer("exit 0"), join(__dirname, "fixtures/fake-herdr")].join(":"));
+		const failReady = await failKernel.coordinator.advance(TASK, ctx(failStopRoot)) as { review_session?: ReviewSessionSpec };
+		const failSession = failReady.review_session!;
+		writeFileSync(failSession.output_path, `${JSON.stringify(passVerdict(failKernel.snapshot))}\n`);
+		// Record a non-existent handle in session-meta.json so session stop exits nonzero.
+		writeFileSync(join(dirname(failSession.output_path), "session-meta.json"), JSON.stringify({ provider: "herdr", handle: "herdr:nonexistent-pane" }));
+		const settledStopFailed = await submitMediatedReview(failKernel.coordinator, ctx(failStopRoot), TASK, undefined, () => failKernel.cli.inspectReview(TASK));
+		expect(settledStopFailed).toMatchObject({ state: "completed", session_stopped: false, stop_command: failSession.stop_command });
+
+		// Verification session also exposes run_command and auto-stops on consumed submit_verification.
+		const verRoot = reviewRepo("pi");
+		const verKernel = kernelFor(verRoot, { revision: true, verifier: true });
+		const verState = enterHerdr();
+		onPath([fakeReviewer("exit 0"), join(__dirname, "fixtures/fake-herdr")].join(":"));
+		const vAdv = await verKernel.coordinator.advance(TASK, ctx(verRoot));
+		const vRevSession = reviewSessionOf(vAdv);
+		writeFileSync(vRevSession.output_path, JSON.stringify(reworkVerdict(verKernel.snapshot)));
+		const pendingVer = await submitMediatedReview(verKernel.coordinator, ctx(verRoot), TASK, undefined, () => verKernel.cli.inspectReview(TASK)) as { state: string; verification_session?: ReviewSessionSpec };
+		expect(pendingVer.state).toBe("verification_ready");
+		const vSession = pendingVer.verification_session!;
+		expect(vSession.run_command).toContain("'--meta-out'");
+		expect(vSession.run_command).toContain("'--await-out'");
+		const vRunOut = runSessionVerb(vSession.run_command!);
+		expect(vRunOut).toMatchObject({ ok: true, entry_submitted: true });
+		writeSlotResult(verRoot, dirname(vSession.output_path).split("/").pop()!, verificationJsonFor(vSession));
+		const settledVer = await verKernel.coordinator.submitVerification(TASK, ctx(verRoot));
+		expect(settledVer).toMatchObject({ state: "rework", session_stopped: true });
+		expect(settledVer).not.toHaveProperty("stop_command");
+		const vPanes = Object.values(JSON.parse(readFileSync(verState, "utf8")).panes) as Array<{ closed: boolean }>;
+		expect(vPanes.every((pane) => pane.closed)).toBe(true);
+	});
+
+	test("S3: checked-in Claude MCP bundle matches runtime sources via build-claude-plugin.ts --check", () => {
+		const result = spawnSync(process.execPath, ["scripts/build-claude-plugin.ts", "--check"], {
+			cwd: resolve(import.meta.dir, ".."),
+			encoding: "utf8",
+		});
+		expect(result.status).toBe(0);
+		expect(result.stdout).toContain("claude plugin bundle is current");
 	});
 });

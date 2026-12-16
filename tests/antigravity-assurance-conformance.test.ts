@@ -36,10 +36,11 @@ import {
 	antigravityRunContinuationHook,
 	antigravityRunContinuationPreToolUse,
 	parseImmuneBrainTool,
+	parseToolResponse,
 	readRunToolSession,
 	stopBoundary,
 } from "../plugins/immune-brain/runtime/antigravity/run_continuation";
-import { applyRunContinuationEvent } from "../plugins/immune-brain/runtime/host-core/run_continuation_session";
+import { applyRunContinuationEvent, readSessionMetadata } from "../plugins/immune-brain/runtime/host-core/run_continuation_session";
 import { AntigravityRuntime } from "../plugins/immune-brain/runtime/antigravity/kernel_ports";
 import { ClaudeRuntime } from "../plugins/immune-brain/runtime/claude/kernel_ports";
 import { createAntigravityMcpRuntime, runHook as runAntigravityHook, serveStdio as serveAntigravityStdio } from "../plugins/immune-brain/runtime/antigravity/mcp_server";
@@ -713,6 +714,70 @@ describe("Antigravity Harness Conformance", () => {
 				h.prompt("取消任务");
 				expect(existsSync(contFile)).toBe(false);
 			} finally {
+				h.dispose();
+			}
+		});
+
+		it("S3-A1: yields immediately when fullyIdle === false while keeping Stop block for true/omitted, and parses header/duration-prefixed review_ready results", async () => {
+			expect(parseToolResponse({ state: "review_ready" })).toEqual({ state: "review_ready" });
+			expect(parseToolResponse([{ type: "text", text: '{"state":"ok"}' }])).toEqual({ state: "ok" });
+			expect(parseToolResponse({ content: [{ type: "text", text: 'Created At: 2026-12-16\nDuration: 42s\n{"state":"review_ready","review_session":{"output_path":"/tmp/x.json"}}\n' }] })).toEqual({
+				state: "review_ready",
+				review_session: { output_path: "/tmp/x.json" },
+			});
+			expect(parseToolResponse("not valid json noise")).toBeNull();
+
+			const h = antigravityContinuationFixture();
+			const projection = spyOn(coordinator, "projectTaskStatus");
+			try {
+				await h.enter();
+				const live = await coordinator.projectTaskStatus(h.root, "slice-a");
+				projection.mockResolvedValue({
+					...live,
+					projection: { ...live.projection, artifact_state: "frozen", next_obligation: "run_review" },
+				});
+
+				// 1. fullyIdle: false yields `{}` without blocking or counting toward Stop ceiling.
+				for (let i = 0; i < 8; i++) {
+					expect(await h.stop({ fullyIdle: false })).toEqual({});
+				}
+				// Next stop with fullyIdle omitted or true still blocks immediately.
+				expect((await h.stop({ fullyIdle: true })).decision).toBe("continue");
+
+				// 2. Non-JSON / non-review_ready PostToolUse garbage leaves metadata.review unobserved without throwing.
+				await h.preTool("call_mcp_tool", { ServerName: "immune-brain", ToolName: "advance_assurance", Arguments: { task_id: "slice-a" } }, 2);
+				await h.postTool("call_mcp_tool", { ServerName: "immune-brain", ToolName: "advance_assurance", Arguments: { task_id: "slice-a" } }, { result: "plain text log without json" }, 2);
+				expect(readSessionMetadata(antigravityContinuationHost(h.store), h.store, h.conversationId).review).toBe("unobserved");
+
+				// 3. Antigravity header/duration-prefixed advance_assurance result binds review_session.output_path; 0B session-await.json yields `{}` wait.
+				const slotDir = join(h.root, ".imm/state/sessions/review-s3-1");
+				mkdirSync(slotDir, { recursive: true });
+				const outputPath = join(slotDir, "result.json");
+				await h.preTool("call_mcp_tool", { ServerName: "immune-brain", ToolName: "advance_assurance", Arguments: { task_id: "slice-a" } }, 3);
+				await h.postTool(
+					"call_mcp_tool",
+					{ ServerName: "immune-brain", ToolName: "advance_assurance", Arguments: { task_id: "slice-a" } },
+					{
+						result: [
+							"Created At: 2026-12-16T08:00:00Z",
+							"Completed At: 2026-12-16T08:00:50Z",
+							"Duration: 50s",
+							JSON.stringify({ state: "review_ready", review_session: { output_path: outputPath } }),
+							"Log: /tmp/task.log",
+						].join("\n"),
+					},
+					3,
+				);
+				expect(readSessionMetadata(antigravityContinuationHost(h.store), h.store, h.conversationId).review).toBe("ready");
+				writeFileSync(join(slotDir, "session-await.json"), "");
+				expect(await h.stop({ fullyIdle: true })).toEqual({});
+
+				writeFileSync(join(slotDir, "session-await.json"), '{"ok":true,"state":"done"}\n');
+				const doneStop = await h.stop({ fullyIdle: true });
+				expect(doneStop.decision).toBe("continue");
+				expect(doneStop.reason).toContain("submit_review");
+			} finally {
+				projection.mockRestore();
 				h.dispose();
 			}
 		});
