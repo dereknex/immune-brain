@@ -1,0 +1,37 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "tri-host-serial-initiative-entry-auth",
+  "owner": "user",
+  "goal": "Initiative tri-host-low-friction-drive Slice S2 (bound to docs/specs/tri-host-low-friction-drive.spec.md D2): amend ADR 0044 Decision 6 and treat a literal-user /drive <Initiative> entry backed by a live Host entry token as complete upfront enrollment authorization for all ready topological Slices (routine, material, and critical) with zero secondary enrollment popups and zero critical_slice halts across Pi, Claude Code, and Antigravity.",
+  "acceptance": [
+    {
+      "id": "A1",
+      "assertion": "Source: BR-REQ-1, BR-DEC-1, BR-SCN-1 (Spec D2). Agreed seam: tests/local-initiative.test.ts (planSerialInitiativeQueue). Done-looks-like: planSerialInitiativeQueue with entry-authorized allowCritical true queues ready routine, material, and critical Slices in deterministic topological order without critical_stop, and docs/adr/0044-v12-foreground-simplification.md records the Decision 6 amendment. Negative: an untracked or invalid Slice TaskIntent, an unmet blocked_by dependency, or a stopped Slice still halts serial queue planning cleanly.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/local-initiative.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 65536\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "A2",
+      "assertion": "Source: BR-REQ-1, BR-REQ-6, BR-DEC-1, BR-DEC-4, BR-SCN-1 (Spec D2). Agreed seam: tests/dual-host-assurance-conformance.test.ts, tests/antigravity-assurance-conformance.test.ts, and tests/pi-canary-assurance-continuation.test.ts (Host enroll and serial continuation boundary). Done-looks-like: across Pi, Claude Code, and Antigravity, literal-user /drive <Initiative> with a live entryToken enrolls and serially progresses through material and critical Slices with zero secondary enrollment popups and zero critical_slice halts while enforcing per-slice QA, isolated Authority Review, and scoped local commits. Negative: a missing, expired, or revoked entryToken (without an active delegated lease) refuses fail-closed (RUN_ENTRY_REQUIRED), and a QA failure, Review rework, or commit-hook error halts downstream Slices immediately.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/dual-host-assurance-conformance.test.ts\",\n      \"tests/antigravity-assurance-conformance.test.ts\",\n      \"tests/pi-canary-assurance-continuation.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 65536\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    "docs/adr/0044-v12-foreground-simplification.md",
+    "docs/plans/tri-host-serial-initiative-entry-auth.intent.json",
+    "docs/specs/tri-host-low-friction-drive.spec.md",
+    "plugins/immune-brain/.pi-extension/imm-canary-work.ts",
+    "plugins/immune-brain/dist/claude/mcp-server.mjs",
+    "plugins/immune-brain/runtime/antigravity/lane_guard.ts",
+    "plugins/immune-brain/runtime/claude/lane_guard.ts",
+    "plugins/immune-brain/runtime/host-core/run_continuation_session.ts",
+    "plugins/immune-brain/runtime/host-core/runtime.ts",
+    "plugins/immune-brain/runtime/host-core/runtime_base.ts",
+    "plugins/immune-brain/runtime/local_initiative.ts",
+    "tests/antigravity-assurance-conformance.test.ts",
+    "tests/dual-host-assurance-conformance.test.ts",
+    "tests/local-initiative.test.ts",
+    "tests/pi-canary-assurance-continuation.test.ts"
+  ],
+  "risk": "material",
+  "revision": 1
+}

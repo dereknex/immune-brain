@@ -1,0 +1,44 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "tri-host-async-continuation-and-review-lifecycle",
+  "owner": "user",
+  "goal": "Initiative tri-host-low-friction-drive Slice S3 (bound to docs/specs/tri-host-low-friction-drive.spec.md D3 and D4): eliminate Stop-hook false blocks during async background tasks and active Review/Verification awaits across Antigravity, Claude Code, and Pi, streamline Review session dispatch with single-step run_command, and auto-stop consumed supervised sessions on submit_review/submit_verification while preserving strict layering.",
+  "acceptance": [
+    {
+      "id": "A1",
+      "assertion": "Source: BR-REQ-3, BR-REQ-6, BR-SCN-4 (Spec D3). Agreed seam: tests/antigravity-assurance-conformance.test.ts, tests/claude-run-continuation.test.ts, and tests/pi-run-continuation.test.ts (Host continuation and Stop hook boundary). Done-looks-like: Antigravity Stop hook yields ({}) without blocking when payload.fullyIdle === false, and parseToolResponse extracts JSON from plain, array-wrapped, and header/duration-prefixed MCP tool results so review_session.output_path binds reliably and a 0-byte session-await.json yields wait across Antigravity, Claude Code, and Pi. Negative: fullyIdle true or omitted with an incomplete bound task still blocks Stop; non-JSON garbage or non-review_ready PostToolUse payloads leave metadata.review unobserved without throwing.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/antigravity-assurance-conformance.test.ts\",\n      \"tests/claude-run-continuation.test.ts\",\n      \"tests/pi-run-continuation.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 65536\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "A2",
+      "assertion": "Source: BR-REQ-4, BR-REQ-6, BR-SCN-4 (Spec D4). Agreed seam: tests/cli-review-dispatch.test.ts and tests/supervised-session-conformance.test.ts (CliReviewHost and submit_review boundary). Done-looks-like: review_session and verification_session emit single-step run_command (preserving create_command and await_command), record session provider and handle in the slot, and consumed submit_review or submit_verification verdicts automatically stop the session (session_stopped: true). Negative: a failed, pending, or rejected verdict leaves the supervised session open without invoking stop; an auto-stop subprocess failure preserves the settled verdict and returns fallback stop_command with session_stopped: false.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/cli-review-dispatch.test.ts\",\n      \"tests/supervised-session-conformance.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 65536\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "A3",
+      "assertion": "Source: BR-REQ-4, BR-REQ-6 (Spec D4, Dependency Rule). Agreed seam: tests/runtime-layering-boundary.test.ts (module import boundary). Done-looks-like: runtime/assurance/ invokes imm-kernel session only via subprocess and never imports runtime/session/, and no Host adapter imports another Host adapter. Negative: any runtime/assurance/ -> runtime/session/ import or cross-adapter import fails tests/runtime-layering-boundary.test.ts.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/runtime-layering-boundary.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 65536\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    "docs/plans/tri-host-async-continuation-and-review-lifecycle.intent.json",
+    "docs/specs/tri-host-low-friction-drive.spec.md",
+    "plugins/immune-brain/.pi-extension/pi-run-continuation.ts",
+    "plugins/immune-brain/dist/claude/mcp-server.mjs",
+    "plugins/immune-brain/runtime/antigravity/run_continuation.ts",
+    "plugins/immune-brain/runtime/assurance/cli_review.ts",
+    "plugins/immune-brain/runtime/assurance/coordinator_core.ts",
+    "plugins/immune-brain/runtime/assurance/coordinator_support.ts",
+    "plugins/immune-brain/runtime/assurance/host_port.ts",
+    "plugins/immune-brain/runtime/claude/run_continuation.ts",
+    "plugins/immune-brain/runtime/host-core/run_continuation_session.ts",
+    "plugins/immune-brain/runtime/session/cli.ts",
+    "tests/antigravity-assurance-conformance.test.ts",
+    "tests/claude-run-continuation.test.ts",
+    "tests/cli-review-dispatch.test.ts",
+    "tests/pi-run-continuation.test.ts",
+    "tests/supervised-session-conformance.test.ts"
+  ],
+  "risk": "material",
+  "revision": 1
+}

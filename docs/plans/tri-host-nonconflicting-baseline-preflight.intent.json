@@ -1,0 +1,41 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "tri-host-nonconflicting-baseline-preflight",
+  "owner": "user",
+  "goal": "Initiative tri-host-low-friction-drive Slice S1 (bound to docs/specs/tri-host-low-friction-drive.spec.md D1): enforce a non-conflicting-never-blocks Enrollment dirt and index/worktree baseline isolation policy across Pi, Claude Code, and Antigravity, preserving pre-existing staged/unstaged/untracked paths outside scope_hint byte-identical across commitSettledDelivery while exposing zero-write status preflight conflict reporting.",
+  "acceptance": [
+    {
+      "id": "A1",
+      "assertion": "Source: BR-REQ-2, BR-DEC-2, BR-SCN-2 (Spec D1). Agreed seam: tests/enrollment-dirty-scope.test.ts (classifySingleTaskEnrollmentDirt, enrollTask, captureGitTaskSnapshot). Done-looks-like: non-conflicting staged, unstaged, and untracked paths outside scope_hint (including Initiative manifests and sibling .intent.json drafts) do not block Enrollment, are fingerprinted in .imm/state/enrollment-baseline.json (index + worktree), and stay excluded from task delivery snapshots. Negative: any staged, unstaged, or untracked path matching scope_hint (outside own intent/spec) refuses Enrollment with workspace_not_clean; mutating, deleting, or re-staging a fingerprinted baseline path fails closed with baseline_dirt_modified; symlinked or out-of-repo baseline paths are rejected.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/enrollment-dirty-scope.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 65536\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "A2",
+      "assertion": "Source: BR-REQ-2, BR-DEC-2, BR-SCN-2 (Spec D1). Agreed seam: tests/workflow-autocommit.test.ts (commitSettledDelivery). Done-looks-like: commitSettledDelivery commits only the settled Slice literal delivery paths while leaving pre-existing non-conflicting staged index entries and worktree files byte-identical. Negative: a pre-existing staged baseline path outside the settled Slice is absent from the created commit tree and remains unchanged in git diff --cached.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/workflow-autocommit.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 65536\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    },
+    {
+      "id": "A3",
+      "assertion": "Source: BR-REQ-2, BR-REQ-6, BR-SCN-3 (Spec D1). Agreed seam: tests/dual-host-assurance-conformance.test.ts, tests/antigravity-assurance-conformance.test.ts, and tests/pi-canary-work-extension.test.ts (status preflight boundary). Done-looks-like: zero-write status with task_id or initiative_slug surfaces exact in-scope enrollment_blockers identically across Pi, Claude Code, and Antigravity without opening gates or writing .imm/state/. Negative: when only non-conflicting staged or unstaged files exist outside scope_hint, status returns empty enrollment_blockers and writes zero files under .imm/state/.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/dual-host-assurance-conformance.test.ts\",\n      \"tests/antigravity-assurance-conformance.test.ts\",\n      \"tests/pi-canary-work-extension.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 65536\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    "docs/plans/tri-host-nonconflicting-baseline-preflight.intent.json",
+    "docs/specs/tri-host-low-friction-drive.spec.md",
+    "plugins/immune-brain/.pi-extension/imm-canary-work.ts",
+    "plugins/immune-brain/dist/claude/mcp-server.mjs",
+    "plugins/immune-brain/runtime/assurance/workflow_autocommit.ts",
+    "plugins/immune-brain/runtime/host-core/mcp_runtime.ts",
+    "plugins/immune-brain/runtime/host-core/runtime_base.ts",
+    "plugins/immune-brain/runtime/kernel/enrollment.ts",
+    "plugins/immune-brain/runtime/workspace_scope.ts",
+    "tests/antigravity-assurance-conformance.test.ts",
+    "tests/dual-host-assurance-conformance.test.ts",
+    "tests/enrollment-dirty-scope.test.ts",
+    "tests/pi-canary-work-extension.test.ts",
+    "tests/workflow-autocommit.test.ts"
+  ],
+  "risk": "critical",
+  "revision": 1
+}

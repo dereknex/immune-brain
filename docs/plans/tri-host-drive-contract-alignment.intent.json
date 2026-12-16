@@ -1,0 +1,30 @@
+{
+  "contract": "assurance_kernel/task_intent/v1",
+  "task_id": "tri-host-drive-contract-alignment",
+  "owner": "user",
+  "goal": "Initiative tri-host-low-friction-drive Slice S4 (bound to docs/specs/tri-host-low-friction-drive.spec.md D5; exemption: contract/documentation alignment with all user-observable runtime behaviors owned by S1-S3): align canonical BASELINE.md, dist/drive.md, skills/drive/SKILL.md, dist/draw-up.md, and USER_GUIDE.md with S1-S3 tri-host behavior and tighten preflight, async wait, and post-settlement instructions.",
+  "acceptance": [
+    {
+      "id": "A1",
+      "assertion": "Source: BR-REQ-5, BR-REQ-6, BR-DEC-3, BR-DEC-4 (Spec D5). Agreed seam: tests/baseline-packaging-contract.test.ts, tests/dist-docs-sync-contract.test.ts, and tests/layering-rules-contract.test.ts (packaged doc and mirror contracts). Done-looks-like: canonical plugins/immune-brain/BASELINE.md (and synced mirrors), plugins/immune-brain/dist/drive.md, both skills/drive/SKILL.md copies, plugins/immune-brain/dist/draw-up.md, and plugins/immune-brain/USER_GUIDE.md reflect S1-S3 behavior (entry-authorized /drive <Initiative> including critical Slices, non-conflicting baseline plus zero-write status preflight, single-step Review run_command plus submit_review auto-stop, and zero redundant schedule timers or duplicate post-settlement status calls) with all mirror and packaging contracts passing. Negative: drifted BASELINE.md copies or stale critical_slice stop or unconditional manual session-stop instructions fail the contract tests.",
+      "verification": "{\n  \"contract\": \"assurance_kernel/verification_descriptor/v2\",\n  \"command\": {\n    \"executable\": \"bun\",\n    \"argv\": [\n      \"test\",\n      \"tests/baseline-packaging-contract.test.ts\",\n      \"tests/dist-docs-sync-contract.test.ts\",\n      \"tests/layering-rules-contract.test.ts\"\n    ],\n    \"cwd\": \".\",\n    \"timeout_ms\": 180000,\n    \"max_output_bytes\": 65536\n  },\n  \"environment\": {\n    \"prepare\": null,\n    \"writable_paths\": []\n  }\n}\n"
+    }
+  ],
+  "scope_hint": [
+    "docs/plans/tri-host-drive-contract-alignment.intent.json",
+    "docs/specs/tri-host-low-friction-drive.spec.md",
+    "plugins/immune-brain/BASELINE.md",
+    "plugins/immune-brain/USER_GUIDE.md",
+    "plugins/immune-brain/dist/BASELINE.md",
+    "plugins/immune-brain/dist/draw-up.md",
+    "plugins/immune-brain/dist/drive.md",
+    "plugins/immune-brain/skills/BASELINE.md",
+    "plugins/immune-brain/skills/drive/SKILL.md",
+    "skills/drive/SKILL.md",
+    "tests/baseline-packaging-contract.test.ts",
+    "tests/dist-docs-sync-contract.test.ts",
+    "tests/layering-rules-contract.test.ts"
+  ],
+  "risk": "material",
+  "revision": 1
+}
