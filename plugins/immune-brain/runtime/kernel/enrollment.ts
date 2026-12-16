@@ -91,6 +91,16 @@ export function singleTaskEnrollmentDirt(root: string, intentPath: string, inten
 }
 
 /**
+ * Zero-write candidate dirt preflight for an un-enrolled task.
+ * Reads the candidate TaskIntent and returns the formatted blocker, or null when clean.
+ */
+export function preflightCandidateEnrollmentDirt(root: string, taskId: string): string | null {
+	const candidate = readTaskIntent(root, taskId);
+	const classified = classifySingleTaskEnrollmentDirt(root, candidate.intent_ref.path, candidate.intent);
+	return classified.all.length > 0 ? formatEnrollmentDirtMessage(classified) : null;
+}
+
+/**
  * A rehearsal that is not ready rejects through this single typed error so the
  * "Kernel enrollment rehearsal failed" message is produced in exactly one place
  * (deepen-authority-seams D3). Callers that decorate it — the Pi enroll Tool

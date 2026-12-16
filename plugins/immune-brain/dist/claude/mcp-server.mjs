@@ -15881,6 +15881,12 @@ function formatEnrollmentDirtMessage(classified) {
   const detail = parts.length > 0 ? ` [${parts.join("; ")}]` : "";
   return `workspace_not_clean: ${classified.all.join(", ")}${detail}`;
 }
+function preflightCandidateEnrollmentDirt(root, taskId) {
+  const candidate = readTaskIntent(root, taskId);
+  const classified = classifySingleTaskEnrollmentDirt(root, candidate.intent_ref.path, candidate.intent);
+  return classified.all.length > 0 ? formatEnrollmentDirtMessage(classified) : null;
+}
+
 class EnrollmentRehearsalError extends Error {
   blockers;
   constructor(blockers) {
@@ -18362,17 +18368,15 @@ class HostRuntimeBase {
       return [];
     if (Boolean(readTaskRecordRaw(cwd, targetTaskId).record || readTaskTombstone(cwd, targetTaskId)))
       return [];
-    let candidate;
     try {
-      candidate = readTaskIntent(cwd, targetTaskId);
+      const blocker = preflightCandidateEnrollmentDirt(cwd, targetTaskId);
+      return blocker ? [blocker] : [];
     } catch (error) {
       if (initiativeSlug && !explicitTaskId) {
         return [error instanceof Error ? error.message : String(error)];
       }
       return [];
     }
-    const classified = classifySingleTaskEnrollmentDirt(cwd, candidate.intent_ref.path, candidate.intent);
-    return classified.all.length > 0 ? [formatEnrollmentDirtMessage(classified)] : [];
   }
   async project(taskId, nextScope) {
     return projectAssurance(this.cwd, taskId, nextScope ? nextScopeDiffProvider(nextScope) : diffSnapshotOf);

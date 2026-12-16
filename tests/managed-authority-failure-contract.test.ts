@@ -97,7 +97,7 @@ describe("Managed native authority failure contract", () => {
 		expect(baseline).toContain("This staging authority does not grant commit, push, broad staging, or authority over pre-existing user changes");
 		expect(loop).toContain("Before `advance_assurance`, inspect ownership and stage only the exact task-owned paths needed for delivery");
 		expect(loop).toContain("Do not hand routine task-owned staging to the user");
-		expect(planner).toContain("stage only the exact Planner-produced Spec and TaskIntent paths before validation and handoff");
+		expect(planner).toContain("stage only the exact Planner-produced Spec, Initiative carrier, and TaskIntent paths before validation and handoff");
 		expect(planner).toContain("whether its executable is provided by the QA host or by tracked delivery content");
 		expect(planner).toContain("a dependency already present in that working directory, such as an installed `node_modules`, is valid provenance");
 		expect(planner).toContain("only a completed deterministic QA result proves that a descriptor executed and passed");

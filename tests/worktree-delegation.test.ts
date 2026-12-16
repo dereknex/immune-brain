@@ -1050,10 +1050,10 @@ describe("delegated worktree runtime & fences", () => {
 				expect(readdirSync(intentsDir)).toEqual([]);
 			}
 
-			// Failed preflight (staged out-of-scope dirt) also leaves no candidate file behind!
+			// Failed preflight (staged in-scope dirt) also leaves no candidate file behind!
 			gateDecision = "accept";
-			writeFileSync(join(root, "README.md"), "dirty preflight blocker\n");
-			execFileSync("git", ["add", "README.md"], { cwd: root });
+			writeFileSync(join(root, "src/app.ts"), "export const x = 2; // dirty preflight blocker\n");
+			execFileSync("git", ["add", "src/app.ts"], { cwd: root });
 			await expect(
 				runtime.authorize(taskId, "enroll", {
 					sessionId: "s1",
@@ -1071,8 +1071,8 @@ describe("delegated worktree runtime & fences", () => {
 			expect(existsSync(join(root, `.imm/state/intents/${taskId}.intent.json`))).toBe(false);
 
 			// Clean retry with corrected inline intent succeeds atomically and omits authority_source on interactive v4!
-			execFileSync("git", ["reset", "HEAD", "--", "README.md"], { cwd: root });
-			execFileSync("git", ["checkout", "--", "README.md"], { cwd: root });
+			execFileSync("git", ["reset", "HEAD", "--", "src/app.ts"], { cwd: root });
+			execFileSync("git", ["checkout", "--", "src/app.ts"], { cwd: root });
 			const enrolled = await runtime.authorize(taskId, "enroll", {
 				sessionId: "s1",
 				toolCallId: "c-ok",
