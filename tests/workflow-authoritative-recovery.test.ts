@@ -122,8 +122,8 @@ describe("S3 authoritative recovery consumer", () => {
 		// The pre-existing read-discipline and ownership rules are preserved.
 		// Fresh-projection reuse and the CAS requirement are Kernel behaviour
 		// (Spec remove-redundant-checks S5 I14), so only the Parent-side rules stay.
-		expect(contract).toContain("Read `status` after interruption, ambiguous mutation results, absent projections, or suspected external changes");
-		expect(contract).toContain("Do not poll or create detached jobs");
+		expect(contract).toContain("Read zero-write `status` after interruption, ambiguous mutation results, absent projections, or suspected external changes");
+		expect(contract).toContain("Wait reactively on background commands and supervised sessions without creating redundant `schedule` polling timers or detached jobs");
 		expect(contract).not.toContain("imm-autowork");
 	});
 

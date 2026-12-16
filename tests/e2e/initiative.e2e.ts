@@ -1,7 +1,7 @@
-// Initiative journey: one upfront native confirmation drives a serial Initiative through the packed
-// plugin, a later Slice's untracked TaskIntent refuses before that gate, and a Kernel-unrecognized
-// entry under .imm/state never blocks the run (Spec e2e-release-gate D2; TaskIntents
-// serial-initiative-entry-friction and serial-initiative-lenient-layout).
+// Initiative journey: an entry-authorized /immune-brain:drive <Initiative> drives a serial
+// Initiative through the packed plugin with zero confirmation popups, a later Slice's untracked
+// TaskIntent refuses before enrollment, and a Kernel-unrecognized entry under .imm/state never
+// blocks the run (Spec e2e-release-gate D2; Spec tri-host-low-friction-drive D2).
 // Run with `bun run e2e initiative`. No model and no Host binary: the Parent is driven directly over
 // the plugin's MCP server (the test is the Host's MCP client), as in the review journey.
 // Black box: the packed plugin's MCP server, its imm-kernel bin and git only.
@@ -83,7 +83,7 @@ function workspace(): Workspace {
 }
 
 describe("initiative", () => {
-	test("an untracked later-Slice TaskIntent refuses before the gate; once tracked, one confirmation runs both Slices past an unrecognized .imm/state entry", async () => {
+	test("an untracked later-Slice TaskIntent refuses before enrollment; once tracked, entry-authorized drive runs both Slices with zero popups past an unrecognized .imm/state entry", async () => {
 		const ws = workspace();
 		try {
 			// 1) Slice B's TaskIntent is untracked: the run halts before any native gate, names the
@@ -104,7 +104,7 @@ describe("initiative", () => {
 			const parent = await ws.open();
 			const enrolledA = await parent.call("enroll", { initiative_slug: SLUG });
 			expect(enrolledA).toMatchObject({ state: "enrolled", task_id: SLICE_A });
-			expect(parent.elicitations).toBe(1);
+			expect(parent.elicitations).toBe(0);
 			expect(existsSync(join(ws.repo, SERIAL_STATE))).toBe(true);
 			writeFileSync(join(ws.repo, UNRECOGNIZED), "not Kernel state\n");
 
@@ -121,10 +121,10 @@ describe("initiative", () => {
 			}
 			expect(advancedA.state).toBe("completed");
 
-			// 3) Slice B enrolls under the same upfront confirmation: no second gate.
+			// 3) Slice B enrolls under the same entry authorization: still zero confirmation popups.
 			const enrolledB = await parent.call("enroll", { initiative_slug: SLUG });
 			expect(enrolledB).toMatchObject({ state: "enrolled", task_id: SLICE_B });
-			expect(parent.elicitations).toBe(1);
+			expect(parent.elicitations).toBe(0);
 			expect(ws.kernelStatus().kernel.claim).toMatchObject({ task_id: SLICE_B });
 		} finally {
 			await ws.cleanup();

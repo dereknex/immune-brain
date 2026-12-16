@@ -13,7 +13,7 @@ import { readBackendClaim, readTaskTombstone } from "../kernel/backend_claim";
 import { createCanaryApplication } from "../kernel/canary_application";
 import { createEnrollmentAuthorityRegistry } from "../kernel/enrollment_authority";
 import { classifySingleTaskEnrollmentDirt, formatEnrollmentDirtMessage } from "../kernel/enrollment";
-import { readTaskIntent } from "../kernel/intent";
+import { observeTaskIntent } from "../kernel/intent";
 import { readTaskRecordRaw } from "../kernel/storage";
 import { inspectStorageLayout, SERIAL_INITIATIVE_STATE_RELATIVE } from "../kernel/storage_paths";
 import { readWorktreeDelegation } from "../kernel/worktree_delegation";
@@ -509,9 +509,9 @@ export abstract class HostRuntimeBase {
 		}
 		if (!targetTaskId) return [];
 		if (Boolean(readTaskRecordRaw(cwd, targetTaskId).record || readTaskTombstone(cwd, targetTaskId))) return [];
-		let candidate: ReturnType<typeof readTaskIntent>;
+		let candidate: ReturnType<typeof observeTaskIntent>;
 		try {
-			candidate = readTaskIntent(cwd, targetTaskId);
+			candidate = observeTaskIntent(cwd, targetTaskId);
 		} catch (error) {
 			if (initiativeSlug && !explicitTaskId) {
 				return [error instanceof Error ? error.message : String(error)];

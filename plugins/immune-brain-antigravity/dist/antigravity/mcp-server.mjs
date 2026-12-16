@@ -2524,6 +2524,10 @@ function readTaskIntentSource(root, taskId, requestedPath, requireTracked = true
     }
   };
 }
+function observeTaskIntent(root, taskId, requestedPath, recordedIntent) {
+  const { identity: _identity, ...observed } = readTaskIntentSource(root, taskId, requestedPath, true, recordedIntent);
+  return observed;
+}
 function readTaskIntent(root, taskId, requestedPath, recordedIntent) {
   const { identity, ...observed } = readTaskIntentSource(root, taskId, requestedPath, true, recordedIntent);
   return { ...observed, token: mintToken(identity) };
@@ -17965,7 +17969,7 @@ class HostRuntimeBase {
       return [];
     let candidate;
     try {
-      candidate = readTaskIntent(cwd, targetTaskId);
+      candidate = observeTaskIntent(cwd, targetTaskId);
     } catch (error) {
       if (initiativeSlug && !explicitTaskId) {
         return [error instanceof Error ? error.message : String(error)];
