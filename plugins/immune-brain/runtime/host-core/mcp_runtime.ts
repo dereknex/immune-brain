@@ -241,15 +241,13 @@ export function listMcpTools() {
 			},
 			required: tool.name === "submit_session_result"
 				? ["slot_id", "result"]
-				: tool.name === "status" || tool.name === "enroll"
-					? []
-					: tool.name === "resolve_finding"
-						? ["task_id", "finding_id"]
-						: tool.name === "refute_finding"
-							? ["task_id", "finding_id", "attestation_id"]
-							: tool.name === "revise_intent"
-								? ["task_id", "next_intent"]
-								: ["task_id"],
+				: tool.name === "resolve_finding"
+					? ["finding_id"]
+					: tool.name === "refute_finding"
+						? ["finding_id", "attestation_id"]
+						: tool.name === "revise_intent"
+							? ["next_intent"]
+							: [],
 		},
 		annotations: tool.privileged ? privilegedAnnotations() : { readOnlyHint: tool.name === "status" },
 	}));

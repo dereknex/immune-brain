@@ -313,7 +313,7 @@ describe("claude host authority", () => {
 			expect(tools.find((tool) => tool.name === name)?.annotations).toEqual({ destructiveHint: true });
 		}
 		const submitReview = tools.find((tool) => tool.name === "submit_review");
-		expect(submitReview?.inputSchema.required).toEqual(["task_id"]);
+		expect(submitReview?.inputSchema.required).toEqual([]);
 		expect(submitReview?.inputSchema.properties).toHaveProperty("verdict");
 	});
 
@@ -1214,7 +1214,7 @@ describe("claude host revise_intent", () => {
 		// A same-directory scope entry stays compatible; a changed verification command is breaking (Spec branch-boundary D6).
 		const next = { ...RESOLVE_INTENT, revision: 2, scope_hint: ["src/revised.ts", "src/worked.ts"] };
 		const tool = listMcpTools().find((entry) => String(entry.name) === "revise_intent");
-		expect(tool?.inputSchema.required).toEqual(["task_id", "next_intent"]);
+		expect(tool?.inputSchema.required).toEqual(["next_intent"]);
 		expect(tool?.annotations).toEqual({ readOnlyHint: false });
 		await mcp.callTool("revise_intent", { task_id: RESOLVE_TASK, next_intent: next });
 		expect(readTaskRecordRaw(root, RESOLVE_TASK).record?.intent_snapshot).toEqual(next);
@@ -1273,7 +1273,7 @@ describe("claude host resolve_finding", () => {
 		expect(tool).toBeDefined();
 		expect(tool?.inputSchema.properties).toHaveProperty("task_id");
 		expect(tool?.inputSchema.properties).toHaveProperty("finding_id");
-		expect(tool?.inputSchema.required).toEqual(["task_id", "finding_id"]);
+		expect(tool?.inputSchema.required).toEqual(["finding_id"]);
 		// Ordinary, not privileged: the Kernel builds this action without a
 		// capability and the Pi Host lists it among its ordinary operations.
 		expect(tool?.annotations).toEqual({ readOnlyHint: false });
@@ -1284,7 +1284,8 @@ describe("claude host resolve_finding", () => {
 		if (!before) throw new Error("fixture TaskRecord did not parse");
 		expect((await projectAssurance(root, RESOLVE_TASK, diffSnapshotOf)).projection.next_obligation).toBe("resolve_findings");
 
-		await mcp.callTool("resolve_finding", { task_id: RESOLVE_TASK, finding_id: "f-blocking" });
+		// Omitted task_id falls back to the active task via runtime.resolveActiveTaskId().
+		await mcp.callTool("resolve_finding", { finding_id: "f-blocking" });
 
 		const after = readTaskRecordRaw(root, RESOLVE_TASK).record;
 		if (!after) throw new Error("TaskRecord did not parse after resolution");
@@ -1389,9 +1390,9 @@ describe("claude host resolve_finding", () => {
 				"stop",
 			]);
 			const submitReview = listMcpTools().find((tool) => tool.name === "submit_review");
-			expect(submitReview?.inputSchema.required).toEqual(["task_id"]);
+			expect(submitReview?.inputSchema.required).toEqual([]);
 			const submitVerification = listMcpTools().find((tool) => tool.name === "submit_verification");
-			expect(submitVerification?.inputSchema.required).toEqual(["task_id"]);
+			expect(submitVerification?.inputSchema.required).toEqual([]);
 			expect(submitVerification?.inputSchema.properties).toHaveProperty("result");
 			for (const name of ["request_authorization", "approve_breaking_intent_revision", "stop"]) {
 				expect(listMcpTools().find((tool) => tool.name === name)?.annotations).toEqual({ destructiveHint: true });
@@ -1405,7 +1406,7 @@ describe("claude host resolve_finding", () => {
 		expect(tool?.inputSchema.properties).toHaveProperty("task_id");
 		expect(tool?.inputSchema.properties).toHaveProperty("finding_id");
 		expect(tool?.inputSchema.properties).toHaveProperty("attestation_id");
-		expect(tool?.inputSchema.required).toEqual(["task_id", "finding_id", "attestation_id"]);
+		expect(tool?.inputSchema.required).toEqual(["finding_id", "attestation_id"]);
 		// Ordinary, not privileged: the actor can only bind QA evidence the
 		// Kernel already validated, and the reducer owns every precondition.
 		expect(tool?.annotations).toEqual({ readOnlyHint: false });

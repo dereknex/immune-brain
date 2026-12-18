@@ -11774,7 +11774,7 @@ function listMcpTools() {
         ...tool.name === "resolve_finding" ? { finding_id: { type: "string" } } : {},
         ...tool.name === "refute_finding" ? { finding_id: { type: "string" }, attestation_id: { type: "string" } } : {}
       },
-      required: tool.name === "submit_session_result" ? ["slot_id", "result"] : tool.name === "status" || tool.name === "enroll" ? [] : tool.name === "resolve_finding" ? ["task_id", "finding_id"] : tool.name === "refute_finding" ? ["task_id", "finding_id", "attestation_id"] : tool.name === "revise_intent" ? ["task_id", "next_intent"] : ["task_id"]
+      required: tool.name === "submit_session_result" ? ["slot_id", "result"] : tool.name === "resolve_finding" ? ["finding_id"] : tool.name === "refute_finding" ? ["finding_id", "attestation_id"] : tool.name === "revise_intent" ? ["next_intent"] : []
     },
     annotations: tool.privileged ? privilegedAnnotations() : { readOnlyHint: tool.name === "status" }
   }));
@@ -17931,7 +17931,7 @@ function classifySerialHaltFromResult(taskId, result, options = {}) {
     const hasConvergenceEscalation = Array.isArray(result.convergence) && result.convergence.length > 0;
     const hasReplan = Array.isArray(taskState?.replan_required_ids) && taskState.replan_required_ids.length > 0;
     const hasUserDecision = Array.isArray(taskState?.unresolved_user_decision_ids) && taskState.unresolved_user_decision_ids.length > 0;
-    if (!options.haltOnRepairableRework && !hasConvergenceEscalation && !hasReplan && !hasUserDecision) {
+    if (!options.haltOnRepairableRework && !options.escalatedFindings && !hasConvergenceEscalation && !hasReplan && !hasUserDecision) {
       return null;
     }
     return {
@@ -18431,7 +18431,16 @@ class HostRuntimeBase {
       }
       this.persistSerialInitiative();
     } else {
-      const halt = classifySerialHaltFromResult(taskId, recordObj);
+      let escalatedFindings = false;
+      if (recordObj.state === "rework") {
+        try {
+          const stored = readTaskRecordRaw(this.cwd, taskId).record;
+          escalatedFindings = Boolean(stored?.findings.some((finding) => finding.status === "open" && (finding.kind === "replan_required" || finding.kind === "unresolved_user_decision")));
+        } catch {
+          escalatedFindings = true;
+        }
+      }
+      const halt = classifySerialHaltFromResult(taskId, recordObj, { escalatedFindings });
       if (halt) {
         session.halted = halt;
         this.persistSerialInitiative();

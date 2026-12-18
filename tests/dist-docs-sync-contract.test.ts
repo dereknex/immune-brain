@@ -183,7 +183,6 @@ describe("tri-host drive mirror & contract alignment (S4-A1)", () => {
         .replace(/[`*~]/g, "")
         .replace(/[^\p{L}\p{N}\s_-]/gu, "")
         .replace(/\s+/g, "-")
-        .replace(/-+/g, "-")
 
     const headingSlugs = (markdown: string): Set<string> => {
       const slugs = new Set<string>()
@@ -209,21 +208,25 @@ describe("tri-host drive mirror & contract alignment (S4-A1)", () => {
     ].filter((abs) => abs.endsWith(".md"))
 
     for (const file of files) {
-      const text = read(file)
-      for (const match of text.matchAll(/\]\(([^)\s]+)\)/g)) {
-        const target = match[1] ?? ""
-        if (/^(https?:|mailto:|data:)/i.test(target)) continue
-        const hashIdx = target.indexOf("#")
-        if (hashIdx === -1) continue
-        const relFile = target.slice(0, hashIdx)
-        const anchor = target.slice(hashIdx + 1)
-        const dest = relFile ? resolve(dirname(file), relFile) : file
-        if (!existsSync(dest)) {
-          broken.push(`${relative(REPO_ROOT, file)} -> ${target} (missing file)`)
-          continue
-        }
-        if (!headingSlugs(read(dest)).has(anchor)) {
-          broken.push(`${relative(REPO_ROOT, file)} -> ${target} (missing #${anchor})`)
+      let inFence = false
+      for (const line of read(file).split(/\r?\n/)) {
+        if (/^\s*(`{3,}|~{3,})/.test(line)) { inFence = !inFence; continue }
+        if (inFence) continue
+        for (const match of line.matchAll(/\]\(([^)\s]+)\)/g)) {
+          const target = match[1] ?? ""
+          if (/^(https?:|mailto:|data:)/i.test(target)) continue
+          const hashIdx = target.indexOf("#")
+          if (hashIdx === -1) continue
+          const relFile = target.slice(0, hashIdx)
+          const anchor = target.slice(hashIdx + 1)
+          const dest = relFile ? resolve(dirname(file), relFile) : file
+          if (!existsSync(dest)) {
+            broken.push(`${relative(REPO_ROOT, file)} -> ${target} (missing file)`)
+            continue
+          }
+          if (!headingSlugs(read(dest)).has(anchor)) {
+            broken.push(`${relative(REPO_ROOT, file)} -> ${target} (missing #${anchor})`)
+          }
         }
       }
     }

@@ -342,7 +342,7 @@ export function classifyDirtyDiagnostic(detail: string): boolean {
 export function classifySerialHaltFromResult(
 	taskId: string,
 	result: Record<string, unknown>,
-	options: { haltOnRepairableRework?: boolean } = {},
+	options: { haltOnRepairableRework?: boolean; escalatedFindings?: boolean } = {},
 ): { reason: SerialInitiativeHaltReason; task_id: string; detail: string } | null {
 	const state = result.state;
 	const operation = result.operation;
@@ -357,7 +357,7 @@ export function classifySerialHaltFromResult(
 		const hasConvergenceEscalation = Array.isArray(result.convergence) && result.convergence.length > 0;
 		const hasReplan = Array.isArray(taskState?.replan_required_ids) && taskState.replan_required_ids.length > 0;
 		const hasUserDecision = Array.isArray(taskState?.unresolved_user_decision_ids) && taskState.unresolved_user_decision_ids.length > 0;
-		if (!options.haltOnRepairableRework && !hasConvergenceEscalation && !hasReplan && !hasUserDecision) {
+		if (!options.haltOnRepairableRework && !options.escalatedFindings && !hasConvergenceEscalation && !hasReplan && !hasUserDecision) {
 			return null;
 		}
 		return {

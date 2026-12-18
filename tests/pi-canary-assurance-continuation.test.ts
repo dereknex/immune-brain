@@ -891,4 +891,78 @@ test("ADR 0044 (2026-12-18): repairable in-slice rework does not halt interactiv
 			task_state: { replan_required_ids: ["finding-1"], unresolved_user_decision_ids: [] },
 		}),
 	).toMatchObject({ reason: "qa_failed", task_id: "slice-1" });
-});
+
+	// End-to-end interactive PiRuntime path: raw coordinator rework omits `task_state`;
+	// round 1 repairable rework keeps serial_initiative unhalted, while round 2 repeated
+	// security boundary commits `replan_required` (with no `convergence`) and halts the queue.
+	const repo = createSerialInitiativeRepo({
+		slug: "pi-rework-escalation",
+		slices: [
+			{ slice_id: "S1", task_id: "rwe-one", scope: "app/one.ts", risk: "material" },
+			{ slice_id: "S2", task_id: "rwe-two", scope: "app/two.ts", risk: "routine", blocked_by: ["rwe-one"] },
+		],
+	});
+	try {
+		installCliReviewer();
+		const rt = new PiRuntime({
+			cwd: repo.root,
+			interactive: true,
+			probeHost: () => ({ ok: true }),
+			requestConfirmation: async () => ({ decision: "accept", requestId: "r-rwe" }),
+		});
+		const meta = (call: string) => ({
+			sessionId: "s-rwe",
+			toolCallId: call,
+			workspace: repo.root,
+			interactive: true,
+			taskId: "rwe-one",
+			initiativeSlug: repo.slug,
+			entryToken: "tok-pi-rwe",
+		});
+		await rt.enroll("rwe-one", meta("c-enroll"));
+		const submitSecurityRework = async (round: number) => {
+			writeFileSync(join(repo.root, "app/one.ts"), `// rwe-one round ${round}\n`);
+			repo.git("add", "--", "app/one.ts");
+			const adv = (await rt.advance("rwe-one")) as Record<string, unknown>;
+			expect(adv.state).toBe("review_ready");
+			const verdict = {
+				contract: "assurance_kernel/assurance_verdict/v2",
+				role: "review",
+				task_id: "rwe-one",
+				snapshot_digest: adv.snapshot_digest,
+				decision: "rework",
+				findings: [{
+					id: `sec-r${round}`,
+					kind: "blocking",
+					acceptance_id: null,
+					summary: `Security boundary finding round ${round}`,
+					evidence: {
+						trigger: "unauthenticated call reaches app/one.ts",
+						caller_chain: ["app/one.ts"],
+						violated: { kind: "security_boundary", ref: "auth-boundary" },
+					},
+				}],
+			};
+			runReservedReview(adv, verdict);
+			return (await rt.submitReview("rwe-one", verdict, meta(`c-review-${round}`))) as Record<string, unknown>;
+		};
+
+		const firstRework = await submitSecurityRework(1);
+		expect(firstRework.state).toBe("rework");
+		expect((firstRework.serial_initiative as { halted: unknown } | undefined)?.halted).toBeNull();
+		const { readTaskRecordRaw } = await import("../plugins/immune-brain/runtime/kernel/storage");
+		const openFindingId = readTaskRecordRaw(repo.root, "rwe-one").record!.findings.find((f) => f.status === "open")!.id;
+		await rt.resolveFinding("rwe-one", openFindingId);
+
+		const escalatedRework = await submitSecurityRework(2);
+		expect(escalatedRework.state).toBe("rework");
+		expect(escalatedRework.convergence).toBeUndefined();
+		expect((escalatedRework.serial_initiative as { halted: unknown } | undefined)?.halted).toMatchObject({
+			reason: "review_rework",
+			task_id: "rwe-one",
+		});
+		await rt.shutdown();
+	} finally {
+		rmSync(repo.root, { recursive: true, force: true });
+	}
+}, 60_000);

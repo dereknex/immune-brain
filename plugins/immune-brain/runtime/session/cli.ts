@@ -8,7 +8,7 @@
 // `session_closes` close rule is gone (Spec unified-lane-sessions D11).
 
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { extractMarkedResult } from "./marked_result";
 import { createHerdrSessionProvider, createHerdrViewer } from "./herdr_provider";
@@ -239,7 +239,8 @@ export async function runSessionCli(
 			if (awaitOut && positional.length !== 1) return usage("--await-out requires a single handle");
 			const bound = raw === undefined ? {} : { timeoutMs: Number(raw) };
 			if (positional.length === 1) {
-				if (awaitOut && !existsSync(awaitOut)) {
+				if (awaitOut) {
+					// Reset any prior non-empty record (e.g. a resolved `blocked` dialog) to the 0B active-wait marker.
 					writeSlotFileAtomically(awaitOut, "");
 				}
 				const rawResult = await provider.awaitTransition(handle, raw === undefined ? undefined : bound);

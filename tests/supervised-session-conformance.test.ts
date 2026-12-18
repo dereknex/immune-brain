@@ -5,7 +5,7 @@
 // adapter against a stand-in `hc`.
 
 import { afterEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFakeSessionProvider } from "../plugins/immune-brain/runtime/session/fake_provider";
@@ -326,6 +326,8 @@ describe("Supervised Session Port admission", () => {
 			expect(created2.ok).toBe(true);
 			if (!created2.ok) throw new Error("unreachable");
 			const boundedAwaitPath = join(dir, "bounded-await.json");
+			// Seed a prior non-empty blocked transition record; re-awaiting must reset it to the 0B active-wait marker.
+			writeFileSync(boundedAwaitPath, `${JSON.stringify({ ok: true, transition: "changed", state: "blocked", provenance: "detected" })}\n`);
 			const timedOut = await runSessionCli(
 				["await", created2.handle, "--provider", "herdr", "--timeout-ms", "15", "--await-out", boundedAwaitPath],
 				{},

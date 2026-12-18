@@ -570,7 +570,20 @@ export abstract class HostRuntimeBase {
 			}
 			this.persistSerialInitiative();
 		} else {
-			const halt = classifySerialHaltFromResult(taskId, recordObj);
+			let escalatedFindings = false;
+			if (recordObj.state === "rework") {
+				try {
+					// Coordinator rework results omit task_state; inspect the committed record for open escalations.
+					const stored = readTaskRecordRaw(this.cwd, taskId).record;
+					escalatedFindings = Boolean(stored?.findings.some(
+						(finding) => finding.status === "open"
+							&& (finding.kind === "replan_required" || finding.kind === "unresolved_user_decision"),
+					));
+				} catch {
+					escalatedFindings = true;
+				}
+			}
+			const halt = classifySerialHaltFromResult(taskId, recordObj, { escalatedFindings });
 			if (halt) {
 				session.halted = halt;
 				this.persistSerialInitiative();
