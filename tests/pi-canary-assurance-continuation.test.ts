@@ -864,3 +864,31 @@ test("S2-A2: entry-authorized PiRuntime runSerialInitiative executes material an
 		rmSync(failRepo.root, { recursive: true, force: true });
 	}
 }, 60_000);
+
+test("ADR 0044 (2026-12-18): repairable in-slice rework does not halt interactive serial Initiatives, while escalated rework still halts", async () => {
+	const { classifySerialHaltFromResult } = await import("../plugins/immune-brain/runtime/host-core/runtime_support");
+	const ordinaryRework = {
+		state: "rework",
+		operation: "review",
+		summary: "legacy test still asserts retired guard",
+		task_state: { replan_required_ids: [], unresolved_user_decision_ids: [] },
+	};
+	expect(classifySerialHaltFromResult("slice-1", ordinaryRework)).toBeNull();
+	expect(classifySerialHaltFromResult("slice-1", ordinaryRework, { haltOnRepairableRework: true })).toMatchObject({
+		reason: "review_rework",
+		task_id: "slice-1",
+	});
+	expect(
+		classifySerialHaltFromResult("slice-1", {
+			...ordinaryRework,
+			convergence: [{ acceptance_id: "S1-AC2", streak: 2, obligation: "generalize_or_refute" }],
+		}),
+	).toMatchObject({ reason: "review_rework", task_id: "slice-1" });
+	expect(
+		classifySerialHaltFromResult("slice-1", {
+			...ordinaryRework,
+			operation: "qa",
+			task_state: { replan_required_ids: ["finding-1"], unresolved_user_decision_ids: [] },
+		}),
+	).toMatchObject({ reason: "qa_failed", task_id: "slice-1" });
+});

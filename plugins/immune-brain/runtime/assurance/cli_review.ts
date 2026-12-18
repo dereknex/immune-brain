@@ -383,7 +383,7 @@ function sessionSpec(transport: ReviewTransport, label: string, input: {
 		create_command: create(),
 		run_command: create("--await-out", input.awaitRecord),
 		resume_command: create("--resume", "<handle>"),
-		await_command: `${command("await", "<handle>")} | tee ${shellQuote(input.awaitRecord)}`,
+		await_command: command("await", "<handle>", "--await-out", input.awaitRecord),
 		stop_command: command("stop", "<handle>"),
 	};
 }

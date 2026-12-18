@@ -519,7 +519,7 @@ export class AssuranceCoordinator {
 			};
 			this.reviewReservations.set(taskId, reservation);
 			progress("review_ready", hostReservation.review_session
-				? `QA passed; create the review session with ${hostReservation.review_session.create_command}, await it, then call submit_review`
+				? `QA passed; run review_session.run_command (or create_command then await_command), then call submit_review`
 				: "QA passed; invoke the reserved foreground Agent, then call submit_review",
 				{ snapshot_digest: snapshotDigest(review.snapshot), ...reviewReadyDispatch(hostReservation) });
 			return { state: "review_ready", operation: "review", operation_id: operationId, snapshot_digest: snapshotDigest(review.snapshot), ...reviewReadyDispatch(hostReservation) };

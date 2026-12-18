@@ -736,7 +736,7 @@ export class HostRuntime extends HostRuntimeBase {
 						}
 					}
 					if (!session.halted && stepResult.state !== "completed") {
-						session.halted = classifySerialHaltFromResult(slice.task_id, stepResult) ?? {
+						session.halted = classifySerialHaltFromResult(slice.task_id, stepResult, { haltOnRepairableRework: true }) ?? {
 							reason: "review_blocked",
 							task_id: slice.task_id,
 							detail: `slice ended in non-terminal state ${String(stepResult.state)}`,

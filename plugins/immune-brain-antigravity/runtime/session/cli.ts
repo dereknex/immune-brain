@@ -8,7 +8,7 @@
 // `session_closes` close rule is gone (Spec unified-lane-sessions D11).
 
 import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { extractMarkedResult } from "./marked_result";
 import { createHerdrSessionProvider, createHerdrViewer } from "./herdr_provider";
@@ -20,8 +20,30 @@ import {
 	type ExecutorHostKind,
 	type OutputSource,
 	type Refusal,
+	type AwaitResult,
 	type SupervisedSessionPort,
 } from "./supervised_session_port";
+
+/**
+ * When a bounded `--timeout-ms` await expires while the session is still running,
+ * enrich `state` from `observeState` so callers see `working` instead of `unknown`.
+ */
+async function enrichTimeoutState(
+	provider: SupervisedSessionPort,
+	handle: string,
+	result: AwaitResult,
+): Promise<AwaitResult> {
+	if (!result.ok || result.transition !== "timeout" || result.state !== "unknown") return result;
+	try {
+		const observed = await provider.observeState(handle);
+		if (observed.ok && observed.state !== "unknown") {
+			return { ...result, state: observed.state, provenance: observed.provenance };
+		}
+	} catch {
+		// Best-effort observation; keep the original timeout result on error.
+	}
+	return result;
+}
 
 export interface CliOutcome {
 	stdout: string;
@@ -34,10 +56,10 @@ export const SESSION_VERBS = ["probe", "create", "run", "send", "await", "observ
 const USAGE = [
 	"imm-kernel session <verb> --provider herdr|herdr-core [options]",
 	"  probe",
-	"  create --cwd <lane_path> --label <name> --host claude-code|pi|antigravity --entry <drive entry> [--resume <handle>] [--meta-out <path>] [--await-out <path>] [--env KEY=VALUE]... [-- <host arguments>]",
+	"  create --cwd <lane_path> --label <name> --host claude-code|pi|antigravity --entry <drive entry> [--resume <handle>] [--meta-out <path>] [--await-out <path>] [--timeout-ms <ms>] [--env KEY=VALUE]... [-- <host arguments>]",
 	"  run --cwd <dir> --label <name> [--env KEY=VALUE]... -- <command> [args...]   (waits; prints exit_code)",
 	"  send <handle> --text <instruction>",
-	"  await <handle>... [--timeout-ms <ms>]   (several handles: the first transition, with its handle)",
+	"  await <handle>... [--timeout-ms <ms>] [--await-out <path>]   (several handles: the first transition, with its handle)",
 	"  observe <handle>",
 	"  read <handle> [--source visible|scrollback] [--lines <n>] [--extract advisory]",
 	"  attach <handle>   (herdr-core inside Herdr: opens another unfocused tab watching the session)",
@@ -127,8 +149,11 @@ export async function runSessionCli(
 	const { positional, flags, env: hostEnv, rest } = parsed;
 	if (rest.length > 0 && verb !== "create" && verb !== "run") return usage("only create and run take arguments after --");
 	if (Object.keys(hostEnv).length > 0 && verb !== "create" && verb !== "run") return usage("only create and run take --env");
-	if ((flags.has("--meta-out") || flags.has("--await-out")) && verb !== "create") {
-		return usage("only create takes --meta-out and --await-out");
+	if (flags.has("--meta-out") && verb !== "create") {
+		return usage("only create takes --meta-out");
+	}
+	if (flags.has("--await-out") && verb !== "create" && verb !== "await") {
+		return usage("only create and await take --await-out");
 	}
 
 	const port = resolve(flags.get("--provider"), env);
@@ -156,6 +181,8 @@ export async function runSessionCli(
 			const resume = flags.get("--resume");
 			const metaOut = flags.get("--meta-out");
 			const awaitOut = flags.get("--await-out");
+			const rawTimeout = flags.get("--timeout-ms");
+			if (rawTimeout !== undefined && !/^\d+$/.test(rawTimeout)) return usage("--timeout-ms must be a whole number of milliseconds");
 			const created = await provider.createSession({
 				cwd, label, host: host as ExecutorHostKind, entry, hostArgs: rest,
 				...(resume ? { resume } : {}),
@@ -172,8 +199,14 @@ export async function runSessionCli(
 				// Record 0-byte await marker immediately before blocking on awaitTransition
 				// so continuation hooks observe an active await and yield `wait`.
 				writeSlotFileAtomically(awaitOut, "");
-				const awaited = await provider.awaitTransition(created.handle);
-				writeSlotFileAtomically(awaitOut, `${JSON.stringify(awaited)}\n`);
+				const rawAwaited = await provider.awaitTransition(
+					created.handle,
+					rawTimeout === undefined ? undefined : { timeoutMs: Number(rawTimeout) },
+				);
+				const awaited = await enrichTimeoutState(provider, created.handle, rawAwaited);
+				if (!awaited.ok || awaited.transition !== "timeout") {
+					writeSlotFileAtomically(awaitOut, `${JSON.stringify(awaited)}\n`);
+				}
 				return emit({
 					...awaited,
 					handle: created.handle,
@@ -202,8 +235,20 @@ export async function runSessionCli(
 			if (new Set(positional).size !== positional.length) return usage("await names each handle once");
 			const raw = flags.get("--timeout-ms");
 			if (raw !== undefined && !/^\d+$/.test(raw)) return usage("--timeout-ms must be a whole number of milliseconds");
+			const awaitOut = flags.get("--await-out");
+			if (awaitOut && positional.length !== 1) return usage("--await-out requires a single handle");
 			const bound = raw === undefined ? {} : { timeoutMs: Number(raw) };
-			if (positional.length === 1) return emit(await provider.awaitTransition(handle, raw === undefined ? undefined : bound));
+			if (positional.length === 1) {
+				if (awaitOut && !existsSync(awaitOut)) {
+					writeSlotFileAtomically(awaitOut, "");
+				}
+				const rawResult = await provider.awaitTransition(handle, raw === undefined ? undefined : bound);
+				const result = await enrichTimeoutState(provider, handle, rawResult);
+				if (awaitOut && (!result.ok || result.transition !== "timeout")) {
+					writeSlotFileAtomically(awaitOut, `${JSON.stringify(result)}\n`);
+				}
+				return emit(result);
+			}
 			// Several sessions: the first transition wins and names its handle; the
 			// other waits are aborted and awaited, so no wait process outlives the call.
 			const controller = new AbortController();

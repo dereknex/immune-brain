@@ -452,7 +452,11 @@ already present in that working directory, such as an installed `node_modules`,
 is valid provenance. `environment.writable_paths` is still parsed and no longer
 restricts where a command may write. Prefer the highest existing observable behavioral test seam
 and the fewest sufficient seams; never use the full test suite, a build, network
-access, or redundant heavyweight checks as acceptance. Declare repeatable
+access, or redundant heavyweight checks as acceptance. When a Slice modifies
+existing behavior, removes a guard, or changes a shared contract, include at
+least one package/module-level regression check for the affected package (with a
+realistic `timeout_ms`) alongside any newly added unit tests so retired
+assertions fail in deterministic QA rather than escaping to Review. Declare repeatable
 repository-wide static, lint, formatting, or typecheck gates once in
 `docs/agents/qa-baseline.json` (`assurance_kernel/qa_baseline/v1`, evaluated
 at Enrollment `base_head` with tolerance for pre-existing baseline failures)

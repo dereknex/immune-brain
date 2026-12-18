@@ -7568,7 +7568,7 @@ function deriveAssuranceRecovery(taskId, fresh, result, findings = []) {
     next_obligation: p.next_obligation,
     finding_ids: findingIds,
     acceptance_ids: [...new Set(affected.length ? affected : result.diagnostics?.length ? result.diagnostics.map((d) => d.acceptance_id) : reviewPreparation ? p.fresh_acceptance_ids : p.missing_acceptance_ids)],
-    next_action: scope ? "Reconcile the listed paths with the TaskIntent scope: unstage unrelated changes or submit the required native Intent revision." : migration ? "route Planner for the verification descriptor v2 Intent revision and native gate" : category === "authorization" ? p.authorization.blocked ? "inspect authority state" : p.next_obligation === "revise_intent" ? "route Planner for the required Intent revision and native gate" : "request_authorization" : unstaged ? "Stage only the scoped implementation changes, then call advance_assurance." : category === "repair" && hasTimeoutFailure ? "One or more QA verification checks timed out (failure_kind: timeout): check for hangs or slow setup, or raise command.timeout_ms via revise_intent; dispose findings by resolve_finding, then run fresh advance_assurance." : category === "repair" ? "Route foreground Executor to repair and verify the identified findings; dispose each by resolve_finding or evidence-bound refute_finding, then run fresh advance_assurance." : reviewPreparation ? "Repair the Review evidence environment, then call advance_assurance to resume run_review; retain fresh QA." : "Repair the identified verification environment, then call advance_assurance; a local check is non-attesting."
+    next_action: scope ? "Reconcile the listed paths with the TaskIntent scope: unstage unrelated changes or submit the required native Intent revision." : migration ? "route Planner for the verification descriptor v2 Intent revision and native gate" : category === "authorization" ? p.authorization.blocked ? "inspect authority state" : p.next_obligation === "revise_intent" ? "route Planner for the required Intent revision and native gate" : "request_authorization" : unstaged ? "Stage only the scoped implementation changes, then call advance_assurance." : category === "repair" && hasTimeoutFailure ? "One or more QA verification checks timed out (failure_kind: timeout): check for hangs or slow setup, or raise command.timeout_ms via revise_intent; dispose findings by resolve_finding, then run fresh advance_assurance." : category === "repair" ? "Repair and verify the identified findings in the current conversation; dispose each by resolve_finding or evidence-bound refute_finding, then run fresh advance_assurance." : reviewPreparation ? "Repair the Review evidence environment, then call advance_assurance to resume run_review; retain fresh QA." : "Repair the identified verification environment, then call advance_assurance; a local check is non-attesting."
   };
 }
 function reviewReadyDispatch(reservation) {
@@ -10566,7 +10566,7 @@ class AssuranceCoordinator {
         evidence
       };
       this.reviewReservations.set(taskId, reservation);
-      progress("review_ready", hostReservation.review_session ? `QA passed; create the review session with ${hostReservation.review_session.create_command}, await it, then call submit_review` : "QA passed; invoke the reserved foreground Agent, then call submit_review", { snapshot_digest: snapshotDigest(review.snapshot), ...reviewReadyDispatch(hostReservation) });
+      progress("review_ready", hostReservation.review_session ? `QA passed; run review_session.run_command (or create_command then await_command), then call submit_review` : "QA passed; invoke the reserved foreground Agent, then call submit_review", { snapshot_digest: snapshotDigest(review.snapshot), ...reviewReadyDispatch(hostReservation) });
       return { state: "review_ready", operation: "review", operation_id: operationId, snapshot_digest: snapshotDigest(review.snapshot), ...reviewReadyDispatch(hostReservation) };
     } catch (error) {
       if (!initialProjectionAvailable && !aborted() && !(error instanceof VerificationAbortedError))
@@ -12061,7 +12061,8 @@ function createMcpRuntime(profile, options = {}) {
           ...args.intent !== undefined ? { inlineIntent: args.intent } : {}
         }));
       }
-      const taskId = String(args.task_id ?? "");
+      const explicitTaskId = typeof args.task_id === "string" ? args.task_id.trim() : "";
+      const taskId = explicitTaskId || (runtime.resolveActiveTaskId() ?? "");
       if (!taskId)
         throw new Error("task_id is required");
       refuseSuppliedAuthority(args);
@@ -15463,7 +15464,7 @@ function sessionSpec(transport, label, input) {
     create_command: create(),
     run_command: create("--await-out", input.awaitRecord),
     resume_command: create("--resume", "<handle>"),
-    await_command: `${command("await", "<handle>")} | tee ${shellQuote(input.awaitRecord)}`,
+    await_command: command("await", "<handle>", "--await-out", input.awaitRecord),
     stop_command: command("stop", "<handle>")
   };
 }
@@ -17519,7 +17520,7 @@ class ConfirmationPreviewSignal extends Error {
 function classifyDirtyDiagnostic(detail) {
   return /baseline_dirt_modified|workspace_not_clean|dirty|protected_input_or_output_drift/i.test(detail);
 }
-function classifySerialHaltFromResult(taskId, result) {
+function classifySerialHaltFromResult(taskId, result, options = {}) {
   const state = result.state;
   const operation = result.operation;
   const summary = typeof result.summary === "string" ? result.summary : "";
@@ -17527,6 +17528,13 @@ function classifySerialHaltFromResult(taskId, result) {
   const recoveryError = typeof result.recovery_error === "string" ? result.recovery_error : "";
   const diag = [summary, reasonText, recoveryError].filter(Boolean).join("; ");
   if (state === "rework") {
+    const taskState = result.task_state && typeof result.task_state === "object" ? result.task_state : null;
+    const hasConvergenceEscalation = Array.isArray(result.convergence) && result.convergence.length > 0;
+    const hasReplan = Array.isArray(taskState?.replan_required_ids) && taskState.replan_required_ids.length > 0;
+    const hasUserDecision = Array.isArray(taskState?.unresolved_user_decision_ids) && taskState.unresolved_user_decision_ids.length > 0;
+    if (!options.haltOnRepairableRework && !hasConvergenceEscalation && !hasReplan && !hasUserDecision) {
+      return null;
+    }
     return {
       reason: operation === "qa" ? "qa_failed" : "review_rework",
       task_id: taskId,
@@ -19250,7 +19258,7 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
             }
           }
           if (!session.halted && stepResult.state !== "completed") {
-            session.halted = classifySerialHaltFromResult(slice.task_id, stepResult) ?? {
+            session.halted = classifySerialHaltFromResult(slice.task_id, stepResult, { haltOnRepairableRework: true }) ?? {
               reason: "review_blocked",
               task_id: slice.task_id,
               detail: `slice ended in non-terminal state ${String(stepResult.state)}`

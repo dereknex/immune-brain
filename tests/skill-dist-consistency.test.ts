@@ -469,7 +469,7 @@ describe("skill dist consistency", () => {
 		expect(drawUp).toContain("./docs/reference/planning-quality-gate.md");
 		expect(drawUp).toContain("./docs/reference/subagent-dispatch-protocol.md");
 		const drive = read(join(DIST_DIR, "drive.md"));
-		expect(drive).toContain("./docs/reference/subagent-dispatch-protocol.md#authorization-authority");
+		expect(drive).toContain("./docs/reference/subagent-dispatch-protocol.md#authorization");
 
 		// Negative controls: catch repo-root path leaks, broken relative links, and Pi-only tool leakage.
 		expect(

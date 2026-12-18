@@ -1024,8 +1024,8 @@ describe("explicit review session", () => {
 		expect(ready.review_profile).toMatchObject({ host: "pi" });
 		const session = ready.review_session!;
 		expect(session.create_command).toMatch(/bin\/imm-kernel' 'session' 'create' '--provider' 'herdr' '--cwd' '\S+' '--label' 'review cli-review-task' '--host' 'pi' '--entry' /);
-		// `await` copies its result beside the receipt, so a stopped session is told from a running one.
-		expect(session.await_command).toMatch(/'await' '--provider' 'herdr' '<handle>' \| tee '\S+\/session-await\.json'$/);
+		// `await` copies its result beside the receipt atomically, so a stopped session is told from a running one.
+		expect(session.await_command).toMatch(/'await' '--provider' 'herdr' '<handle>' '--await-out' '\S+\/session-await\.json'$/);
 		// A startup dialog holds the entry back; resume submits it in the same session, before the Host arguments.
 		expect(session.resume_command).toBe(session.create_command.replace(" '--' ", " '--resume' '<handle>' '--' "));
 		expect(session.stop_command).toMatch(/'stop' '--provider' 'herdr' '<handle>'$/);

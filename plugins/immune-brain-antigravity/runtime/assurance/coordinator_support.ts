@@ -488,7 +488,7 @@ export function deriveAssuranceRecovery(taskId: string, fresh: AssuranceProjecti
 			? p.authorization.blocked ? "inspect authority state" : p.next_obligation === "revise_intent" ? "route Planner for the required Intent revision and native gate" : "request_authorization"
 			: unstaged ? "Stage only the scoped implementation changes, then call advance_assurance."
 			: category === "repair" && hasTimeoutFailure ? "One or more QA verification checks timed out (failure_kind: timeout): check for hangs or slow setup, or raise command.timeout_ms via revise_intent; dispose findings by resolve_finding, then run fresh advance_assurance."
-			: category === "repair" ? "Route foreground Executor to repair and verify the identified findings; dispose each by resolve_finding or evidence-bound refute_finding, then run fresh advance_assurance."
+			: category === "repair" ? "Repair and verify the identified findings in the current conversation; dispose each by resolve_finding or evidence-bound refute_finding, then run fresh advance_assurance."
 			: reviewPreparation ? "Repair the Review evidence environment, then call advance_assurance to resume run_review; retain fresh QA."
 			: "Repair the identified verification environment, then call advance_assurance; a local check is non-attesting.",
 	};

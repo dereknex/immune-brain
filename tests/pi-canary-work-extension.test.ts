@@ -1153,7 +1153,7 @@ async function capturedToolFailure(promise: Promise<unknown>): Promise<Record<st
 		expect(kinds).toContain("advance_assurance");
 		expect(kinds).toContain("submit_review");
 		expect(kinds).toContain("repair_authority_state");
-		expect(kinds).toContain("freeze_artifacts");
+		expect(kinds).not.toContain("freeze_artifacts");
 		expect(kinds).not.toContain("cancel_assurance");
 		const submitReview = schema.properties.action.anyOf.find(
 			(item: Record<string, any>) => item.properties?.op?.const === "submit_review",
@@ -1170,6 +1170,42 @@ async function capturedToolFailure(promise: Promise<unknown>): Promise<Record<st
 		);
 		expect(Object.keys(requestStop.properties)).toEqual(["op", "record_revision"]);
 		expect(requestStop.required).toEqual(["op"]);
+	});
+
+	test("omitted task_id falls back to the sole active task and fails closed with task_id_required when none is active", async () => {
+		const activeRoot = makeEnrolledRoot();
+		const emptyRoot = mkdtempSync(join(tmpdir(), "imm-pi-no-active-"));
+		try {
+			execFileSync("git", ["init", "-q"], { cwd: emptyRoot });
+			const { tools } = loadSurface();
+			const tool = tools[0];
+			let failurePayload: Record<string, unknown> | null = null;
+			try {
+				await tool.execute(
+					"no-active",
+					{ action: { op: "advance_assurance" } },
+					undefined,
+					undefined,
+					makeCtx(emptyRoot, makeUI()),
+				);
+			} catch (error) {
+				failurePayload = JSON.parse(error instanceof Error ? error.message : String(error)) as Record<string, unknown>;
+			}
+			expect(failurePayload).toMatchObject({ state: "blocked", code: "task_id_required" });
+
+			const resolved = await tool.execute(
+				"resolved-active",
+				{ action: { op: "record_finding", finding: { id: "f-omitted", kind: "advisory", acceptance_id: null, summary: "note" } } },
+				undefined,
+				undefined,
+				makeCtx(activeRoot, makeUI()),
+			);
+			expect(resolved.details).toMatchObject({ state: "recorded", operation: "record_finding" });
+			expect(storedRecordBytesFor(activeRoot, TASK)).toContain("f-omitted");
+		} finally {
+			rmSync(activeRoot, { recursive: true, force: true });
+			rmSync(emptyRoot, { recursive: true, force: true });
+		}
 	});
 
 	test("revise_intent preserves sidecar identity, passes the old token, persists success, and rolls back precommit failure", { timeout: 15000 }, async () => {
@@ -1261,7 +1297,7 @@ async function capturedToolFailure(promise: Promise<unknown>): Promise<Record<st
 			);
 			expect(JSON.parse(ready.content[0].text)).toMatchObject({
 				state: "review_ready",
-				next_action: "run review_session.create_command, await its handle, then submit_review",
+				next_action: "run review_session.run_command (or create_command then await_command), then submit_review",
 			});
 
 			// Spec branch-boundary-r2 D23: another task's sidecar is not this task's
@@ -1423,7 +1459,7 @@ async function capturedToolFailure(promise: Promise<unknown>): Promise<Record<st
 		const result = await tool.execute("advance", { task_id: TASK, action: { op: "advance_assurance" } }, undefined, (update: unknown) => updates.push(update), makeCtx(root, makeUI()));
 		const parsed = JSON.parse(result.content[0].text);
 		expect(parsed.state).toBe("review_ready");
-		expect(parsed.next_action).toBe("run review_session.create_command, await its handle, then submit_review");
+		expect(parsed.next_action).toBe("run review_session.run_command (or create_command then await_command), then submit_review");
 		expect(parsed.task_state).toMatchObject({ lifecycle: "active", artifact_state: "frozen", record_revision: expect.any(String) });
 		expect(typeof parsed.review_session.create_command).toBe("string");
 		expect(parsed).not.toHaveProperty("agent_params");

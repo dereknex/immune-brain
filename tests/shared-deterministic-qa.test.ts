@@ -353,6 +353,6 @@ describe("QA failure_kind classification and timeout recovery (S4-AC2)", () => {
 		expect(timeoutRecovery?.next_action).toContain("failure_kind: timeout");
 		expect(timeoutRecovery?.next_action).toContain("command.timeout_ms");
 		const exitRecovery = deriveAssuranceRecovery("qa-failure-kind", freshProjection, { diagnostics: [failedDiags[2]!] });
-		expect(exitRecovery?.next_action).toContain("Route foreground Executor to repair");
+		expect(exitRecovery?.next_action).toContain("Repair and verify the identified findings in the current conversation");
 	});
 });

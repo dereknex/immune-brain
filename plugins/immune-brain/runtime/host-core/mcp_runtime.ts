@@ -617,7 +617,8 @@ export function createMcpRuntime(profile: McpHostProfile, options: McpRuntimeOpt
 					}),
 				);
 			}
-			const taskId = String(args.task_id ?? "");
+			const explicitTaskId = typeof args.task_id === "string" ? args.task_id.trim() : "";
+			const taskId = explicitTaskId || (runtime.resolveActiveTaskId() ?? "");
 			if (!taskId) throw new Error("task_id is required");
 			refuseSuppliedAuthority(args);
 			// The environment version fallback is disabled on this connection:

@@ -342,6 +342,7 @@ export function classifyDirtyDiagnostic(detail: string): boolean {
 export function classifySerialHaltFromResult(
 	taskId: string,
 	result: Record<string, unknown>,
+	options: { haltOnRepairableRework?: boolean } = {},
 ): { reason: SerialInitiativeHaltReason; task_id: string; detail: string } | null {
 	const state = result.state;
 	const operation = result.operation;
@@ -350,6 +351,15 @@ export function classifySerialHaltFromResult(
 	const recoveryError = typeof result.recovery_error === "string" ? result.recovery_error : "";
 	const diag = [summary, reasonText, recoveryError].filter(Boolean).join("; ");
 	if (state === "rework") {
+		const taskState = (result.task_state && typeof result.task_state === "object"
+			? result.task_state
+			: null) as { replan_required_ids?: unknown; unresolved_user_decision_ids?: unknown } | null;
+		const hasConvergenceEscalation = Array.isArray(result.convergence) && result.convergence.length > 0;
+		const hasReplan = Array.isArray(taskState?.replan_required_ids) && taskState.replan_required_ids.length > 0;
+		const hasUserDecision = Array.isArray(taskState?.unresolved_user_decision_ids) && taskState.unresolved_user_decision_ids.length > 0;
+		if (!options.haltOnRepairableRework && !hasConvergenceEscalation && !hasReplan && !hasUserDecision) {
+			return null;
+		}
 		return {
 			reason: operation === "qa" ? "qa_failed" : "review_rework",
 			task_id: taskId,

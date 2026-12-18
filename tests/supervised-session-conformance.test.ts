@@ -315,9 +315,37 @@ describe("Supervised Session Port admission", () => {
 				rmSync(dialogDir, { recursive: true, force: true });
 			}
 
-			// Non-create verbs reject --meta-out and --await-out cleanly.
-			const bad = await runSessionCli(["observe", "h-1", "--provider", "herdr", "--meta-out", metaPath], {}, () => port);
-			expect(bad.returncode).toBe(2);
+			// Non-create/non-await verbs reject --meta-out and --await-out cleanly.
+			const badMeta = await runSessionCli(["observe", "h-1", "--provider", "herdr", "--meta-out", metaPath], {}, () => port);
+			expect(badMeta.returncode).toBe(2);
+			const badAwaitOut = await runSessionCli(["observe", "h-1", "--provider", "herdr", "--await-out", awaitPath], {}, () => port);
+			expect(badAwaitOut.returncode).toBe(2);
+
+			// Bounded `await --await-out --timeout-ms` enriches timeout state from observeState without overwriting the 0B wait marker, then writes atomically on terminal transition.
+			const created2 = await port.createSession(INPUT);
+			expect(created2.ok).toBe(true);
+			if (!created2.ok) throw new Error("unreachable");
+			const boundedAwaitPath = join(dir, "bounded-await.json");
+			const timedOut = await runSessionCli(
+				["await", created2.handle, "--provider", "herdr", "--timeout-ms", "15", "--await-out", boundedAwaitPath],
+				{},
+				() => port,
+			);
+			expect(timedOut.returncode).toBe(0);
+			expect(JSON.parse(timedOut.stdout)).toMatchObject({ ok: true, transition: "timeout", state: "working" });
+			expect(readFileSync(boundedAwaitPath, "utf8")).toBe("");
+
+			const finalPromise = runSessionCli(
+				["await", created2.handle, "--provider", "herdr", "--await-out", boundedAwaitPath],
+				{},
+				() => port,
+			);
+			await new Promise((resolve) => setTimeout(resolve, 15));
+			control.setState(created2.handle, "done");
+			const finalOut = await finalPromise;
+			expect(finalOut.returncode).toBe(0);
+			expect(JSON.parse(finalOut.stdout)).toMatchObject({ ok: true, transition: "changed", state: "done" });
+			expect(JSON.parse(readFileSync(boundedAwaitPath, "utf8"))).toMatchObject({ ok: true, transition: "changed", state: "done" });
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

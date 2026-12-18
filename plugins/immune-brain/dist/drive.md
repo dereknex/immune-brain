@@ -38,9 +38,12 @@ local path-scoped `imm(<slice-id>): settled delivery` commit advancing `HEAD`
 for the next Slice while running Git hooks normally, leaving unrelated staged
 and unstaged baseline files untouched (including Initiative planning drafts),
 and never pushing. Standalone single-task entries under `Git integration: manual`
-remain uncommitted by default. Serial execution halts immediately without
-enrolling downstream Slices if any Slice hits a QA failure, Review rework,
-commit hook rejection, or overlapping dirty conflicts. A Child
+remain uncommitted by default. Within an active Slice, ordinary repairable QA
+or Review rework stays in the current `/drive` loop (`resolve_findings` ->
+fresh `advance_assurance`) instead of halting the Initiative; serial execution
+halts without enrolling downstream Slices only on escalated rework
+(`convergence`, `replan_required`, or `awaiting_user`), commit hook rejection,
+or overlapping dirty conflicts. A Child
 entry verifies prerequisite settlement and integration before its single-task
 native gate; it starts no other Slice.
 
@@ -120,7 +123,7 @@ the Host's own `Explore` agent. The agent definition, not prompt text, bounds
 that role's tools. On Pi the agent configuration belongs to the Pi user and the
 read-only boundary remains prompt text; the Pi dispatch rules are unchanged.
 
-Before a child dispatch, read the [Subagent Dispatch Protocol](./docs/reference/subagent-dispatch-protocol.md#authorization-authority).
+Before a child dispatch, read the [Subagent Dispatch Protocol](./docs/reference/subagent-dispatch-protocol.md#authorization).
 Never load an internal role as a public Skill or spawn another loop process;
 The standalone `fix-pr`
 is a host-native repair entry, never dispatched as the Loop role. Internal
@@ -168,7 +171,12 @@ A Slice ends at its own terminal proof.
    a 0-byte `session-await.json`, and awaits completion in one command), or fall
    back to `create_command` (which prints JSON carrying `handle`) followed by
    `await_command` to wait once for the reviewer to write its strict JSON
-   verdict to `output_path` in the session's ignored result slot. When
+   verdict to `output_path` in the session's ignored result slot (`await_command`
+   writes `session-await.json` atomically via `--await-out` and accepts optional
+   `--timeout-ms`; a bounded timeout returning `transition: "timeout"` with
+   `state: "working"` means the reviewer is still running normally — keep
+   awaiting the same handle rather than counting it as a repeated failure or
+   stopping early). When
    `entry_submitted: false` is reported, a startup dialog (such as workspace
    trust) held the entry back: relay it to the user, send nothing into the tab,
    and after they answered run `resume_command` with that handle once, then
@@ -332,8 +340,14 @@ is recorded as a separate follow-up rather than resolved here.
   Cancellation is not task termination. A busy invocation must finish or be
   cancelled through existing Host controls before requesting stop; never clear
   claims manually or use this operation to force-kill QA.
+- After interruption or pause on an already-bound run, an explicit user
+  continuation reply in the same session (such as "继续" / "continue") resumes
+  the bound run via `status` without re-invoking `/drive`; ordinary input when
+  no run is bound still never creates a Managed binding.
 - After interruption, run only the pending obligation.
-  Own-claim technical rework goes to foreground Executor, not user authorization.
+  Own-claim technical rework is repaired directly in the current conversation
+  (only dispatch a child agent when bounded multi-domain work warrants it), not
+  sent to user authorization.
   Repair and verify the cause, then dispose each identified finding explicitly by
   `resolve_finding` or evidence-bound `refute_finding`. Local green cannot close
   findings or settle the task; obtain fresh Kernel QA and required Review.

@@ -303,9 +303,9 @@ export default function (
 		promptSnippet: "Kernel canary: record facts, run foreground QA, then submit one structured Review verdict without polling.",
 		promptGuidelines: [
 			"Only the exact enrolled canary task is routable; verify the active backend claim first via status.",
-			"After implementation and focused verification, freeze the artifacts, call advance_assurance, and consume its direct terminal result; do not poll or create a detached job.",
-			"When advance_assurance returns review_ready, invoke the foreground Agent from agent_params once, then call submit_review: omit the verdict to apply the observed reviewer result, or relay its structured verdict exactly.",
-			"When submit_review returns verification_ready with a verification_session, run its create and await commands once from your own shell, then call submit_verification without a result; otherwise invoke its exact foreground Agent once, then call submit_verification; omit the result to apply the Host-observed receipt.",
+			"After implementation and focused verification, stage the scoped changes, call advance_assurance (which freezes artifacts automatically), and consume its direct terminal result; do not poll or create a detached job.",
+			"When advance_assurance returns review_ready with a review_session, run its run_command once from your own shell (or create_command + await_command when resuming an existing handle), then call submit_review without a verdict to apply the receipt.",
+			"When submit_review returns verification_ready with a verification_session, run its run_command once from your own shell (or create_command + await_command), then call submit_verification without a result; otherwise invoke its exact foreground Agent once, then call submit_verification.",
 			"For a complete breaking revision, call approve_breaking_intent_revision with the complete next_intent directly; do not ask for chat pre-confirmation because the host opens the single native confirmation before applying it.",
 			"For a proven stale authority claim, call repair_authority_state directly; the Kernel revalidates and removes only the redundant claim without user interaction.",
 			"After awaiting_user, call request_authorization directly so the host opens the single native confirmation; do not ask for chat pre-confirmation or ask the user to copy or report a command.",
@@ -326,7 +326,6 @@ export default function (
 				Type.Object({ op: Type.Literal("request_authorization"), record_revision: Type.Optional(Type.String()) }),
 				Type.Object({ op: Type.Literal("request_stop"), record_revision: Type.Optional(Type.String()) }),
 				Type.Object({ op: Type.Literal("repair_authority_state") }),
-				Type.Object({ op: Type.Literal("freeze_artifacts") }),
 				Type.Object({
 					op: Type.Literal("record_finding"),
 					finding: Type.Object({
@@ -632,6 +631,9 @@ export default function (
 						native?.recoveryAction ?? "resolve the reported condition, then enroll again",
 					);
 				}
+			}
+			if (!taskId && action.op !== "enroll") {
+				taskId = runtime.resolveActiveTaskId() ?? "";
 			}
 			if (!taskId) {
 				return failCanaryTool("", action.op, "blocked", "task_id_required", "task_id is required for this operation", "provide task_id and retry");

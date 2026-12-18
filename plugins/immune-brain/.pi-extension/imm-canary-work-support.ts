@@ -262,10 +262,10 @@ export function nextActionForAssuranceResult(result: Record<string, unknown>, ta
 	if (taskState.lifecycle === "done" || taskState.lifecycle === "stopped") return "none";
 	switch (result.state) {
 		case "review_ready": return typeof (result as { review_session?: unknown }).review_session === "object"
-			? "run review_session.create_command, await its handle, then submit_review"
+			? "run review_session.run_command (or create_command then await_command), then submit_review"
 			: "invoke the foreground reviewer and submit its verdict";
 		case "verification_ready": return typeof (result as { verification_session?: unknown }).verification_session === "object"
-			? "run verification_session.create_command, await its handle, then submit_verification"
+			? "run verification_session.run_command (or create_command then await_command), then submit_verification"
 			: "invoke the reserved foreground verifier and submit_verification";
 		case "awaiting_user": return "request_authorization";
 		case "applied": return taskState.completion_ready ? "complete task" : taskState.next_obligation;

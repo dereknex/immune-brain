@@ -174,4 +174,59 @@ describe("tri-host drive mirror & contract alignment (S4-A1)", () => {
     expect(detectBaselineDriftOrStaleDrive(copies, "a result without `stop_command` is a failure")).toContain("unconditional_manual_stop")
     expect(detectBaselineDriftOrStaleDrive(copies, "a `critical` Slice (which requires an explicit single-task human turn)")).toContain("stale_critical_slice_halt")
   })
+
+  it("resolves every relative markdown heading anchor across packaged skills and dist contracts", () => {
+    const headingSlug = (title: string): string =>
+      title
+        .trim()
+        .toLowerCase()
+        .replace(/[`*~]/g, "")
+        .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+        .replace(/\s+/g, "-")
+        .replace(/-+/g, "-")
+
+    const headingSlugs = (markdown: string): Set<string> => {
+      const slugs = new Set<string>()
+      const counts = new Map<string, number>()
+      let inFence = false
+      for (const line of markdown.split(/\r?\n/)) {
+        if (/^\s*(`{3,}|~{3,})/.test(line)) { inFence = !inFence; continue }
+        if (inFence) continue
+        const m = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line)
+        if (!m) continue
+        const base = headingSlug(m[1]!)
+        const n = counts.get(base) ?? 0
+        counts.set(base, n + 1)
+        slugs.add(n === 0 ? base : `${base}-${n}`)
+      }
+      return slugs
+    }
+
+    const broken: string[] = []
+    const files = [
+      ...listFiles(resolve(REPO_ROOT, "plugins/immune-brain/skills")),
+      ...listFiles(resolve(REPO_ROOT, "plugins/immune-brain/dist")),
+    ].filter((abs) => abs.endsWith(".md"))
+
+    for (const file of files) {
+      const text = read(file)
+      for (const match of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+        const target = match[1] ?? ""
+        if (/^(https?:|mailto:|data:)/i.test(target)) continue
+        const hashIdx = target.indexOf("#")
+        if (hashIdx === -1) continue
+        const relFile = target.slice(0, hashIdx)
+        const anchor = target.slice(hashIdx + 1)
+        const dest = relFile ? resolve(dirname(file), relFile) : file
+        if (!existsSync(dest)) {
+          broken.push(`${relative(REPO_ROOT, file)} -> ${target} (missing file)`)
+          continue
+        }
+        if (!headingSlugs(read(dest)).has(anchor)) {
+          broken.push(`${relative(REPO_ROOT, file)} -> ${target} (missing #${anchor})`)
+        }
+      }
+    }
+    expect(broken).toEqual([])
+  })
 })

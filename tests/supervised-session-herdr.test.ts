@@ -442,7 +442,7 @@ describe("imm-session CLI", () => {
 		const observed = run(["observe", handle, "--provider", "herdr"]);
 		expect(JSON.parse(observed.stdout)).toEqual({ ok: true, state: "working", provenance: "detected" });
 		const waited = run(["await", handle, "--provider", "herdr", "--timeout-ms", "100"]);
-		expect(JSON.parse(waited.stdout)).toEqual({ ok: true, transition: "timeout", state: "unknown", provenance: "none" });
+		expect(JSON.parse(waited.stdout)).toEqual({ ok: true, transition: "timeout", state: "working", provenance: "detected" });
 	});
 });
 

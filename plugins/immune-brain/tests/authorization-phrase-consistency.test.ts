@@ -9,7 +9,7 @@ const CANONICAL_PHRASE =
 const RETIRED_PHRASE =
   "This session authorizes Immune-Brain to auto-use bounded read-only subagents/parallel probes when the mode is auto and boundaries are clear."
 const AUTHORITY = "dist/docs/reference/subagent-dispatch-protocol.md"
-const AUTHORITY_LINK = "subagent-dispatch-protocol.md#authorization-authority"
+const AUTHORITY_LINK = "subagent-dispatch-protocol.md#authorization"
 
 const DISPATCH_HOSTS = [
   "dist/drive.md",
