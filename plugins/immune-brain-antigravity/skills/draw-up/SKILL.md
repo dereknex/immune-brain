@@ -50,7 +50,9 @@ own routes instead of these stages.
 A Spec with external input declares its threat model and supported environment,
 acceptance enumerates concrete negative cases rather than absolute
 any-malformed-input clauses, and descriptors name focused test files, never whole
-suites.
+suites. For effective `critical`-risk tasks only, each `acceptance[].assertion`
+also states one `Does not check:` line naming the concrete risk dimension its
+descriptor leaves unexercised.
 
 Every request stops after candidate TaskIntent validation, plus Spec validation when the work is complex; Plan-only requests stop there too. The Planner
 never invokes the current Host's native Enrollment gate, even when the request also asks for

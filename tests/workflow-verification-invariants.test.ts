@@ -19,6 +19,18 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+	parseProjectTaskIntent,
+	parseTaskIntentV1,
+} from "../plugins/immune-brain/runtime/kernel/intent";
+import {
+	canonicalDescriptorBytes,
+	parseVerificationDescriptor,
+} from "../plugins/immune-brain/runtime/verification_descriptor";
+import {
+	buildReviewBrief,
+	type SnapshotDescriptor,
+} from "../plugins/immune-brain/runtime/assurance/coordinator_support";
 
 const ROOT = join(__dirname, "..");
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
@@ -363,5 +375,118 @@ describe("S4 verification by invariant and environment", () => {
 		// This Slice adds no second parser, scheduler, or verifier engine.
 		expect(parser).not.toContain("invariant_class");
 		expect(PLANNER).not.toContain("invariant_class");
+	});
+
+	test("critical-risk non-coverage rides in acceptance[].assertion through strict parsing into the Review brief without reviewer-prompt or schema bloat (#600)", () => {
+		const baseDescriptor = canonicalDescriptorBytes(
+			parseVerificationDescriptor(
+				JSON.stringify({
+					contract: "assurance_kernel/verification_descriptor/v2",
+					command: {
+						executable: "bun",
+						argv: ["test", "tests/workflow-verification-invariants.test.ts"],
+						cwd: ".",
+						timeout_ms: 30_000,
+						max_output_bytes: 65_536,
+					},
+					environment: { prepare: null, writable_paths: [] },
+				}),
+			),
+		);
+		const assertion =
+			"Strict parsing rejects unknown fields. Does not check: concurrent writers or mid-migration crash rollback.";
+		const candidate = {
+			contract: "assurance_kernel/task_intent/v1",
+			task_id: "critical-non-coverage-probe",
+			goal: "verify critical-risk non-coverage carrier",
+			acceptance: [{ id: "AC1", assertion, verification: baseDescriptor }],
+			scope_hint: ["plugins/immune-brain/runtime/kernel/intent.ts"],
+			risk: "routine",
+			revision: 1,
+			owner: "user",
+		};
+
+		// Positive + risk-floor escalation: inner-ring path raises routine -> critical.
+		const escalated = parseProjectTaskIntent(ROOT, candidate);
+		expect(escalated.risk).toBe("critical");
+		const parsed = parseTaskIntentV1({ ...candidate, risk: "critical" });
+		expect(parsed.acceptance[0]?.assertion).toContain(
+			"Does not check: concurrent writers or mid-migration crash rollback.",
+		);
+
+		const snapshot: SnapshotDescriptor = {
+			contract: "assurance_kernel/assurance_snapshot/v2",
+			task_id: escalated.task_id,
+			run_id: "run-1",
+			role: "review",
+			record_revision: "1",
+			workspace_revision: "rev-1",
+			intent_revision: escalated.revision,
+			intent_content_hash: `sha256:${"0".repeat(64)}`,
+			diff_hash: `sha256:${"1".repeat(64)}`,
+			lifecycle: "active",
+			artifact_state: "frozen",
+			risk: escalated.risk,
+			fresh_acceptance_ids: ["AC1"],
+			missing_acceptance_ids: [],
+			stale_attestation_ids: [],
+			acceptance: escalated.acceptance,
+			dirty_files: ["plugins/immune-brain/runtime/kernel/intent.ts"],
+			review_revision: {
+				contract: "assurance_kernel/review_revision_identity/v2",
+				base_head: "a".repeat(40),
+				review_commit: "b".repeat(40),
+			},
+			root: ROOT,
+		};
+		const brief = buildReviewBrief(snapshot, {
+			beyond_estimate: [],
+			outside_routine_allowlist: [],
+			outcomes: { AC1: { status: "passed", summary: "ok" } },
+		});
+		expect(brief).toContain(
+			"Acceptance assertions:\n- AC1: Strict parsing rejects unknown fields. Does not check: concurrent writers or mid-migration crash rollback.",
+		);
+
+		// Negative schema boundary: unknown fields stay rejected on both schemas.
+		expect(() =>
+			parseTaskIntentV1({
+				...candidate,
+				risk: "critical",
+				acceptance: [
+					{
+						id: "AC1",
+						assertion,
+						verification: baseDescriptor,
+						does_not_check: "concurrent writers",
+					},
+				],
+			}),
+		).toThrow("unknown field: intent.acceptance[0].does_not_check");
+		expect(() =>
+			parseVerificationDescriptor(
+				JSON.stringify({
+					contract: "assurance_kernel/verification_descriptor/v2",
+					command: {
+						executable: "bun",
+						argv: ["test", "tests/workflow-verification-invariants.test.ts"],
+						cwd: ".",
+						timeout_ms: 30_000,
+						max_output_bytes: 65_536,
+					},
+					environment: { prepare: null, writable_paths: [] },
+					non_coverage: "concurrent writers",
+				}),
+			),
+		).toThrow("verification descriptor has an unknown field");
+
+		// Out-of-scope / boundary guard (#600): reviewer prompts stay untouched,
+		// and Antigravity draw-up copies stay byte-equal to their sources.
+		expect(REVIEW).not.toContain("Does not check:");
+		expect(read("plugins/immune-brain/runtime/prompts/authority-review.md")).not.toContain("Does not check:");
+		expect(read("plugins/immune-brain-antigravity/dist/draw-up.md")).toBe(PLANNER);
+		expect(read("plugins/immune-brain-antigravity/skills/draw-up/SKILL.md")).toBe(
+			read("plugins/immune-brain/skills/draw-up/SKILL.md"),
+		);
 	});
 });

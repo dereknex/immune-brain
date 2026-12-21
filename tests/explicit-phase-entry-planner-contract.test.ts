@@ -105,6 +105,23 @@ describe("explicit phase entry: Planner and Brainstorm never route to Enrollment
 		expect(loader).toContain("descriptors name focused test files, never whole suites");
 	});
 
+	test("Planner requires critical-risk non-coverage in acceptance assertions (#600)", () => {
+		const planner = read("dist/draw-up.md");
+		const discipline = section(planner, "### Verification Descriptor Discipline");
+		expect(discipline).toContain("**Critical-risk non-coverage.**");
+		expect(discipline).toContain("effective `critical`-risk TaskIntent");
+		expect(discipline).toContain("each acceptance states one `Does not check:` line in `acceptance[].assertion`");
+		expect(discipline).toContain("Does not check: concurrent writers or mid-migration crash rollback");
+		expect(discipline).toContain("`routine` and `material` acceptances omit this line");
+		expect(discipline).toContain("candidates authored before this rule carry no defect for lacking one");
+
+		const flags = section(planner, "## Red Flags");
+		expect(flags).toContain("An effective `critical`-risk acceptance omits its `Does not check:` blind-spot line in `acceptance[].assertion`");
+
+		const loader = flat("skills/draw-up/SKILL.md");
+		expect(loader).toContain("For effective `critical`-risk tasks only, each `acceptance[].assertion` also states one `Does not check:` line");
+	});
+
 	test("every BASELINE copy assigns routine Enrollment to drive and keeps the Plan-only stop", () => {
 		for (const rel of BASELINE_COPIES) {
 			const text = flat(rel);
