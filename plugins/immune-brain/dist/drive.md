@@ -156,7 +156,14 @@ A Slice ends at its own terminal proof.
    authority. Enrollment stages only the task's TaskIntent and bound Spec;
    nothing commits them, so never stage or commit those paths by hand
    and never ask the user to. Complete the [Executor Delivery Evidence](role-prompts/executor.md#delivery-evidence)
-   table for rework only; a first delivery needs no table.
+   table for rework only; a first delivery needs no table. At settlement, record
+   the Executor's [Settlement Disclosure](role-prompts/executor.md#settlement-disclosure)
+   (3–5 decisions made and assumptions relied on: defaults chosen, out-of-scope
+   trade-offs, and requirement reinterpretations when two requirements
+   conflicted) into the settlement record alongside QA evidence — not into the
+   transient completion output — so the reviewer reads a ready-made list instead
+   of reverse-engineering the diff. This disclosure is durable evidence, never a
+   machine gate, quiz, or confirmation step.
    Executor checks are diagnostic evidence, not a QA or Review approval.
 2. Call `advance_assurance` in the foreground and consume its direct terminal
    result. The Kernel freezes the artifacts itself before QA: it binds Git
@@ -376,6 +383,14 @@ is recorded as a separate follow-up rather than resolved here.
 - Missing tools, credentials, invalid projections, or repeated unchanged failures
   stop with a concrete cause. Cancellation performs no decision write and is not
   task termination. Explicit task stop uses its native authority gate.
+- Executor decisions and assumptions at settlement: record 3–5 concise items
+  (defaults chosen, out-of-scope trade-offs, and reinterpretations when two
+  requirements conflicted) in the durable settlement record alongside QA
+  evidence rather than in the transient completion output alone (see
+  [Settlement Disclosure](role-prompts/executor.md#settlement-disclosure)), so
+  reviewers read the list directly instead of reverse-engineering the diff.
+  This disclosure is evidence only — it adds no machine gate, quiz,
+  confirmation step, acceptance change, or reviewer-side disclosure rule.
 
 ## Review and Learning
 
@@ -497,6 +512,12 @@ no manual scenario.
 Append a history digest to the exit summary: the TaskRecord `history[]`
 action-and-reason entries, condensed, so the completed work is traceable to the
 recorded actions that produced it.
+
+Keep the Executor's 3–5 decisions and assumptions (defaults chosen,
+out-of-scope trade-offs, and conflicting-requirement reinterpretations) in the
+durable settlement record alongside QA evidence rather than only in this
+transient completion output; it is recorded as evidence only, with no machine
+gate, quiz, or confirmation step.
 
 When a task settles `done` (`completion_ready: true`, `claim: null`) on a
 non-default branch (neither `main`, `master`, nor detached `HEAD`) with pending

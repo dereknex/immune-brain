@@ -97,6 +97,22 @@ never append a single input case to an acceptance assertion to close a finding;
 acceptance states principles, tests enumerate cases. Route to `draw-up` only
 when the goal, bound Spec design, or a user-visible commitment must change.
 
+### Settlement Disclosure
+
+At settlement, list the decisions you made and the assumptions you relied on
+(3–5 concise items) into the **settlement record** alongside the QA evidence —
+not only into the transient completion output — so the reviewer can read a
+ready-made list instead of reverse-engineering the diff. Cover:
+
+- defaults chosen where the acceptance or Spec did not pin one,
+- out-of-scope trade-offs (what was deliberately left out of scope and why), and
+- any requirement reinterpretation made when two requirements conflicted.
+
+This disclosure applies to every settlement (unlike the rework-only Delivery
+Evidence table above). It is durable evidence, not a machine gate, quiz, or
+confirmation step, and requires no change to acceptance or `draw-up` descriptor
+discipline.
+
 ## Code Quality Guard
 
 Before handoff, check the implementation for real implementation rather than
