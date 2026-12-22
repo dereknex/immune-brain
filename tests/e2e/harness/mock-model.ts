@@ -101,6 +101,33 @@ const walk = (value: any, path: string): unknown => path.split(".").filter(Boole
 
 export class TemplateError extends Error {}
 
+/** Finds and parses the first balanced JSON object inside `raw`, ignoring surrounding text such as host reminders. */
+function parseEmbeddedJsonObject(raw: string): unknown {
+	for (let start = raw.indexOf("{"); start !== -1; start = raw.indexOf("{", start + 1)) {
+		let depth = 0;
+		let inString = false;
+		let escaped = false;
+		for (let i = start; i < raw.length; i++) {
+			const ch = raw[i];
+			if (inString) {
+				if (escaped) escaped = false;
+				else if (ch === "\\") escaped = true;
+				else if (ch === "\"") inString = false;
+			} else if (ch === "\"") {
+				inString = true;
+			} else if (ch === "{") {
+				depth++;
+			} else if (ch === "}") {
+				depth--;
+				if (depth === 0) {
+					try { return JSON.parse(raw.slice(start, i + 1)); } catch { break; }
+				}
+			}
+		}
+	}
+	return undefined;
+}
+
 /**
  * Fills `{{<source>|<op>}}` placeholders in a cassette string from what the Host has already
  * seen: source `prompt` is the first user message, `result:<tool_use id>` that tool's result text;
@@ -119,8 +146,8 @@ export function fillTemplate(text: string, messages: Message[] = []): string {
 			return match[1] ?? match[0];
 		}
 		if (op.startsWith("json:")) {
-			let parsed: unknown;
-			try { parsed = JSON.parse(raw.slice(raw.indexOf("{"))); } catch { throw new TemplateError(`${whole}: ${source} is not JSON`); }
+			const parsed = parseEmbeddedJsonObject(raw);
+			if (parsed === undefined) throw new TemplateError(`${whole}: ${source} is not JSON`);
 			const found = walk(parsed, op.slice(5));
 			if (found === undefined) throw new TemplateError(`${whole}: path not found in ${source}`);
 			return typeof found === "string" ? found : JSON.stringify(found);
