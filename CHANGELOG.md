@@ -1,5 +1,11 @@
 # Changelog
 
+## 13.1.2
+
+### Patch Changes
+
+- [`60a5eb3`](https://github.com/dereknex/immune-brain/commit/60a5eb3b59bc7ca33bff5731deec37e50d062b21) - Require effective `critical`-risk TaskIntent acceptances to state one `Does not check:` blind-spot line in `acceptance[].assertion` under `draw-up` Verification Descriptor Discipline (#600).
+
 ## 13.1.1
 
 ### Patch Changes
