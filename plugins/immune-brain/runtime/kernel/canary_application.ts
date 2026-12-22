@@ -27,7 +27,7 @@ import {
 } from "./backend_claim";
 import { canonicalIntentHash } from "./intent";
 import { assertValidSpecBinding, boundSpecPath, readBoundActiveSpec } from "./spec_binding";
-import { parseTaskRecord } from "./validation";
+import { KernelInvariantError, normalizeSettlementDisclosure, parseTaskRecord } from "./validation";
 import type { TaskIntentIdentityToken } from "./intent_token_registry";
 import {
 	commitDrainLocked,
@@ -39,7 +39,6 @@ import {
 	revisionForContent,
 	withKernelStoreLock,
 } from "./storage";
-import { KernelInvariantError } from "./validation";
 import { REVIEW_REVISION_IDENTITY_CONTRACT_V1 } from "./types";
 import type {
 	ReviewRevisionIdentity,
@@ -60,7 +59,7 @@ export type CanaryOperation =
 	| { op: "record_review_incomplete"; actor_id: string; snapshot: { record_revision: string; workspace_revision: string; intent_content_hash: string; diff_hash: string }; turn_budget: number; inspected_paths: string[]; reason: string; review_contract_hash?: string; review_observation?: ReviewObservationFacts }
 	| { op: "record_verification"; capability: object; verification: ReviewVerificationHistoryV1; actor_id: string }
 	| { op: "record_review_verifier_dispute"; capability: object; dispute: ReviewVerifierDisputeV1; verification?: ReviewVerificationHistoryV1; actor_id: string }
-	| { op: "freeze_artifacts"; actor_id: string }
+	| { op: "freeze_artifacts"; actor_id: string; settlement_disclosure?: string[] }
 	| { op: "record_finding"; finding: Omit<TaskFinding, "status" | "source" | "review_round">; actor_id: string }
 	| { op: "resolve_finding"; finding_id: string; actor_id: string }
 	| { op: "refute_finding"; finding_id: string; attestation_id: string; actor_id: string }
@@ -292,9 +291,52 @@ export function createCanaryApplication(
 			if (!current.record)
 				throw new KernelInvariantError([`task ${input.task_id} has no TaskRecord v3`]);
 			assertValidSpecBinding(current.record.intent_snapshot);
+			const rawDisclosure = input.operation.op === "freeze_artifacts" ? input.operation.settlement_disclosure : undefined;
+			const disclosure = rawDisclosure !== undefined ? normalizeSettlementDisclosure(rawDisclosure) : undefined;
 			const workspace = readWorkspaceStateRaw(input.root);
-			if (current.record.artifact_state === "frozen")
-				return { revision: current.revision, record: current.record, workspace };
+			if (current.record.artifact_state === "frozen") {
+				if (
+					disclosure === undefined ||
+					JSON.stringify(current.record.settlement_disclosure ?? null) === JSON.stringify(disclosure)
+				) {
+					return { revision: current.revision, record: current.record, workspace };
+				}
+				if (current.record.lifecycle !== "active")
+					throw new KernelInvariantError([`settlement disclosure requires active lifecycle, got ${current.record.lifecycle}`]);
+				if (workspace.state.current_working !== input.task_id)
+					throw new KernelInvariantError([`workspace is not owned by task ${input.task_id}`]);
+				const at = input.now ?? new Date().toISOString();
+				const baseId = `record_settlement_disclosure:${input.task_id}:${at}`;
+				let id = baseId;
+				let suffix = 2;
+				while (current.record.history.some((entry) => entry.id === id)) {
+					id = `${baseId}:${suffix}`;
+					suffix += 1;
+				}
+				const nextRecord = parseTaskRecord({
+					...current.record,
+					settlement_disclosure: disclosure,
+					history: [
+						...current.record.history,
+						{
+							id,
+							at,
+							type: "record_settlement_disclosure",
+							from_state: "active:frozen",
+							to_state: "active:frozen",
+							reason: "Executor settlement disclosure recorded",
+						},
+					],
+				});
+				return commitTaskRecordLocked(
+					input.root,
+					input.task_id,
+					current.revision,
+					nextRecord,
+					workspace.revision,
+					workspace.state,
+				);
+			}
 			if (current.record.lifecycle !== "active")
 				throw new KernelInvariantError([`artifact freeze requires active lifecycle, got ${current.record.lifecycle}`]);
 			if (workspace.state.current_working !== input.task_id)
@@ -320,6 +362,7 @@ export function createCanaryApplication(
 			const at = input.now ?? new Date().toISOString();
 			const nextRecord = parseTaskRecord({
 				...current.record,
+				...(disclosure !== undefined ? { settlement_disclosure: disclosure } : {}),
 				intent_ref: { ...current.record.intent_ref, path: transition.next_intent_path },
 				artifact_state: transition.next_artifact_state,
 				history: [

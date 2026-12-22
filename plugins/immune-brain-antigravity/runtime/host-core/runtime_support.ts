@@ -71,7 +71,7 @@ export function readTaskIntentForRecord(root: string, taskId: string) {
 export async function executeOrdinaryKernelOperation(input: {
 	root: string;
 	taskId: string;
-	operation: { op: string; actor_id: string; next_intent?: unknown; finding_id?: string; attestation_id?: string };
+	operation: { op: string; actor_id: string; settlement_disclosure?: string[]; next_intent?: unknown; finding_id?: string; attestation_id?: string };
 	app: CanaryApplication;
 	readIntent?: (root: string, taskId: string) => ReturnType<typeof readTaskIntent>;
 }) {

@@ -492,13 +492,13 @@ export class HostRuntime extends HostRuntimeBase {
 		}
 	}
 
-	async advance(taskId: string, signal?: AbortSignal, _meta?: ToolMeta) {
+	async advance(taskId: string, signal?: AbortSignal, _meta?: ToolMeta, settlementDisclosure?: readonly string[]) {
 		this.reconcileWorkspaceReviewRefs();
 		const serialAuthorized = this.isSerialAuthorizedSlice(taskId);
 		const settled = withSettleCommit(
 			this.cwd,
 			taskId,
-			await this.withTerminalTracker(taskId, await this.coordinator.advance(taskId, { cwd: this.cwd }, signal)),
+			await this.withTerminalTracker(taskId, await this.coordinator.advance(taskId, { cwd: this.cwd }, signal, undefined, settlementDisclosure)),
 			{ signal, sequentialInitiativeAuthorized: serialAuthorized },
 		);
 		return this.observeSerialSliceResult(taskId, settled);

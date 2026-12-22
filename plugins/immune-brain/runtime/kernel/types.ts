@@ -356,6 +356,11 @@ export interface TaskRecordV4 extends Omit<TaskRecordV3, "contract"> {
 	 * unattended sources existed stays byte-identical.
 	 */
 	confirmation_source?: V4RecordedEnrollmentConfirmationSource;
+	/**
+	 * Optional Executor settlement disclosure (#601): 3-5 concise decisions and
+	 * assumptions persisted alongside QA evidence for Review and audit.
+	 */
+	settlement_disclosure?: string[];
 }
 
 /**

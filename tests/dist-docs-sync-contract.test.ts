@@ -233,3 +233,70 @@ describe("tri-host drive mirror & contract alignment (S4-A1)", () => {
     expect(broken).toEqual([])
   })
 })
+
+describe("executor settlement disclosure contract (#601)", () => {
+  const flat = (rel: string) => read(resolve(REPO_ROOT, rel)).replace(/\s+/g, " ")
+  const section = (text: string, heading: string) => {
+    const start = text.indexOf(heading)
+    expect(start, heading).toBeGreaterThanOrEqual(0)
+    const next = text.indexOf("\n## ", start + heading.length)
+    return (next === -1 ? text.slice(start) : text.slice(start, next)).replace(/\s+/g, " ")
+  }
+
+  it("requires the Executor to disclose 3-5 decisions and assumptions via advance_assurance into the settlement record", () => {
+    const source = read(resolve(REPO_ROOT, "plugins/immune-brain/runtime/prompts/executor.md"))
+    const packaged = read(resolve(REPO_ROOT, "plugins/immune-brain/dist/role-prompts/executor.md"))
+    const agSource = read(resolve(REPO_ROOT, "plugins/immune-brain-antigravity/runtime/prompts/executor.md"))
+    const agPackaged = read(resolve(REPO_ROOT, "plugins/immune-brain-antigravity/dist/role-prompts/executor.md"))
+    expect(packaged).toBe(source)
+    expect(agSource).toBe(source)
+    expect(agPackaged).toBe(source)
+
+    const text = source.replace(/\s+/g, " ")
+    for (const phrase of [
+      "### Settlement Disclosure",
+      "3–5",
+      "optional `settlement_disclosure` array on `advance_assurance`",
+      "defaults chosen",
+      "out-of-scope trade-offs",
+      "requirement reinterpretation",
+      "not a machine gate, quiz, or confirmation step",
+      "not an Executor authority write",
+    ]) {
+      expect(text).toContain(phrase)
+    }
+    expect(text).toMatch(/durable `TaskRecord` \*\*settlement record\*\* alongside the QA evidence and forwards them to the Review brief — not into the transient completion output/)
+  })
+
+  it("wires the executable settlement disclosure channel consistently into drive.md and its Antigravity mirror", () => {
+    const drive = read(resolve(REPO_ROOT, "plugins/immune-brain/dist/drive.md"))
+    const agDrive = read(resolve(REPO_ROOT, "plugins/immune-brain-antigravity/dist/drive.md"))
+    expect(agDrive).toBe(drive)
+    expect(drive).toContain("role-prompts/executor.md#settlement-disclosure")
+
+    const loop = section(drive, "## Execution Loop")
+    expect(loop).toContain("role-prompts/executor.md#settlement-disclosure")
+    expect(loop).toMatch(/via `advance_assurance`'s optional `settlement_disclosure` parameter so the Kernel persists it in the durable `TaskRecord` settlement record alongside QA evidence and forwards it to Review — not into the transient completion output/)
+    expect(loop).toContain("never a machine gate, quiz, or confirmation step")
+
+    const decisions = section(drive, "## Decisions and Recovery")
+    expect(decisions).toContain("role-prompts/executor.md#settlement-disclosure")
+    expect(decisions).toMatch(/via `advance_assurance`'s optional `settlement_disclosure` parameter so the Kernel persists them in the durable `TaskRecord` settlement record alongside QA evidence and forwards them to Review — not into the transient completion output/)
+    expect(decisions).toContain("no machine gate, quiz, confirmation step")
+
+    const observable = section(drive, "## Observable Output")
+    expect(observable).toContain("3–5 decisions and assumptions")
+    expect(observable).toMatch(/via `advance_assurance`'s optional `settlement_disclosure` parameter into the durable `TaskRecord` settlement record alongside QA evidence \(and forwarded to Review\) — not into this transient completion output/)
+    expect(observable).toContain("no machine gate, quiz, or confirmation step")
+  })
+
+  it("keeps draw-up descriptor discipline and code-review prompt out of scope", () => {
+    const drawUp = read(resolve(REPO_ROOT, "plugins/immune-brain/dist/draw-up.md"))
+    const descriptorStart = drawUp.indexOf("### Verification Descriptor Discipline")
+    expect(descriptorStart).toBeGreaterThanOrEqual(0)
+    const descriptorNext = drawUp.indexOf("\n## ", descriptorStart + 1)
+    const descriptorSection = drawUp.slice(descriptorStart, descriptorNext === -1 ? undefined : descriptorNext)
+    expect(descriptorSection).not.toContain("Settlement Disclosure")
+    expect(flat("plugins/immune-brain/runtime/prompts/code-review.md")).not.toContain("Settlement Disclosure")
+  })
+})

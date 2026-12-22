@@ -15,6 +15,7 @@ import { NativeAuthorityError } from "../runtime/host-core/interaction";
 import { readBackendClaim } from "../runtime/kernel/backend_claim";
 import { RISK_FLOOR_DECLARATION_PATH } from "../runtime/kernel/risk_floor";
 import { readTaskRecordRaw, withKernelStoreLockForTask } from "../runtime/kernel/storage";
+import { normalizeSettlementDisclosure } from "../runtime/kernel/validation";
 import {
 	detectBlockedPushCommand,
 	detectSelfGrantCommand,
@@ -319,7 +320,10 @@ export default function (
 					initiative_slug: Type.Optional(Type.String()),
 					intent: Type.Optional(Type.Unknown()),
 				}),
-				Type.Object({ op: Type.Literal("advance_assurance") }),
+				Type.Object({
+					op: Type.Literal("advance_assurance"),
+					settlement_disclosure: Type.Optional(Type.Array(Type.String())),
+				}),
 				Type.Object({ op: Type.Literal("submit_review"), verdict: Type.Optional(Type.Unknown()) }),
 				Type.Object({ op: Type.Literal("submit_verification"), result: Type.Optional(Type.String()) }),
 				// record_revision: an optional TaskRecord revision; a record that moved since is refused as stale.
@@ -354,7 +358,7 @@ export default function (
 			]),
 		}),
 		prepareArguments: prepareActionArgs,
-		execute: async (toolCallId: string, params: { task_id?: string; action: { op: string; initiative_slug?: string; intent?: unknown; verdict?: unknown; result?: string } }, signal: AbortSignal | undefined, onUpdate: ((update: ReturnType<typeof toolResult>) => void) | undefined, ctx: ExtensionContext) => {
+		execute: async (toolCallId: string, params: { task_id?: string; action: { op: string; initiative_slug?: string; intent?: unknown; verdict?: unknown; result?: string; settlement_disclosure?: unknown } }, signal: AbortSignal | undefined, onUpdate: ((update: ReturnType<typeof toolResult>) => void) | undefined, ctx: ExtensionContext) => {
 			const { action } = params;
 			const rawTaskId = typeof params.task_id === "string" ? params.task_id.trim() : "";
 			railContext = ctx;
@@ -869,10 +873,13 @@ export default function (
 				let result: unknown;
 				try {
 					if (action.op === "advance_assurance") {
+						const settlementDisclosure = action.settlement_disclosure !== undefined
+							? normalizeSettlementDisclosure(action.settlement_disclosure)
+							: undefined;
 						result = await runtime.advance(taskId, effectiveSignal, meta, (update: any) => {
 							onUpdate?.(update);
 							presentTaskRailResult(ctx, taskId, update.details as Record<string, unknown> | undefined);
-						});
+						}, settlementDisclosure);
 					} else if (action.op === "submit_review") {
 						result = await runtime.submitReview(taskId, action.verdict, meta);
 					} else if (action.op === "submit_verification") {

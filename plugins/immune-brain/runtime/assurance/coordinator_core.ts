@@ -4,6 +4,7 @@ import type { AssuranceProjectionResult } from "../kernel/assurance_projection";
 import { reviewIncompleteHistory } from "../kernel/reducer";
 import { applyScopeRiskFloor, readRiskFloor } from "../kernel/risk_floor";
 import { isLiveTaskRecordContract, type ReviewVerificationHistoryV1 } from "../kernel/types";
+import { normalizeSettlementDisclosure } from "../kernel/validation";
 import { currentReviewContractHash } from "../role_prompt_bridge";
 import { type HostReviewReservation, ReviewPreparationError } from "./host_port";
 import type { InvocationState, InvocationToken } from "./invocations";
@@ -93,7 +94,8 @@ export class AssuranceCoordinator {
 	sessionActiveValue(): boolean { return this.sessionActive; }
 	sessionGenerationValue(): number { return this.sessionGeneration; }
 
-	async advance(taskId: string, ctx: HostContext, signal?: AbortSignal, onUpdate?: (update: ForegroundToolUpdate) => void): Promise<AssuranceAdvanceResult> {
+	async advance(taskId: string, ctx: HostContext, signal?: AbortSignal, onUpdate?: (update: ForegroundToolUpdate) => void, settlementDisclosure?: readonly string[]): Promise<AssuranceAdvanceResult> {
+		const normalizedDisclosure = settlementDisclosure === undefined ? undefined : normalizeSettlementDisclosure(settlementDisclosure);
 		const checks = new Map<string, QaCheckDiagnostic>();
 		const started = performance.now();
 		const stageMs: Record<string, number> = {};
@@ -116,7 +118,7 @@ export class AssuranceCoordinator {
 						[{ ...diagnostic, stage: "prepare", outcome: "execution_metadata_limit_exceeded" }]);
 			}
 			onUpdate?.(update);
-		});
+		}, normalizedDisclosure);
 		this.recordQaAttempt(taskId, result);
 		const diagnostics = result.diagnostics ?? [...checks.values()];
 		const enriched = diagnostics.length ? { ...result, diagnostics } : result;
@@ -152,7 +154,7 @@ export class AssuranceCoordinator {
 		} catch { return { ...enriched, recovery_error: "fresh_kernel_projection_unavailable" }; }
 	}
 
-	private async advanceOnce(taskId: string, ctx: HostContext, signal?: AbortSignal, onUpdate?: (update: ForegroundToolUpdate) => void): Promise<AssuranceAdvanceResult> {
+	private async advanceOnce(taskId: string, ctx: HostContext, signal?: AbortSignal, onUpdate?: (update: ForegroundToolUpdate) => void, normalizedDisclosure?: string[]): Promise<AssuranceAdvanceResult> {
 		if (this.isInvocationOpen(taskId)) return { state: "blocked", reason: "an authority invocation is already open" };
 		const active = this.active(taskId);
 		if (active?.state === "verification_ready") {
@@ -269,13 +271,28 @@ export class AssuranceCoordinator {
 				return { state: "review_incomplete", reason: "Review coverage remained incomplete after two rounds", recovery_action: REVIEW_INCOMPLETE_RECOVERY };
 			ensureOperationLive();
 			if (parked.record?.findings.some((finding) => finding.kind === "replan_required" && finding.status === "open")) return { state: "blocked", reason: "review requires a durable replan; the task is paused for a user decision" };
-			if (projection.projection.artifact_state === "active") {
-				if (projection.projection.next_obligation !== "submit_assurance")
+			const needsDisclosureUpdate = normalizedDisclosure !== undefined
+				&& projection.projection.artifact_state === "frozen"
+				&& JSON.stringify(parked.record?.settlement_disclosure ?? null) !== JSON.stringify(normalizedDisclosure);
+			if (projection.projection.artifact_state === "active" || needsDisclosureUpdate) {
+				if (projection.projection.artifact_state === "active" && projection.projection.next_obligation !== "submit_assurance")
 					return { state: "blocked", reason: `Kernel requires ${projection.projection.next_obligation}` };
 				if (aborted()) return this.cancelled("qa", operationId, "host cancellation before artifact freeze");
-				progress("freezing_artifacts", "Freezing planning artifacts for deterministic assurance");
+				progress(
+					projection.projection.artifact_state === "active" ? "freezing_artifacts" : "recording_settlement_disclosure",
+					projection.projection.artifact_state === "active"
+						? "Freezing planning artifacts for deterministic assurance"
+						: "Recording Executor settlement disclosure on the frozen TaskRecord",
+				);
 				boundaryBaseline = projection.projection.record_revision;
-				const freeze = this.ports.applyOrdinaryOperation(ctx, { taskId, operation: { op: "freeze_artifacts", actor_id: "executor" } });
+				const freeze = this.ports.applyOrdinaryOperation(ctx, {
+					taskId,
+					operation: {
+						op: "freeze_artifacts",
+						actor_id: "executor",
+						...(normalizedDisclosure !== undefined ? { settlement_disclosure: normalizedDisclosure } : {}),
+					},
+				});
 				authorityBoundaryStarted = true;
 				await freeze;
 				ensureOperationLive();
@@ -496,7 +513,7 @@ export class AssuranceCoordinator {
 					taskId,
 					operationId,
 					root: review.snapshot.root,
-					snapshotPrompt: buildReviewBrief(review.snapshot, facts, turnBudget, counterEvidence),
+					snapshotPrompt: buildReviewBrief(review.snapshot, facts, turnBudget, counterEvidence, stored.record?.settlement_disclosure),
 					maxTurns: turnBudget,
 				});
 				ensureOperationLive();

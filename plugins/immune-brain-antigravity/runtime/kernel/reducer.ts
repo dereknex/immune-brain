@@ -122,6 +122,9 @@ function copyRecord(record: TaskRecord): TaskRecord {
 		})),
 		findings: record.findings.map((item) => ({ ...item })),
 		history: record.history.map((item) => ({ ...item })),
+		...(record.settlement_disclosure !== undefined
+			? { settlement_disclosure: [...record.settlement_disclosure] }
+			: {}),
 	};
 }
 

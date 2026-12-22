@@ -39,6 +39,7 @@ import { inspectStorageLayout, listLocalCandidateIntents, statusLayoutPreflight 
 import { writeSlotResult } from "../session_result_slot";
 import { watchBundleIdentity, type BundleIdentityWatch } from "../plugin_source_skew";
 import { parseReworkChoice, reworkExitLines, type ReworkChoice } from "../kernel/assurance_projection";
+import { normalizeSettlementDisclosure } from "../kernel/validation";
 import { markInSessionAgentHostProcess } from "../kernel/worktree_delegation";
 
 export const MCP_PROTOCOL_VERSION = "2025-06-18";
@@ -235,6 +236,15 @@ export function listMcpTools() {
 				// An optional TaskRecord revision; a record that moved since is refused as stale.
 				...(tool.name === "request_authorization" || tool.name === "approve_breaking_intent_revision" || tool.name === "stop" ? { record_revision: { type: "string" } } : {}),
 				...(tool.name === "submit_review" ? { verdict: REVIEW_VERDICT_SCHEMA } : {}),
+				...(tool.name === "advance_assurance"
+					? {
+							settlement_disclosure: {
+								type: "array",
+								items: { type: "string" },
+								description: "Optional 3-5 concise Executor decisions and assumptions (defaults chosen, out-of-scope trade-offs, requirement reinterpretations on conflict) persisted in the durable settlement record alongside QA evidence and forwarded to Review.",
+							},
+						}
+					: {}),
 				...(tool.name === "submit_verification" ? { result: { type: "string" } } : {}),
 				...(tool.name === "resolve_finding" ? { finding_id: { type: "string" } } : {}),
 				...(tool.name === "refute_finding" ? { finding_id: { type: "string" }, attestation_id: { type: "string" } } : {}),
@@ -633,7 +643,12 @@ export function createMcpRuntime(profile: McpHostProfile, options: McpRuntimeOpt
 				interactive: meta.interactive ?? options.interactive ?? negotiatedInteractive,
 				signal: meta.signal,
 			};
-			if (name === "advance_assurance") return compactAdvanceResult(withCompletionDelivery(taskId, await runtime.advance(taskId, toolMeta.signal, toolMeta), workspace));
+			if (name === "advance_assurance") {
+				const settlementDisclosure = args.settlement_disclosure !== undefined
+					? normalizeSettlementDisclosure(args.settlement_disclosure)
+					: undefined;
+				return compactAdvanceResult(withCompletionDelivery(taskId, await runtime.advance(taskId, toolMeta.signal, toolMeta, settlementDisclosure), workspace));
+			}
 			if (name === "submit_review") {
 				// ADR 0017: an absent verdict is the receipt-bound submission.
 				return withCompletionDelivery(taskId, await runtime.submitReview(taskId, Object.hasOwn(args, "verdict") ? args.verdict : undefined, toolMeta), workspace);

@@ -661,6 +661,56 @@ function parseResidualRiskAcceptance(
 	};
 }
 
+export const SETTLEMENT_DISCLOSURE_MAX_ITEMS = 20;
+export const SETTLEMENT_DISCLOSURE_MAX_ITEM_CHARS = 1000;
+
+function parseSettlementDisclosure(
+	value: unknown,
+	path: string,
+	violations: string[],
+	trim = false,
+): string[] {
+	if (!Array.isArray(value)) {
+		violations.push(`${path} must be an array`);
+		return [];
+	}
+	if (value.length === 0) {
+		violations.push(`${path} must contain at least 1 item`);
+		return [];
+	}
+	if (value.length > SETTLEMENT_DISCLOSURE_MAX_ITEMS) {
+		violations.push(`${path} must contain at most ${SETTLEMENT_DISCLOSURE_MAX_ITEMS} items`);
+		return [];
+	}
+	return value.map((entry, index) => {
+		const itemPath = `${path}[${index}]`;
+		if (typeof entry !== "string") {
+			violations.push(`${itemPath} must be a non-empty string`);
+			return "";
+		}
+		const normalized = entry.trim();
+		if (!normalized) {
+			violations.push(`${itemPath} must be a non-empty string`);
+			return "";
+		}
+		if (normalized.length > SETTLEMENT_DISCLOSURE_MAX_ITEM_CHARS) {
+			violations.push(`${itemPath} must be at most ${SETTLEMENT_DISCLOSURE_MAX_ITEM_CHARS} characters`);
+			return "";
+		}
+		return trim ? normalized : entry;
+	});
+}
+
+export function normalizeSettlementDisclosure(
+	value: unknown,
+	path = "settlement_disclosure",
+): string[] {
+	const violations: string[] = [];
+	const items = parseSettlementDisclosure(value, path, violations, true);
+	if (violations.length > 0) throw new KernelValidationError(violations);
+	return items;
+}
+
 export function parseTaskRecordAtVersion(raw: unknown, version: 3 | 4 | 5): TaskRecordV3 | TaskRecordV4 | TaskRecordV5 {
 	const violations: string[] = [];
 	const value = objectAt(raw, "record", violations);
@@ -668,8 +718,8 @@ export function parseTaskRecordAtVersion(raw: unknown, version: 3 | 4 | 5): Task
 	rejectUnknown(
 		value,
 		["contract", "task_id", "intent_snapshot", "intent_ref", "lifecycle", "artifact_state", "baseline", "attestations", "findings", "history",
-			...(version === 4 ? ["git_base_head", "review_round_budget_extension", "residual_risk_acceptance", "confirmation_source"] : []),
-			...(version === 5 ? ["git_base_head", "review_round_budget_extension", "residual_risk_acceptance", "confirmation_source", "authority_source"] : [])],
+			...(version === 4 ? ["git_base_head", "review_round_budget_extension", "residual_risk_acceptance", "confirmation_source", "settlement_disclosure"] : []),
+			...(version === 5 ? ["git_base_head", "review_round_budget_extension", "residual_risk_acceptance", "confirmation_source", "authority_source", "settlement_disclosure"] : [])],
 		"record",
 		violations,
 	);
@@ -753,6 +803,14 @@ export function parseTaskRecordAtVersion(raw: unknown, version: 3 | 4 | 5): Task
 	const residualRiskAcceptance = value.residual_risk_acceptance === undefined
 		? undefined
 		: parseResidualRiskAcceptance(value.residual_risk_acceptance, "record.residual_risk_acceptance", violations);
+	let settlementDisclosure: string[] | undefined;
+	if (value.settlement_disclosure !== undefined) {
+		if (!isLive) {
+			violations.push("record.settlement_disclosure is only valid on a v4 or v5 record");
+		} else {
+			settlementDisclosure = parseSettlementDisclosure(value.settlement_disclosure, "record.settlement_disclosure", violations);
+		}
+	}
 	// Absent is the interactive `user_session` gate, so a record written before the
 	// unattended sources existed keeps parsing unchanged. Strict v4 rejects `delegated_worktree`
 	// and `authority_source`; delegated records use contract v5.
@@ -849,6 +907,7 @@ export function parseTaskRecordAtVersion(raw: unknown, version: 3 | 4 | 5): Task
 		...(isLive && budgetExtension !== undefined ? { review_round_budget_extension: budgetExtension } : {}),
 		...(isLive && residualRiskAcceptance !== undefined ? { residual_risk_acceptance: residualRiskAcceptance } : {}),
 		...(isLive && confirmationSource !== undefined ? { confirmation_source: confirmationSource } : {}),
+		...(isLive && settlementDisclosure !== undefined ? { settlement_disclosure: settlementDisclosure } : {}),
 		...(version === 5 && authoritySource !== undefined ? { authority_source: authoritySource } : {}),
 		attestations,
 		findings,
@@ -1300,6 +1359,11 @@ export function assertTaskRecordUpdateV3(
 		JSON.stringify(previous.residual_risk_acceptance ?? null)
 	)
 		violations.push("residual_risk_acceptance changes only by accept_residual_risk");
+	if (
+		JSON.stringify(next.settlement_disclosure ?? null) !==
+		JSON.stringify(previous.settlement_disclosure ?? null)
+	)
+		violations.push("settlement_disclosure changes only through artifact freeze");
 
 	// Attestations and history are append-only.
 	if (next.attestations.length < previous.attestations.length)
