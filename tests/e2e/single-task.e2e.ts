@@ -143,9 +143,9 @@ describe("single-task J1", () => {
 	test("claude Parent: in-place enrollment through QA and Review to a terminal TaskRecord and a delivered commit", async () => {
 		const run = await runJourney();
 		try {
+			if (run.model.mock) assertNoFailures(run.model.mock);
 			expect(run.exitCode).toBe(0);
 			if (run.model.mock) {
-				assertNoFailures(run.model.mock);
 				// The Parent implements in place; only its Review runs as a second Host session.
 				expect([...new Set(run.model.mock.requests.map((request) => request.conv))].sort()).toEqual(["main", "review"]);
 			}
