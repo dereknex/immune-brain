@@ -90,25 +90,26 @@ export class PiRuntime {
 		signal?: AbortSignal,
 		meta?: ToolMeta,
 		onUpdate?: (update: ForegroundToolUpdate) => void,
+		settlementDisclosure?: readonly string[],
 	): Promise<ReturnType<HostRuntime["advance"]> extends Promise<infer T> ? T : never> {
 		if (onUpdate) {
 			const originalAdvance = this.runtime.coordinator.advance.bind(this.runtime.coordinator);
-			this.runtime.coordinator.advance = (id, ctx, sig, cb) => {
+			this.runtime.coordinator.advance = (id, ctx, sig, cb, disc) => {
 				if (id === taskId) {
-					return originalAdvance(id, ctx, sig, cb ?? onUpdate);
+					return originalAdvance(id, ctx, sig, cb ?? onUpdate, disc);
 				}
-				return originalAdvance(id, ctx, sig, cb);
+				return originalAdvance(id, ctx, sig, cb, disc);
 			};
 			try {
-				return await this.runtime.advance(taskId, signal, meta) as any;
+				return await this.runtime.advance(taskId, signal, meta, settlementDisclosure) as any;
 			} finally {
 				this.runtime.coordinator.advance = originalAdvance;
 			}
 		}
-		return this.runtime.advance(taskId, signal, meta) as any;
+		return this.runtime.advance(taskId, signal, meta, settlementDisclosure) as any;
 	}
 
-	executeOrdinary(ctx: HostContext, input: { taskId: string; operation: { op: string; actor_id: string; next_intent?: unknown; finding_id?: string; attestation_id?: string } }) {
+	executeOrdinary(ctx: HostContext, input: { taskId: string; operation: { op: string; actor_id: string; settlement_disclosure?: string[]; next_intent?: unknown; finding_id?: string; attestation_id?: string } }) {
 		return (this.runtime as any).executeOrdinary(ctx, input);
 	}
 

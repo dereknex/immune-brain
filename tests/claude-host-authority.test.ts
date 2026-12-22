@@ -315,6 +315,47 @@ describe("claude host authority", () => {
 		const submitReview = tools.find((tool) => tool.name === "submit_review");
 		expect(submitReview?.inputSchema.required).toEqual([]);
 		expect(submitReview?.inputSchema.properties).toHaveProperty("verdict");
+		const advanceTool = tools.find((tool) => tool.name === "advance_assurance");
+		expect(advanceTool?.inputSchema.required).toEqual([]);
+		expect(advanceTool?.inputSchema.properties).toHaveProperty("settlement_disclosure");
+	});
+
+	test("MCP advance_assurance validates and forwards optional settlement_disclosure without gating omission (#601)", async () => {
+		const h = makeCoordinator();
+		const recorded: Array<unknown> = [];
+		const originalApply = h.ports.applyOrdinaryOperation;
+		h.ports.applyOrdinaryOperation = async (ctx, input) => {
+			recorded.push(input.operation);
+			return originalApply(ctx, input);
+		};
+		const mcp = createMcpRuntime({
+			cwd: ROOT,
+			env: ENV,
+			interactive: true,
+			ports: h.ports,
+			host: new ClaudeReviewHost(),
+		});
+		await handleJsonRpc({
+			jsonrpc: "2.0",
+			id: 1,
+			method: "initialize",
+			params: { protocolVersion: "2025-06-18", clientInfo: { name: "claude-code", version: "2.1.236" }, capabilities: { elicitation: {} } },
+		}, mcp);
+
+		await expect(mcp.callTool("advance_assurance", { task_id: TASK, settlement_disclosure: [] })).rejects.toThrow(/at least 1 item/);
+		await expect(mcp.callTool("advance_assurance", { task_id: TASK, settlement_disclosure: ["   "] })).rejects.toThrow(/non-empty string/);
+
+		const withoutDisclosure = await mcp.callTool("advance_assurance", { task_id: TASK });
+		expect(withoutDisclosure).toBeDefined();
+		expect(recorded).toEqual([]);
+		const withDisclosure = await mcp.callTool("advance_assurance", {
+			task_id: TASK,
+			settlement_disclosure: ["  default: keep contract  "],
+		});
+		expect(withDisclosure).toBeDefined();
+		expect(recorded).toEqual([
+			{ op: "freeze_artifacts", actor_id: "executor", settlement_disclosure: ["default: keep contract"] },
+		]);
 	});
 
 	test("submit_verification without a reservation preserves Claude authority", async () => {

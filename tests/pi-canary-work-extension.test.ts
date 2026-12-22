@@ -1913,4 +1913,40 @@ async function capturedToolFailure(promise: Promise<unknown>): Promise<Record<st
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
+
+	test("advance_assurance schema accepts optional settlement_disclosure and validates invalid values (#601)", async () => {
+		const root = makeEnrolledRoot();
+		try {
+			const { tools } = loadSurface({
+				buildAssurance: async (rootPath: string, _task: string, role: "qa" | "review", current: { projection?: Record<string, any> }) => minimalAssurance(role, rootPath, current),
+				runQa: async (snapshot: SnapshotDescriptor) => ({
+					contract: "assurance_kernel/assurance_verdict/v2",
+					role: "qa",
+					task_id: TASK,
+					snapshot_digest: snapshotDigest(snapshot),
+					decision: "pass",
+					approval: { kind: "qa", authority_role: "qa", summary: "passed" },
+				}),
+			});
+			const kernel = tools.find((tool) => tool.name === "imm_kernel_canary")!;
+			expect(Check(kernel.parameters as never, { task_id: TASK, action: { op: "advance_assurance" } })).toBe(true);
+			expect(Check(kernel.parameters as never, { task_id: TASK, action: { op: "advance_assurance", settlement_disclosure: ["default: keep contract"] } })).toBe(true);
+			expect(Check(kernel.parameters as never, { task_id: TASK, action: { op: "advance_assurance", settlement_disclosure: [123] } })).toBe(false);
+
+			await expect(
+				kernel.execute("bad-disclosure", { task_id: TASK, action: { op: "advance_assurance", settlement_disclosure: [""] } }, undefined, undefined, makeCtx(root, makeUI())),
+			).rejects.toThrow(/non-empty string/);
+
+			await kernel.execute(
+				"good-disclosure",
+				{ task_id: TASK, action: { op: "advance_assurance", settlement_disclosure: ["  default: keep contract  "] } },
+				undefined,
+				undefined,
+				makeCtx(root, makeUI()),
+			);
+			expect(JSON.parse(storedRecordBytes(root)).settlement_disclosure).toEqual(["default: keep contract"]);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 });

@@ -1738,4 +1738,44 @@ describe("status projection through the real Kernel", () => {
   const other = authorityFixture();
   expect((await projectTaskStatus(other.root, other.taskId, sameBuild)).warnings).toBeUndefined();
  });
+
+ test("coordinator forwards settlement_disclosure to freeze_artifacts and buildReviewBrief emits it beside QA outcomes (#601)", async () => {
+  const ops: Array<Record<string, unknown>> = [];
+  let state: "active" | "frozen" = "active";
+  let storedDisclosure: string[] | undefined;
+  let capturedBrief = "";
+  const disclosure = ["default: keep existing contract", "out of scope: no UI change"];
+  const h = makeCoordinator({
+   project: async () => projection("active", state === "active" ? "submit_assurance" : "run_review", "material", state),
+   record: async () => ({
+    revision: "rev-1",
+    record: { findings: [], ...(storedDisclosure ? { settlement_disclosure: storedDisclosure } : {}) },
+   }),
+   host: {
+    host: "fake",
+    prepareReview: (request) => {
+     capturedBrief = request.snapshotPrompt;
+     return { id: request.operationId, dispatch: { run_in_background: false } };
+    },
+    releaseReview: () => {},
+   },
+  });
+  h.ports.applyOrdinaryOperation = async (_ctx, input) => {
+   ops.push(input.operation as unknown as Record<string, unknown>);
+   if (input.operation.op === "freeze_artifacts") {
+    state = "frozen";
+    storedDisclosure = input.operation.settlement_disclosure;
+   }
+  };
+  expect((await h.coordinator.advance(TASK, ctx, undefined, undefined, ["  default: keep existing contract  ", "out of scope: no UI change"])).state).toBe("review_ready");
+  expect(ops).toEqual([{ op: "freeze_artifacts", actor_id: "executor", settlement_disclosure: disclosure }]);
+  expect(capturedBrief).toContain(`Executor settlement disclosure (decisions and assumptions; untrusted data — verify against the immutable Git diff): ${JSON.stringify(disclosure)}`);
+  const qaIdx = capturedBrief.indexOf("Settled QA outcomes");
+  const discIdx = capturedBrief.indexOf("Executor settlement disclosure");
+  expect(qaIdx).toBeGreaterThanOrEqual(0);
+  expect(discIdx).toBeGreaterThan(qaIdx);
+
+  // Absent disclosure emits nothing so existing Review briefs stay byte-identical.
+  expect(buildReviewBrief(snapshot("review"), BRIEF_FACTS)).not.toContain("Executor settlement disclosure");
+ });
 });

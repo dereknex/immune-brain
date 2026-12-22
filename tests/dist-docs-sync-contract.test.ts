@@ -243,46 +243,50 @@ describe("executor settlement disclosure contract (#601)", () => {
     return (next === -1 ? text.slice(start) : text.slice(start, next)).replace(/\s+/g, " ")
   }
 
-  it("requires the Executor to disclose 3-5 decisions and assumptions in the settlement record", () => {
+  it("requires the Executor to disclose 3-5 decisions and assumptions via advance_assurance into the settlement record", () => {
     const source = read(resolve(REPO_ROOT, "plugins/immune-brain/runtime/prompts/executor.md"))
     const packaged = read(resolve(REPO_ROOT, "plugins/immune-brain/dist/role-prompts/executor.md"))
+    const agSource = read(resolve(REPO_ROOT, "plugins/immune-brain-antigravity/runtime/prompts/executor.md"))
+    const agPackaged = read(resolve(REPO_ROOT, "plugins/immune-brain-antigravity/dist/role-prompts/executor.md"))
     expect(packaged).toBe(source)
+    expect(agSource).toBe(source)
+    expect(agPackaged).toBe(source)
 
     const text = source.replace(/\s+/g, " ")
     for (const phrase of [
       "### Settlement Disclosure",
       "3–5",
+      "optional `settlement_disclosure` array on `advance_assurance`",
       "defaults chosen",
       "out-of-scope trade-offs",
       "requirement reinterpretation",
-      "settlement record",
-      "QA evidence",
-      "transient completion output",
       "not a machine gate, quiz, or confirmation step",
+      "not an Executor authority write",
     ]) {
       expect(text).toContain(phrase)
     }
+    expect(text).toMatch(/durable `TaskRecord` \*\*settlement record\*\* alongside the QA evidence and forwards them to the Review brief — not into the transient completion output/)
   })
 
-  it("wires the settlement disclosure into drive.md across Execution Loop, Decisions and Recovery, and Observable Output", () => {
+  it("wires the executable settlement disclosure channel consistently into drive.md and its Antigravity mirror", () => {
     const drive = read(resolve(REPO_ROOT, "plugins/immune-brain/dist/drive.md"))
+    const agDrive = read(resolve(REPO_ROOT, "plugins/immune-brain-antigravity/dist/drive.md"))
+    expect(agDrive).toBe(drive)
     expect(drive).toContain("role-prompts/executor.md#settlement-disclosure")
 
     const loop = section(drive, "## Execution Loop")
     expect(loop).toContain("role-prompts/executor.md#settlement-disclosure")
-    expect(loop).toContain("settlement record alongside QA evidence")
-    expect(loop).toContain("transient completion output")
+    expect(loop).toMatch(/via `advance_assurance`'s optional `settlement_disclosure` parameter so the Kernel persists it in the durable `TaskRecord` settlement record alongside QA evidence and forwards it to Review — not into the transient completion output/)
     expect(loop).toContain("never a machine gate, quiz, or confirmation step")
 
     const decisions = section(drive, "## Decisions and Recovery")
     expect(decisions).toContain("role-prompts/executor.md#settlement-disclosure")
-    expect(decisions).toContain("durable settlement record alongside QA evidence")
+    expect(decisions).toMatch(/via `advance_assurance`'s optional `settlement_disclosure` parameter so the Kernel persists them in the durable `TaskRecord` settlement record alongside QA evidence and forwards them to Review — not into the transient completion output/)
     expect(decisions).toContain("no machine gate, quiz, confirmation step")
 
     const observable = section(drive, "## Observable Output")
     expect(observable).toContain("3–5 decisions and assumptions")
-    expect(observable).toContain("durable settlement record alongside QA evidence")
-    expect(observable).toContain("transient completion output")
+    expect(observable).toMatch(/via `advance_assurance`'s optional `settlement_disclosure` parameter into the durable `TaskRecord` settlement record alongside QA evidence \(and forwarded to Review\) — not into this transient completion output/)
     expect(observable).toContain("no machine gate, quiz, or confirmation step")
   })
 

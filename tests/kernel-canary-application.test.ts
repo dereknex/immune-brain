@@ -18,11 +18,18 @@ import {
 import { canonicalIntentHash, parseTaskIntentV1, readTaskIntent } from "../plugins/immune-brain/runtime/kernel/intent";
 import { preparePiCanary } from "../plugins/immune-brain/runtime/kernel/pi_canary_prepare";
 import { readBackendClaim, readTaskTombstone } from "../plugins/immune-brain/runtime/kernel/backend_claim";
-import { readTaskRecordRaw } from "../plugins/immune-brain/runtime/kernel/storage";
+import { readSettledTaskEvidence, readTaskRecordRaw } from "../plugins/immune-brain/runtime/kernel/storage";
 import { taskDeliveryIdentity } from "../plugins/immune-brain/runtime/workspace_scope";
 import { createMutationAuthorityCapabilityForTest } from "./fixtures/mutation-authority-test-seam";
 import { boundSpecPath, readBoundActiveSpec } from "../plugins/immune-brain/runtime/kernel/spec_binding";
-import { KernelInvariantError } from "../plugins/immune-brain/runtime/kernel/validation";
+import {
+	assertTaskRecordUpdateV3,
+	KernelInvariantError,
+	KernelValidationError,
+	parseTaskRecordAtVersion,
+	SETTLEMENT_DISCLOSURE_MAX_ITEM_CHARS,
+	SETTLEMENT_DISCLOSURE_MAX_ITEMS,
+} from "../plugins/immune-brain/runtime/kernel/validation";
 
 const TASK = "canary-app-task";
 const INTENT = {
@@ -454,5 +461,124 @@ describe("Spec binding at freeze", () => {
 			};
 			expect(digestOfAction(overlaid)).toBe(digestOfAction(built));
 		}
+	});
+
+	test("settlement_disclosure persists through freeze and terminal settlement, updates on frozen active tasks, and preserves when omitted (#601)", () => {
+		const initial = execute(
+			{
+				op: "freeze_artifacts",
+				actor_id: "executor-1",
+				settlement_disclosure: ["  default: keep v4 contract  ", "out of scope: no UI change"],
+			},
+			"2026-08-12T10:00:00.500Z",
+		);
+		expect(initial.record.settlement_disclosure).toEqual([
+			"default: keep v4 contract",
+			"out of scope: no UI change",
+		]);
+		execFileSync("git", ["add", "-A"], { cwd: root });
+
+		// Idempotent no-op when omitted on already-frozen task preserves prior disclosure.
+		const sameHistoryLen = initial.record.history.length;
+		const unchanged = execute({ op: "freeze_artifacts", actor_id: "executor-1" }, "2026-08-12T10:00:00.600Z");
+		expect(unchanged.record.settlement_disclosure).toEqual([
+			"default: keep v4 contract",
+			"out of scope: no UI change",
+		]);
+		expect(unchanged.record.history).toHaveLength(sameHistoryLen);
+
+		// Same disclosure is also an idempotent no-op.
+		const identical = execute(
+			{
+				op: "freeze_artifacts",
+				actor_id: "executor-1",
+				settlement_disclosure: ["default: keep v4 contract", "out of scope: no UI change"],
+			},
+			"2026-08-12T10:00:00.700Z",
+		);
+		expect(identical.record.history).toHaveLength(sameHistoryLen);
+
+		// Updating disclosure on an already-frozen active task persists with a unique history entry.
+		const updated = execute(
+			{
+				op: "freeze_artifacts",
+				actor_id: "executor-1",
+				settlement_disclosure: ["reinterpretation: prefer explicit error"],
+			},
+			"2026-08-12T10:00:00.800Z",
+		);
+		expect(updated.record.settlement_disclosure).toEqual(["reinterpretation: prefer explicit error"]);
+		expect(updated.record.history.at(-1)?.type).toBe("record_settlement_disclosure");
+
+		const updatedAgain = execute(
+			{
+				op: "freeze_artifacts",
+				actor_id: "executor-1",
+				settlement_disclosure: ["reinterpretation: prefer explicit error", "default: max 20 items"],
+			},
+			"2026-08-12T10:00:00.800Z",
+		);
+		expect(updatedAgain.record.history.at(-1)?.id).toBe(`record_settlement_disclosure:${TASK}:2026-08-12T10:00:00.800Z:2`);
+
+		// Survives QA approval and terminal completion into settled evidence.
+		qaApproval("2026-08-12T10:00:01.000Z");
+		execute({ op: "complete", actor_id: "executor-1" }, "2026-08-12T10:00:02.000Z");
+		const settled = readSettledTaskEvidence(root, TASK);
+		expect(settled?.record.settlement_disclosure).toEqual([
+			"reinterpretation: prefer explicit error",
+			"default: max 20 items",
+		]);
+	});
+
+	test("settlement_disclosure rejects v3 records, invalid shapes, and non-freeze mutations (#601)", () => {
+		const record = readTaskRecordRaw(root, TASK).record!;
+		const v3 = { ...record, contract: "assurance_kernel/task_record/v3" } as Record<string, unknown>;
+		delete v3.git_base_head;
+		expect(() =>
+			parseTaskRecordAtVersion({ ...v3, settlement_disclosure: ["choice"] }, 3),
+		).toThrow(KernelValidationError);
+
+		for (const bad of [
+			[],
+			[""],
+			["   "],
+			Array.from({ length: SETTLEMENT_DISCLOSURE_MAX_ITEMS + 1 }, (_, i) => `item ${i}`),
+			["x".repeat(SETTLEMENT_DISCLOSURE_MAX_ITEM_CHARS + 1)],
+		]) {
+			expect(() =>
+				execute({ op: "freeze_artifacts", actor_id: "executor-1", settlement_disclosure: bad }),
+			).toThrow(KernelValidationError);
+			expect(() =>
+				parseTaskRecordAtVersion({ ...record, settlement_disclosure: bad }, 4),
+			).toThrow(KernelValidationError);
+		}
+
+		// Non-freeze reducer updates may not tamper with settlement_disclosure.
+		const tamperedNext = {
+			...record,
+			settlement_disclosure: ["sneaky"],
+			history: [
+				...record.history,
+				{
+					id: "ev-complete",
+					at: now,
+					type: "complete",
+					from_state: "active:frozen",
+					to_state: "done:frozen",
+					reason: "complete",
+				},
+			],
+		};
+		expect(() =>
+			assertTaskRecordUpdateV3(record, tamperedNext, {
+				type: "complete",
+				event_id: "ev-complete",
+				at: now,
+				actor_id: "executor-1",
+				expected_record_hash: DIFF,
+				expected_workspace_hash: DIFF,
+				diff_hash: DIFF,
+			}),
+		).toThrow(/settlement_disclosure changes only through artifact freeze/);
 	});
 });
