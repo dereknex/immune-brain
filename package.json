@@ -1,6 +1,6 @@
 {
   "name": "immune-brain",
-  "version": "13.1.2",
+  "version": "13.2.0",
   "description": "Immune-Brain agent skill system",
   "publishConfig": {
     "access": "public",

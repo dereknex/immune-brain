@@ -11,7 +11,7 @@ import { fileURLToPath as fileURLToPath4 } from "node:url";
 import { stdin, stdout } from "node:process";
 
 // plugins/immune-brain/runtime/plugin_version.ts
-var PLUGIN_VERSION = "13.1.2";
+var PLUGIN_VERSION = "13.2.0";
 
 // plugins/immune-brain/runtime/host-core/interaction.ts
 import { createHash, randomUUID } from "node:crypto";
