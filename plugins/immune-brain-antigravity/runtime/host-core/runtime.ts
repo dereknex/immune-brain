@@ -13,6 +13,7 @@
 import { projectTerminalTrackerState, TRACKER_PROJECTION_FAILURE } from "../assurance/coordinator";
 import { inspectUpstreamDivergence } from "../assurance/enrollment_git_base";
 import { preparePiCanary } from "../assurance/enrollment";
+import { readStopTarget, stopRun } from "../assurance/run_exit";
 import { stagePlanningArtifactTransition } from "../assurance/verdict_authority";
 import { withSettleCommit } from "../assurance/workflow_autocommit";
 import { deriveAuthorizationOperation, reviewRetryNotice } from "../authorization_operation";
@@ -869,6 +870,7 @@ export class HostRuntime extends HostRuntimeBase {
 			}
 			return repairKernelAuthority(this.cwd, taskId, authority.revision);
 		}
+		if (operation === "stop") return this.stopInRoot(taskId, meta, stopReason(extra.reason));
 		if (!isPrivilegedOperation(operation) && operation !== "request_authorization") throw new Error(`unsupported privileged operation ${operation}`);
 		let op: PrivilegedOperation | "request_authorization" | "resolve_user_decision" | "authorize_rework" | "authorize_review_retry" | "accept_residual_risk" = operation;
 		let decisionOp: { finding_id: string; resolution: string } | undefined;
@@ -1028,7 +1030,6 @@ export class HostRuntime extends HostRuntimeBase {
 				confirmation_ref: confirmation,
 				...(op === "authorize_review_retry" && reviewRetry ? { review_contract_hash: reviewRetry.review_contract_hash } : {}),				...(op === "approve_breaking_intent_revision" ? { next_intent: nextIntent, next_intent_ref: nextIntentRef } : {}),
 				...(op === "resolve_user_decision" && decisionOp ? decisionOp : {}),
-				...(op === "stop" ? { reason: stopReason(extra.reason) } : {}),
 				...(op === "authorize_rework" && reworkChoice?.exit === "grant_rounds" ? { rounds: reworkChoice.rounds } : {}),
 				...(op === "accept_residual_risk" && reworkChoice?.exit === "accept_residual_risk" ? { reason: reworkChoice.reason } : {}),
 			});
@@ -1043,7 +1044,6 @@ export class HostRuntime extends HostRuntimeBase {
 					actor_id: canonicalActorId(actorId),
 					...(op === "approve_breaking_intent_revision" ? { next_intent: nextIntent, next_intent_ref: nextIntentRef } : {}),
 					...(op === "resolve_user_decision" && decisionOp ? decisionOp : {}),
-					...(op === "stop" ? { reason: stopReason(extra.reason) } : {}),
 					...(op === "authorize_rework" && reworkChoice?.exit === "grant_rounds" ? { rounds: reworkChoice.rounds } : {}),
 					...(op === "accept_residual_risk" && reworkChoice?.exit === "accept_residual_risk" ? { reason: reworkChoice.reason } : {}),
 				} as never,
@@ -1054,7 +1054,6 @@ export class HostRuntime extends HostRuntimeBase {
 			});
 			committed = result;
 			if (
-				op === "stop" ||
 				op === "authorize_rework" ||
 				op === "accept_residual_risk" ||
 				(op === "resolve_user_decision" && decisionOp?.resolution === "accept_verifier_dispute") ||
@@ -1069,16 +1068,35 @@ export class HostRuntime extends HostRuntimeBase {
 			}
 			throw error;
 		}
-		// A stop settles the task: project the terminal tracker state exactly as the
-		// Pi Host does after its own settlement. It runs once the mutation's own
-		// try/catch has closed, so observation can never roll the staged intent back
-		// or turn a committed mutation into an exception.
-		this.ensureSerialInitiativeLoaded();
-		if (op === "stop" && this.serialInitiative && this.serialInitiative.queue[this.serialInitiative.cursor]?.task_id === taskId) {
-			this.serialInitiative.halted = { reason: "stopped", task_id: taskId, detail: stopReason(extra.reason) };
-			this.persistSerialInitiative();
-		}
+		// Runs once the mutation's own try/catch has closed, so observation can never
+		// roll the staged intent back or turn a committed mutation into an exception.
 		return this.withTerminalTracker(taskId, committed);
+	}
+
+	/** The human exit (ADR 0045): bound to the user, the run and the record, never to the workspace. */
+	private async stopInRoot(taskId: string, meta: ToolMeta, reason: string) {
+		const target = readStopTarget(this.cwd, taskId);
+		const gate = await this.gate("stop", { ...meta, taskId }, {
+			risk: target.record.intent_snapshot.risk,
+			intentRevision: target.record.intent_snapshot.revision,
+			intentContentHash: target.record.intent_ref.content_hash,
+			bindingDigest: target.record_revision,
+		});
+		throwIfCancelled(meta.signal);
+		const actorId = canonicalActorId(LITERAL_USER_ACTOR_ID);
+		let stopped = stopRun(this.cwd, target, { reason, actor_id: actorId, confirmation_ref: gate.confirmation_ref });
+		// The run is settled from here on, so nothing below may report it as unstopped.
+		try {
+			this.ensureSerialInitiativeLoaded();
+			if (this.serialInitiative && this.serialInitiative.queue[this.serialInitiative.cursor]?.task_id === taskId) {
+				this.serialInitiative.halted = { reason: "stopped", task_id: taskId, detail: reason };
+				this.persistSerialInitiative();
+			}
+		} catch (error) {
+			const warning = `serial Initiative: ${error instanceof Error ? error.message : String(error)}`;
+			stopped = { ...stopped, follow_up_warnings: [...(stopped.follow_up_warnings ?? []), warning] };
+		}
+		return this.withTerminalTracker(taskId, stopped);
 	}
 
 	/** Resolve the currently active task id from backend claim or workspace state, or null when idle. */

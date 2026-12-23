@@ -1,7 +1,7 @@
 // plugins/immune-brain/runtime/claude/mcp_server.ts
 import { createInterface } from "node:readline";
 import { stdin as stdin2 } from "node:process";
-import { fileURLToPath as fileURLToPath5 } from "node:url";
+import { fileURLToPath as fileURLToPath6 } from "node:url";
 
 // plugins/immune-brain/runtime/kernel/backend_claim.ts
 import { lstatSync as lstatSync6, readFileSync as readFileSync6 } from "node:fs";
@@ -3535,6 +3535,10 @@ function transitionLifecycle(record, to) {
     ]);
   record.lifecycle = to;
 }
+function stopHistoryDetail(reason, exceptions) {
+  return [reason, ...exceptions.map((item) => `workspace_exception ${item}`)].join(`
+`);
+}
 function stateOf(record) {
   return `${record.lifecycle}:${record.artifact_state}`;
 }
@@ -3695,7 +3699,7 @@ function reviewIncompleteHistory(history = [], identity) {
   }
   return snapshots.get(`${identity.intent_content_hash}:${identity.diff_hash}`) ?? empty();
 }
-function reduceTask(recordRaw, actionRaw, authorityAudit = null, changedPaths, floor = NO_RISK_FLOOR) {
+function reduceTask(recordRaw, actionRaw, authorityAudit = null, changedPaths, floor = NO_RISK_FLOOR, stopExceptions = []) {
   const previous = parseTaskRecord(recordRaw);
   assertKernelInvariantsV3(previous.intent_snapshot, previous);
   const action = parseTaskAction(actionRaw);
@@ -4203,7 +4207,7 @@ ${action.reason}`, authorityAudit);
         throw new KernelInvariantError(["stop requires a reason"]);
       transitionLifecycle(record, "stopped");
       record.artifact_state = "frozen";
-      appendHistory(record, action, from, action.reason, authorityAudit);
+      appendHistory(record, action, from, stopHistoryDetail(action.reason, stopExceptions), authorityAudit);
       break;
     }
     case "resolve_user_decision": {
@@ -5212,9 +5216,10 @@ function recoverKernelStoreFollowUps(root, taskId) {
     return;
   });
 }
-function withKernelStoreLock(root, operation) {
+function withKernelStoreLock(root, operation, options) {
   const result = withKernelTransaction(root, (db) => {
-    assertNoRetiredFileStore(root);
+    if (!options?.allowRetiredFileStore)
+      assertNoRetiredFileStore(root);
     return operation();
   });
   retryStoreFollowUps(root);
@@ -5403,7 +5408,7 @@ function commitDrainLocked(root, taskId, expectedClaimContent, nextClaimContent,
     return next;
   });
 }
-function commitTerminalLocked(root, taskId, transaction, tombstone, capabilityRunId, requestDigest) {
+function commitTerminalLocked(root, taskId, transaction, tombstone, capabilityRunId, requestDigest, options) {
   validateTaskId3(taskId);
   if (transaction.task_id !== taskId)
     throw new KernelStoreSecurityError("terminal transaction task identity is inconsistent");
@@ -5421,7 +5426,8 @@ function commitTerminalLocked(root, taskId, transaction, tombstone, capabilityRu
     throw new KernelStoreSecurityError("terminal proof lifecycle contradicts the terminal TaskRecord");
   const proofBytes = serializeTaskTombstone(tombstone);
   const committed = withKernelTransaction(root, (db) => {
-    assertNoRetiredFileStore(root, db, taskId);
+    if (!options?.allowRetiredFileStore)
+      assertNoRetiredFileStore(root, db, taskId);
     const run = readRunRowByTask(db, taskId);
     if (!run)
       throw new KernelStoreConflictError(`task ${taskId} has no enrolled run in this worktree`);
@@ -5801,9 +5807,9 @@ function serializeTaskTombstone(tombstone) {
 
 // plugins/immune-brain/runtime/host-core/mcp_runtime.ts
 import { randomUUID as randomUUID9 } from "node:crypto";
-import { existsSync as existsSync11, realpathSync as realpathSync11 } from "node:fs";
-import { dirname as dirname9, isAbsolute as isAbsolute8, join as join14, resolve as resolve12 } from "node:path";
-import { fileURLToPath as fileURLToPath3 } from "node:url";
+import { existsSync as existsSync12, realpathSync as realpathSync11 } from "node:fs";
+import { dirname as dirname10, isAbsolute as isAbsolute8, join as join14, resolve as resolve13 } from "node:path";
+import { fileURLToPath as fileURLToPath4 } from "node:url";
 import { stdin, stdout } from "node:process";
 
 // plugins/immune-brain/runtime/plugin_version.ts
@@ -6014,6 +6020,24 @@ function enrollmentNonce() {
   return randomUUID3();
 }
 
+// plugins/immune-brain/runtime/assurance/human_exit.ts
+import { existsSync as existsSync5 } from "node:fs";
+import { dirname as dirname4, resolve as resolve6 } from "node:path";
+import { fileURLToPath } from "node:url";
+function kernelCli() {
+  const candidate = resolve6(dirname4(fileURLToPath(import.meta.url)), "../../bin/imm-kernel");
+  return existsSync5(candidate) ? candidate : "imm-kernel";
+}
+function humanExitHint(taskId, options) {
+  if (options?.paused)
+    return `to leave this run instead, run \`${kernelCli()} release ${taskId}\` in your own terminal in this workspace, or reply in this session to resume and request the native stop; either records the task as stopped and changes no code`;
+  return `to leave this run instead, the user can ask for the native stop here, or run \`${kernelCli()} release ${taskId}\` in their own terminal in this workspace; either records the task as stopped and changes no code`;
+}
+var USER_ONLY_REFUSAL = /^(?:baseline_dirt_modified:|enrollment baseline is unreadable$)/i;
+function needsUserToUnblock(refusal) {
+  return USER_ONLY_REFUSAL.test(refusal);
+}
+
 // plugins/immune-brain/runtime/git_integration_preference.ts
 function readGitIntegrationPreference(root) {
   const config = resolveConfig(root);
@@ -6032,7 +6056,7 @@ function readGitIntegrationPreference(root) {
 import { spawnSync as spawnSync3 } from "node:child_process";
 import { createHash as createHash8, randomUUID as randomUUID4 } from "node:crypto";
 import {
-  existsSync as existsSync5,
+  existsSync as existsSync6,
   lstatSync as lstatSync7,
   mkdirSync as mkdirSync3,
   readFileSync as readFileSync7,
@@ -6042,7 +6066,7 @@ import {
   rmSync as rmSync3,
   writeFileSync as writeFileSync3
 } from "node:fs";
-import { dirname as dirname4, join as join5, resolve as resolve6 } from "node:path";
+import { dirname as dirname5, join as join5, resolve as resolve7 } from "node:path";
 function git(root, args) {
   const diff = args[0] === "diff";
   const command = diff ? ["diff", "--exit-code", ...args.slice(1)] : args;
@@ -6152,7 +6176,7 @@ function prepareEnrollmentBaseline(root, claimedPaths = [], wholeWorkspaceDelive
   return snapshot;
 }
 function writeBaselineFileAtomically(path, content) {
-  mkdirSync3(dirname4(path), { recursive: true });
+  mkdirSync3(dirname5(path), { recursive: true });
   try {
     if (lstatSync7(path).isSymbolicLink()) {
       throw new Error(`refusing symlinked enrollment baseline path: ${path}`);
@@ -6200,7 +6224,7 @@ function restoreEnrollmentBaseline(root, previous) {
 }
 function readEnrollmentBaseline(root) {
   const baselinePath = enrollmentBaselinePath(root);
-  if (!existsSync5(baselinePath))
+  if (!existsSync6(baselinePath))
     return null;
   try {
     const baseline = JSON.parse(readFileSync7(baselinePath, "utf8"));
@@ -6238,8 +6262,8 @@ function isRuntimeAuthorityPath(path) {
   return path === ".imm/workspace.json" || path.startsWith(".imm/tasks/") || path.startsWith(".imm/memory/") || path.startsWith(".imm/state/") || path.startsWith(".imm/authority/") || path.startsWith(".imm/journal");
 }
 function fileFingerprint(root, relativePath) {
-  const absolutePath = resolve6(root, relativePath);
-  if (!existsSync5(absolutePath))
+  const absolutePath = resolve7(root, relativePath);
+  if (!existsSync6(absolutePath))
     return "missing";
   const stat = lstatSync7(absolutePath);
   if (stat.isSymbolicLink())
@@ -6262,13 +6286,13 @@ function dirtyPaths(root) {
   return [...new Set([...splitNull(tracked), ...splitNull(untracked)])].filter((path) => !isRuntimeAuthorityPath(path)).sort(comparePaths);
 }
 function captureGitWorkspaceSnapshot(projectRoot) {
-  const root = realpathSync6(resolve6(projectRoot));
+  const root = realpathSync6(resolve7(projectRoot));
   const mergedRevParse = git(root, ["rev-parse", "--show-toplevel", "HEAD"]);
   const mergedLines = mergedRevParse?.trim().split(`
 `) ?? [];
   const repositoryRoot = mergedLines.length === 2 ? mergedLines[0]?.trim() : git(root, ["rev-parse", "--show-toplevel"])?.trim();
   const head = mergedLines.length === 2 ? mergedLines[1]?.trim() : git(root, ["rev-parse", "HEAD"])?.trim();
-  if (!repositoryRoot || !head || realpathSync6(resolve6(repositoryRoot)) !== root)
+  if (!repositoryRoot || !head || realpathSync6(resolve7(repositoryRoot)) !== root)
     return null;
   const paths = dirtyPaths(root);
   if (!paths)
@@ -6473,7 +6497,7 @@ function taskSnapshotOnce(root, scope, taskId, tolerated, outOfScope) {
   const head = mergedLines.length === 2 ? mergedLines[1]?.trim() : git(root, ["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
   if (!repositoryRoot || !head || !GIT_OBJECT_ID2.test(head))
     throw new Error("cannot derive task snapshot outside a committed Git workspace");
-  if (realpathSync6(resolve6(repositoryRoot)) !== root)
+  if (realpathSync6(resolve7(repositoryRoot)) !== root)
     throw new Error("task snapshot repository root does not match the project root");
   const sparseCheckout = git(root, ["config", "--bool", "core.sparseCheckout"])?.trim();
   const sparseIndex = git(root, ["config", "--bool", "index.sparse"])?.trim();
@@ -6523,7 +6547,7 @@ function taskSnapshotOnce(root, scope, taskId, tolerated, outOfScope) {
   };
 }
 function captureGitTaskSnapshot(projectRoot, scopeHint, taskId, tolerated, outOfScope) {
-  const requestedRoot = resolve6(projectRoot);
+  const requestedRoot = resolve7(projectRoot);
   const requestedStat = lstatSync7(requestedRoot);
   if (requestedStat.isSymbolicLink() || !requestedStat.isDirectory())
     throw new Error("task snapshot root must be a real directory");
@@ -6567,7 +6591,7 @@ function taskRevisionSnapshotOnce(root, scope, baseHead, taskId, tolerated, outO
   const head = hasMerged ? mergedLines[1]?.trim() : git(root, ["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
   if (!repositoryRoot || !head || !GIT_OBJECT_ID2.test(head))
     throw new Error("cannot derive a task revision outside a committed Git workspace");
-  if (realpathSync6(resolve6(repositoryRoot)) !== root)
+  if (realpathSync6(resolve7(repositoryRoot)) !== root)
     throw new Error("task revision repository root does not match the project root");
   if (gitRequired(root, ["cat-file", "-t", baseHead], `task revision base is unreadable: ${baseHead}`) !== "commit")
     throw new Error(`task revision base is not a commit: ${baseHead}`);
@@ -6630,7 +6654,7 @@ function taskRevisionSnapshotOnce(root, scope, baseHead, taskId, tolerated, outO
   };
 }
 function captureGitTaskRevisionSnapshot(projectRoot, scopeHint, baseHead, taskId, tolerated, outOfScope) {
-  const requestedRoot = resolve6(projectRoot);
+  const requestedRoot = resolve7(projectRoot);
   const requestedStat = lstatSync7(requestedRoot);
   if (requestedStat.isSymbolicLink() || !requestedStat.isDirectory())
     throw new Error("task revision root must be a real directory");
@@ -6693,7 +6717,7 @@ function taskStatusIdentity(projectRoot, record) {
   };
 }
 function taskCommitRevisionIdentity(projectRoot, scopeHint, baseHead, commit) {
-  const requested = resolve6(projectRoot);
+  const requested = resolve7(projectRoot);
   if (lstatSync7(requested).isSymbolicLink())
     throw new Error("task commit root must be a real directory");
   const root = realpathSync6(requested), scope = assertCanonicalTaskScope(scopeHint);
@@ -6807,7 +6831,7 @@ var GIT_REPOSITORY_BINDINGS = [
   "GIT_PREFIX"
 ];
 function inScopeTrackedDrift(projectRoot, tree, scopeHint, deliveryPaths = []) {
-  const root = resolve6(projectRoot);
+  const root = resolve7(projectRoot);
   const env = { ...process.env };
   for (const name of GIT_REPOSITORY_BINDINGS)
     delete env[name];
@@ -6875,10 +6899,10 @@ function inScopeTrackedDrift(projectRoot, tree, scopeHint, deliveryPaths = []) {
 
 // plugins/immune-brain/runtime/role_prompt_bridge.ts
 import { createHash as createHash9 } from "node:crypto";
-import { existsSync as existsSync6, readFileSync as readFileSync8 } from "node:fs";
-import { join as join6, dirname as dirname5, resolve as resolve7 } from "node:path";
-import { fileURLToPath } from "node:url";
-var RUNTIME_DIR = dirname5(fileURLToPath(import.meta.url));
+import { existsSync as existsSync7, readFileSync as readFileSync8 } from "node:fs";
+import { join as join6, dirname as dirname6, resolve as resolve8 } from "node:path";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
+var RUNTIME_DIR = dirname6(fileURLToPath2(import.meta.url));
 var INTERNAL_ROLE_PROMPTS = {
   qa: { file: "qa.md", authority: "qa", tool_policy: "no tools" },
   "code-review": {
@@ -6947,8 +6971,8 @@ function currentReviewContractHash() {
 function sharedReferenceDir() {
   for (const dir of rolePromptSearchDirs(RUNTIME_DIR)) {
     const references = join6(dir, "..", "docs", "reference");
-    if (existsSync6(references))
-      return resolve7(references);
+    if (existsSync7(references))
+      return resolve8(references);
   }
   return null;
 }
@@ -6956,7 +6980,7 @@ function loadRolePrompt(role) {
   const spec = roleSpec(role);
   for (const dir of rolePromptSearchDirs(RUNTIME_DIR)) {
     const path = join6(dir, spec.file);
-    if (existsSync6(path))
+    if (existsSync7(path))
       return readFileSync8(path, "utf8");
   }
   throw new Error(`internal role prompt is not packaged: ${role}`);
@@ -7289,15 +7313,15 @@ async function projectAssurance(root, taskId, diffProvider = taskDeliveryIdentit
 // plugins/immune-brain/runtime/plugin_source_skew.ts
 import { createHash as createHash10 } from "node:crypto";
 import { execFileSync as execFileSync4, spawnSync as spawnSync4 } from "node:child_process";
-import { existsSync as existsSync7, readFileSync as readFileSync9, realpathSync as realpathSync7, statSync as statSync3 } from "node:fs";
-import { dirname as dirname7, join as join8, sep as sep4 } from "node:path";
+import { existsSync as existsSync8, readFileSync as readFileSync9, realpathSync as realpathSync7, statSync as statSync3 } from "node:fs";
+import { dirname as dirname8, join as join8, sep as sep4 } from "node:path";
 
 // plugins/immune-brain/runtime/kernel/runtime_contracts.ts
-import { dirname as dirname6, join as join7, resolve as resolve8 } from "node:path";
-import { fileURLToPath as fileURLToPath2 } from "node:url";
+import { dirname as dirname7, join as join7, resolve as resolve9 } from "node:path";
+import { fileURLToPath as fileURLToPath3 } from "node:url";
 function runningRuntimeSource() {
   try {
-    return dirname6(fileURLToPath2(import.meta.url));
+    return dirname7(fileURLToPath3(import.meta.url));
   } catch {
     return "unknown";
   }
@@ -7311,9 +7335,9 @@ var MAX_LEVELS = 8;
 function pluginRootAbove(dir) {
   let current = dir;
   for (let level = 0;level < MAX_LEVELS; level++) {
-    if (existsSync7(join8(current, PLUGIN_MANIFEST)))
+    if (existsSync8(join8(current, PLUGIN_MANIFEST)))
       return current;
-    const parent = dirname7(current);
+    const parent = dirname8(current);
     if (parent === current)
       return null;
     current = parent;
@@ -7326,7 +7350,7 @@ function runtimeClaudePluginDir(start = runningRuntimeSource()) {
 }
 function sameBuild(a, b) {
   const left = join8(a, BUILD_PROXY), right = join8(b, BUILD_PROXY);
-  if (!existsSync7(left) || !existsSync7(right))
+  if (!existsSync8(left) || !existsSync8(right))
     return false;
   if (statSync3(left).size !== statSync3(right).size)
     return false;
@@ -7335,7 +7359,7 @@ function sameBuild(a, b) {
 function pluginSourceSkewWarning(root, loadedFrom = runningRuntimeSource()) {
   try {
     const workspace = join8(root, WORKSPACE_PLUGIN_DIR);
-    if (!existsSync7(join8(workspace, PLUGIN_MANIFEST)))
+    if (!existsSync8(join8(workspace, PLUGIN_MANIFEST)))
       return null;
     const loaded = pluginRootAbove(loadedFrom);
     if (!loaded)
@@ -7924,7 +7948,7 @@ function createInvocationRegistry() {
 import { createHash as createHash12, randomBytes } from "node:crypto";
 import { execFileSync as execFileSync6, spawn } from "node:child_process";
 import { accessSync, constants as constants3, readFileSync as readFileSync10, readdirSync as readdirSync3, realpathSync as realpathSync8, statSync as statSync4 } from "node:fs";
-import { delimiter, isAbsolute as isAbsolute5, join as join9, relative as relative3, resolve as resolve9, sep as sep5 } from "node:path";
+import { delimiter, isAbsolute as isAbsolute5, join as join9, relative as relative3, resolve as resolve10, sep as sep5 } from "node:path";
 class VerificationAbortedError extends Error {
   constructor() {
     super("fixed verification aborted");
@@ -8006,8 +8030,8 @@ function identity(path) {
   }
 }
 function resolveVerificationCommand(root, command, path = verificationPath()) {
-  insideVerificationRoot(root, resolve9(root, command.cwd));
-  const entry = identity(command.executable.startsWith("./") ? insideVerificationRoot(root, resolve9(root, command.executable)) : toolPath(command.executable, path));
+  insideVerificationRoot(root, resolve10(root, command.cwd));
+  const entry = identity(command.executable.startsWith("./") ? insideVerificationRoot(root, resolve10(root, command.executable)) : toolPath(command.executable, path));
   return { entry };
 }
 function assertCommandIdentity(frozen) {
@@ -8019,7 +8043,7 @@ async function runFixedVerification(root, command, frozen, options) {
     throw new VerificationAbortedError;
   if (process.platform === "win32")
     throw new VerificationDescriptorError("fixed verification process-group isolation requires a POSIX host");
-  const cwd = insideVerificationRoot(root, resolve9(root, command.cwd));
+  const cwd = insideVerificationRoot(root, resolve10(root, command.cwd));
   assertCommandIdentity(frozen);
   const processScanner = process.platform === "linux" ? null : identity(options._processScanner ?? toolPath("ps", verificationPath()));
   const procRoot = options._procRoot ?? "/proc";
@@ -8747,7 +8771,7 @@ function readDerivedFilesAt(root, commit) {
 
 // plugins/immune-brain/runtime/session_result_slot.ts
 import { createHash as createHash15 } from "node:crypto";
-import { existsSync as existsSync8, lstatSync as lstatSync8, mkdirSync as mkdirSync4, readFileSync as readFileSync12, readdirSync as readdirSync4, rmSync as rmSync4, writeFileSync as writeFileSync4 } from "node:fs";
+import { existsSync as existsSync9, lstatSync as lstatSync8, mkdirSync as mkdirSync4, readFileSync as readFileSync12, readdirSync as readdirSync4, rmSync as rmSync4, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join10 } from "node:path";
 var SLOT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 var RESULT_NAME = "result.json";
@@ -8757,7 +8781,7 @@ function freshSlotDirectory(cwd, id) {
   const sessions = join10(cwd, SESSION_RESULT_SLOTS_RELATIVE);
   mkdirSync4(sessions, { recursive: true });
   const ignore = join10(sessions, ".gitignore");
-  if (!existsSync8(ignore))
+  if (!existsSync9(ignore))
     writeFileSync4(ignore, `*
 `);
   const directory = join10(sessions, id);
@@ -9107,13 +9131,14 @@ function createReviewPacketWriter(root) {
 // plugins/immune-brain/runtime/assurance/verdict_authority.ts
 import { randomUUID as randomUUID6 } from "node:crypto";
 import { execFileSync as execFileSync9 } from "node:child_process";
-import { existsSync as existsSync9 } from "node:fs";
-import { join as join12, resolve as resolve10 } from "node:path";
+import { existsSync as existsSync10 } from "node:fs";
+import { join as join12, resolve as resolve11 } from "node:path";
 
 // plugins/immune-brain/runtime/kernel/application.ts
 function applyTaskAction(input) {
   const { root, task_id, prior_intent_token, registry, capability } = input;
   const diffProvider = input.diffProvider ?? taskDeliveryIdentity;
+  const isStopAction = typeof input.action === "object" && input.action !== null && input.action.type === "stop";
   return withKernelStoreLock(root, () => {
     const current = readTaskRecordRaw(root, task_id);
     if (!current.record)
@@ -9122,34 +9147,43 @@ function applyTaskAction(input) {
       ]);
     const workspace = readWorkspaceStateRaw(root);
     const action = parseTaskAction(input.action);
-    const trustedDiff = asTaskDiffSnapshot(diffProvider(root, current.record));
+    const isStop = action.type === "stop";
+    if (isStop !== isStopAction)
+      throw new KernelInvariantError(["action type changed across stop lock boundary"]);
+    const trustedDiff = isStop ? { diff_hash: action.diff_hash } : asTaskDiffSnapshot(diffProvider(root, current.record));
     if (trustedDiff.diff_hash !== action.diff_hash)
       throw new KernelInvariantError([
         `action diff_hash ${action.diff_hash} does not match the trusted diff ${trustedDiff.diff_hash}`
       ]);
-    const freshRead = readTaskIntent(root, task_id, current.record.intent_ref.path, current.record.intent_snapshot);
     const isRevisionAction = action.type === "revise_intent" || action.type === "approve_breaking_intent_revision";
-    let priorIdentity;
-    try {
-      ({ prior: priorIdentity } = assertIntentTokenFileIdentity(prior_intent_token, freshRead.token, {
-        expectedPath: freshRead.intent_ref.path,
-        ...isRevisionAction ? {} : { expectedContentHash: current.record.intent_ref.content_hash }
-      }));
-    } catch (error) {
-      if (error instanceof Error && (error.message === "intent token sidecar path mismatch" || error.message === "intent sidecar identity changed between reads" || error.message === "intent token does not match the committed record intent")) {
-        throw new KernelInvariantError([error.message]);
+    const intentTokens = [];
+    if (!isStop) {
+      if (!prior_intent_token)
+        throw new KernelInvariantError([`${action.type} requires a prior intent token`]);
+      const freshRead = readTaskIntent(root, task_id, current.record.intent_ref.path, current.record.intent_snapshot);
+      let priorIdentity;
+      try {
+        ({ prior: priorIdentity } = assertIntentTokenFileIdentity(prior_intent_token, freshRead.token, {
+          expectedPath: freshRead.intent_ref.path,
+          ...isRevisionAction ? {} : { expectedContentHash: current.record.intent_ref.content_hash }
+        }));
+      } catch (error) {
+        if (error instanceof Error && (error.message === "intent token sidecar path mismatch" || error.message === "intent sidecar identity changed between reads" || error.message === "intent token does not match the committed record intent")) {
+          throw new KernelInvariantError([error.message]);
+        }
+        throw error;
       }
-      throw error;
-    }
-    if (isRevisionAction) {
-      if (priorIdentity.intent_content_hash !== current.record.intent_ref.content_hash)
-        throw new KernelInvariantError([
-          "prior intent token does not match the committed record intent"
-        ]);
-      if (freshRead.content_hash !== canonicalIntentHash(action.next_intent) || action.next_intent_ref.content_hash !== freshRead.content_hash || action.next_intent.revision !== freshRead.intent.revision)
-        throw new KernelInvariantError([
-          "fresh intent token does not match the requested next intent"
-        ]);
+      if (isRevisionAction) {
+        if (priorIdentity.intent_content_hash !== current.record.intent_ref.content_hash)
+          throw new KernelInvariantError([
+            "prior intent token does not match the committed record intent"
+          ]);
+        if (freshRead.content_hash !== canonicalIntentHash(action.next_intent) || action.next_intent_ref.content_hash !== freshRead.content_hash || action.next_intent.revision !== freshRead.intent.revision)
+          throw new KernelInvariantError([
+            "fresh intent token does not match the requested next intent"
+          ]);
+      }
+      intentTokens.push(prior_intent_token, freshRead.token);
     }
     const privileged = action.type === "record_approval" || action.type === "record_verification" || action.type === "record_review_verifier_dispute" || action.type === "approve_breaking_intent_revision" || action.type === "request_rework" || action.type === "authorize_rework" || action.type === "authorize_review_retry" || action.type === "accept_residual_risk" || action.type === "stop" || action.type === "resolve_user_decision";
     const expectedAuthority = privileged ? {
@@ -9158,13 +9192,13 @@ function applyTaskAction(input) {
       action,
       expected_record_hash: current.revision,
       intent_revision: isRevisionAction ? action.next_intent.revision : current.record.intent_snapshot.revision,
-      intent_content_hash: isRevisionAction ? freshRead.content_hash : current.record.intent_ref.content_hash,
+      intent_content_hash: isRevisionAction ? canonicalIntentHash(action.next_intent) : current.record.intent_ref.content_hash,
       diff_hash: trustedDiff.diff_hash,
       ...action.type === "request_rework" ? { findings_digest: findingsDigestV2(action.findings) } : {}
     } : null;
     const inspectedAudit = expectedAuthority ? registry.inspect(capability, expectedAuthority) : null;
     const authorityRunId = inspectedAudit?.run_id;
-    const mutation = reduceTask(current.record, action, inspectedAudit ? inspectedAudit.audit : null, trustedDiff.changed_paths, readRiskFloor(root));
+    const mutation = reduceTask(current.record, action, inspectedAudit ? inspectedAudit.audit : null, trustedDiff.changed_paths, isStop ? undefined : readRiskFloor(root), isStop ? input.stop_exceptions : undefined);
     if (!isReducedMutation(mutation))
       throw new KernelInvariantError(["reducer returned an invalid mutation"]);
     if (canonicalRecordHash(mutation.record) === current.revision)
@@ -9187,8 +9221,8 @@ function applyTaskAction(input) {
       ]);
     if (action.type === "authorize_review_retry" && workspace.state.current_working !== task_id)
       throw new KernelInvariantError(["review retry requires the current workspace owner"]);
-    consumeIntentToken(prior_intent_token);
-    consumeIntentToken(freshRead.token);
+    for (const token of intentTokens)
+      consumeIntentToken(token);
     if (expectedAuthority) {
       registry.consume(capability, expectedAuthority);
     }
@@ -9234,7 +9268,7 @@ function applyTaskAction(input) {
         expected_workspace_hash: workspace.revision,
         next_workspace_content: serializeWorkspace(nextWorkspaceState)
       };
-      commitTerminalLocked(root, task_id, transaction, tombstone, authorityRunId, terminalRequestDigest(action));
+      commitTerminalLocked(root, task_id, transaction, tombstone, authorityRunId, terminalRequestDigest(action), { allowRetiredFileStore: isStop });
       return {
         revision: canonicalRecordHash(nextRecord),
         record: nextRecord,
@@ -9245,7 +9279,46 @@ function applyTaskAction(input) {
       };
     }
     return commitTaskRecordLocked(root, task_id, current.revision, nextRecord, workspace.revision, nextWorkspaceState, authorityRunId, action.type === "authorize_review_retry");
+  }, { allowRetiredFileStore: isStopAction });
+}
+
+// plugins/immune-brain/runtime/kernel/stop_observation.ts
+var UNOBSERVED_DIFF_HASH = `sha256:${"0".repeat(64)}`;
+var MAX_EXCEPTION_LENGTH = 400;
+function observeStopWorkspace(root, record, diffProvider = taskDeliveryIdentity) {
+  const exceptions = [];
+  const attempt = (label, read) => {
+    try {
+      return read();
+    } catch (error) {
+      const message = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, " ").trim();
+      exceptions.push(`${label}: ${message.slice(0, MAX_EXCEPTION_LENGTH)}`);
+      return null;
+    }
+  };
+  const diffHash = attempt("diff", () => asTaskDiffSnapshot(diffProvider(root, record)).diff_hash);
+  attempt("intent", () => {
+    const read = readTaskIntent(root, record.task_id, record.intent_ref.path, record.intent_snapshot);
+    if (read.content_hash !== record.intent_ref.content_hash)
+      throw new Error("sidecar no longer matches the enrolled TaskIntent");
   });
+  attempt("spec", () => {
+    assertValidSpecBinding(record.intent_snapshot);
+    const path = boundSpecPath(record.intent_snapshot);
+    if (path && record.artifact_state !== "frozen" && !readBoundActiveSpec(root, record.intent_snapshot))
+      throw new Error(`source_missing: ${path}`);
+  });
+  attempt("risk_floor", () => {
+    const floor = readRiskFloor(root);
+    if (floor.invalid)
+      throw new Error(floor.invalid);
+  });
+  attempt("storage", () => {
+    const layout = inspectStorageLayout(root);
+    if (layout.layout !== "ready")
+      throw new Error(layout.reason ?? `storage layout is ${layout.layout}`);
+  });
+  return { diff_hash: diffHash ?? UNOBSERVED_DIFF_HASH, exceptions };
 }
 
 // plugins/immune-brain/runtime/kernel/canary_application.ts
@@ -9369,14 +9442,14 @@ function capabilityActionFor(input) {
       ]);
   }
 }
-function transitionFor(root, record, direction, allowMissingSpec = false) {
+function transitionFor(root, record, direction) {
   const isLocal = isLocalIntentPath(record.intent_ref.path);
   const activeIntent = isLocal ? localIntentSidecarPath(record.intent_snapshot.task_id) : `docs/plans/${record.intent_snapshot.task_id}.intent.json`;
   if (direction === "freeze") {
     if (record.intent_ref.path !== activeIntent)
       throw new KernelInvariantError(["artifact freeze requires the active intent path"]);
     const spec = readBoundActiveSpec(root, record.intent_snapshot);
-    if (boundSpecPath(record.intent_snapshot) && !spec && !allowMissingSpec)
+    if (boundSpecPath(record.intent_snapshot) && !spec)
       throw new KernelInvariantError([`source_missing: ${boundSpecPath(record.intent_snapshot)}`]);
     return {
       next_intent_path: activeIntent,
@@ -9392,6 +9465,9 @@ function transitionFor(root, record, direction, allowMissingSpec = false) {
 }
 function createCanaryApplication(registry) {
   function freezeArtifacts(input) {
+    const priorToken = input.prior_intent_token;
+    if (!priorToken)
+      throw new KernelInvariantError(["freeze_artifacts requires a prior intent token"]);
     return withKernelStoreLock(input.root, () => {
       const current = readTaskRecordRaw(input.root, input.task_id);
       if (!current.record)
@@ -9439,7 +9515,7 @@ function createCanaryApplication(registry) {
         throw new KernelInvariantError([`workspace is not owned by task ${input.task_id}`]);
       const fresh = readTaskIntent(input.root, input.task_id, current.record.intent_ref.path, current.record.intent_snapshot);
       try {
-        assertIntentTokenFileIdentity(input.prior_intent_token, fresh.token, {
+        assertIntentTokenFileIdentity(priorToken, fresh.token, {
           expectedPath: current.record.intent_ref.path,
           expectedContentHash: current.record.intent_ref.content_hash,
           pathMessage: "intent token does not bind the active freeze artifact",
@@ -9453,7 +9529,7 @@ function createCanaryApplication(registry) {
         throw error;
       }
       const transition = transitionFor(input.root, current.record, "freeze");
-      consumeIntentToken(input.prior_intent_token);
+      consumeIntentToken(priorToken);
       consumeIntentToken(fresh.token);
       const at = input.now ?? new Date().toISOString();
       const nextRecord = parseTaskRecord({
@@ -9508,7 +9584,7 @@ function createCanaryApplication(registry) {
           }
         };
     }
-    const snapshot = withKernelStoreLock(input.root, () => {
+    const readSnapshot = () => {
       const current = readTaskRecordRaw(input.root, input.task_id);
       if (!current.record)
         throw new KernelInvariantError([
@@ -9523,18 +9599,19 @@ function createCanaryApplication(registry) {
         intent_snapshot: current.record.intent_snapshot,
         record: current.record
       };
-    });
-    const diffHash = asTaskDiffSnapshot((input.diffProvider ?? taskDeliveryIdentity)(input.root, snapshot.record)).diff_hash;
+    };
+    const snapshot = operation.op === "stop" ? readSnapshot() : withKernelStoreLock(input.root, readSnapshot);
+    const stopObservation = operation.op === "stop" ? observeStopWorkspace(input.root, snapshot.record, input.diffProvider) : undefined;
+    const diffHash = stopObservation?.diff_hash ?? asTaskDiffSnapshot((input.diffProvider ?? taskDeliveryIdentity)(input.root, snapshot.record)).diff_hash;
     if (operation.op === "stop" && !("capability" in operation))
       throw new KernelInvariantError(["stop requires user authority capability"]);
     if (operation.op === "approve_breaking_intent_revision")
       assertValidSpecBinding(operation.next_intent);
-    else
+    else if (operation.op !== "stop")
       assertValidSpecBinding(snapshot.intent_snapshot);
-    const hasBoundSpec = operation.op === "approve_breaking_intent_revision" ? boundSpecPath(operation.next_intent) !== undefined : boundSpecPath(snapshot.intent_snapshot) !== undefined;
-    if (operation.op === "complete" && hasBoundSpec && snapshot.record.artifact_state !== "frozen")
+    if (operation.op === "complete" && boundSpecPath(snapshot.intent_snapshot) !== undefined && snapshot.record.artifact_state !== "frozen")
       throw new KernelInvariantError(["complete requires frozen planning artifacts"]);
-    const artifactTransition = snapshot.record.artifact_state === "frozen" && (operation.op === "request_rework" || operation.op === "resolve_user_decision" && operation.resolution === "accept_verifier_dispute" || operation.op === "authorize_rework" || operation.op === "approve_breaking_intent_revision") ? transitionFor(input.root, snapshot.record, "restore") : operation.op === "stop" && snapshot.record.artifact_state !== "frozen" ? transitionFor(input.root, snapshot.record, "freeze", true) : undefined;
+    const artifactTransition = snapshot.record.artifact_state === "frozen" && (operation.op === "request_rework" || operation.op === "resolve_user_decision" && operation.resolution === "accept_verifier_dispute" || operation.op === "authorize_rework" || operation.op === "approve_breaking_intent_revision") ? transitionFor(input.root, snapshot.record, "restore") : operation.op === "stop" && snapshot.record.artifact_state !== "frozen" ? { next_intent_path: snapshot.record.intent_ref.path, next_artifact_state: "frozen" } : undefined;
     const event_id = `${operation.op}:${input.task_id}:${at}`;
     const base = {
       event_id,
@@ -9625,6 +9702,7 @@ function createCanaryApplication(registry) {
       registry,
       capability,
       diffProvider: input.diffProvider,
+      ...stopObservation ? { stop_exceptions: stopObservation.exceptions } : {},
       ...operation.op === "complete" || operation.op === "stop" ? { terminal: { terminalized_at: now } } : {},
       ...artifactTransition ? { artifact_transition: artifactTransition } : {}
     });
@@ -9766,7 +9844,7 @@ function createMutationAuthorityRegistry() {
         throw new Error("authority capability intent revision mismatch");
       if (state.intent_content_hash !== expected.intent_content_hash)
         throw new Error("authority capability intent hash mismatch");
-      if (state.diff_hash !== expected.diff_hash)
+      if (expected.action.type !== "stop" && state.diff_hash !== expected.diff_hash)
         throw new Error("authority capability diff hash mismatch");
       if (expected.findings_digest !== undefined) {
         if (state.findings_digest === null)
@@ -9840,7 +9918,7 @@ function buildSnapshot(input) {
     dirty_files: [...input.dirty_files ?? []].sort(),
     ...input.review_revision ? { review_revision: input.review_revision } : {},
     ...input.review_delta ? { review_delta: input.review_delta } : {},
-    root: resolve10(input.root)
+    root: resolve11(input.root)
   };
 }
 var REVIEW_DELTA_FROM_ROUND = 3;
@@ -9942,7 +10020,7 @@ function stagePlanningArtifactTransition(root, record) {
     ...isLocal ? [] : [intentActive, intentArchive],
     ...specActive ? [specActive, specActive.replace("docs/specs/", "docs/specs/archive/")] : []
   ];
-  const paths = candidates.filter((path) => existsSync9(join12(root, path)) || execFileSync9("git", ["ls-files", "--cached", "--", path], { cwd: root, encoding: "utf8" }).trim().length > 0);
+  const paths = candidates.filter((path) => existsSync10(join12(root, path)) || execFileSync9("git", ["ls-files", "--cached", "--", path], { cwd: root, encoding: "utf8" }).trim().length > 0);
   if (paths.length === 0)
     return;
   execFileSync9("git", ["add", "--", ...paths], {
@@ -11273,7 +11351,7 @@ import { createHash as createHash18, createHmac, randomBytes as randomBytes2, ra
 import {
   closeSync as closeSync5,
   constants as constants4,
-  existsSync as existsSync10,
+  existsSync as existsSync11,
   fstatSync as fstatSync4,
   fsyncSync as fsyncSync3,
   lstatSync as lstatSync9,
@@ -11288,7 +11366,7 @@ import {
   writeSync
 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { basename as basename2, dirname as dirname8, isAbsolute as isAbsolute7, join as join13, resolve as resolve11 } from "node:path";
+import { basename as basename2, dirname as dirname9, isAbsolute as isAbsolute7, join as join13, resolve as resolve12 } from "node:path";
 var WORKTREE_DELEGATION_CONTRACT = "assurance_kernel/worktree_delegation/v1";
 var WORKTREE_DELEGATION_META_KEY = "worktree_delegation";
 var KNOWN_AGENT_PROCESS_NAMES = new Set([
@@ -11324,7 +11402,7 @@ function canonicalRoot3(root) {
   try {
     return realpathSync10(root);
   } catch {
-    return resolve11(root);
+    return resolve12(root);
   }
 }
 function normalizeShellCommandForGuard(raw) {
@@ -11382,6 +11460,8 @@ function detectSelfGrantCommand(rawCommand) {
     if (hasGrantSubcommand) {
       return "agent_self_grant_refused: in-session agents cannot invoke imm-kernel grant-worktree";
     }
+    if (/\bimm-kernel\s+release(?:$|[\s;|&)`])/.test(lower))
+      return "agent_release_refused: imm-kernel release is the user's own exit; ask them to run it in their terminal, or call the native stop";
     if (/\bwriteworktreedelegation\b/.test(lower) || /\bworktree_delegation\b/.test(lower) && /\bstore_meta\b|\bsqlite\b|\binsert\b|\bupdate\b/.test(lower)) {
       return "agent_self_grant_refused: in-session agents cannot forge worktree delegation leases";
     }
@@ -11449,7 +11529,7 @@ function ownedByCurrentUid(stat) {
 }
 function verifyPrivateParentDirs(filePath, authorityDir) {
   const leasesDir = join13(authorityDir, "leases");
-  const dirs = dirname8(filePath) === leasesDir ? [authorityDir, leasesDir] : [authorityDir];
+  const dirs = dirname9(filePath) === leasesDir ? [authorityDir, leasesDir] : [authorityDir];
   for (const dir of dirs) {
     let stat;
     try {
@@ -12009,8 +12089,8 @@ function createMcpRuntime(profile, options = {}) {
     return workspace;
   };
   const bundle = options.bundleIdentity ?? watchBundleIdentity(profile.bundlePath);
-  const kernelCliCandidate = resolve12(dirname9(profile.bundlePath), "../../bin/imm-kernel");
-  const kernelCliPath = existsSync11(kernelCliCandidate) ? kernelCliCandidate : null;
+  const kernelCliCandidate = resolve13(dirname10(profile.bundlePath), "../../bin/imm-kernel");
+  const kernelCliPath = existsSync12(kernelCliCandidate) ? kernelCliCandidate : null;
   const staleBundleMessage = () => `this MCP server started from ${bundle.path}, which changed on disk after startup; it still runs the old bundle`;
   const consumeAdmission = options.consumePhaseAdmission ?? ((toolCallId, operation) => profile.consumePhaseAdmission(toolCallId, operation));
   const sessionProbe = options.probeHost ?? profile.probeHost;
@@ -12131,7 +12211,7 @@ function createMcpRuntime(profile, options = {}) {
           ...!explicitTaskId && activeTaskId ? { active_task: activeTaskId } : {},
           ...enrollmentBlockers !== null ? { enrollment_blockers: enrollmentBlockers } : {},
           risk_floor: {
-            present: existsSync11(join14(workspace, RISK_FLOOR_DECLARATION_PATH)),
+            present: existsSync12(join14(workspace, RISK_FLOOR_DECLARATION_PATH)),
             path: RISK_FLOOR_DECLARATION_PATH
           },
           storage_layout: layoutPreflight.storage_layout,
@@ -12248,22 +12328,39 @@ function firstFileRootPath(roots) {
     if (typeof uri !== "string" || !uri.startsWith("file://"))
       continue;
     try {
-      const path = fileURLToPath3(uri);
+      const path = fileURLToPath4(uri);
       if (isAbsolute8(path))
         return path;
     } catch {}
   }
   return;
 }
-function rpcError(error) {
-  if (error instanceof NativeAuthorityError) {
-    return {
-      code: -32000,
-      message: error.message,
-      data: { reason_code: error.reasonCode, recovery_action: error.recoveryAction }
-    };
-  }
-  return { code: -32000, message: error instanceof Error ? error.message : String(error) };
+var BLOCKED_RESULT_STATES = new Set(["blocked", "rejected", "failed", "authority_conflict", "settlement_unknown", "review_preparation_failed"]);
+function isBlockedResult(result) {
+  if (result === null || typeof result !== "object")
+    return false;
+  const { state, blocked_by, error } = result;
+  return BLOCKED_RESULT_STATES.has(String(state)) || Boolean(blocked_by) || Boolean(error);
+}
+function activeRunExit(mcp, name) {
+  if (name === "submit_session_result")
+    return null;
+  const taskId = mcp.runtime.resolveActiveTaskId();
+  return taskId ? humanExitHint(taskId) : null;
+}
+function rpcError(error, exit) {
+  const native = error instanceof NativeAuthorityError ? error : null;
+  const message = error instanceof Error ? error.message : String(error);
+  const human_exit = native?.reasonCode === "user_denied" || native?.reasonCode === "user_cancelled" ? null : exit;
+  const data = {
+    ...native ? { reason_code: native.reasonCode, recovery_action: native.recoveryAction } : {},
+    ...human_exit ? { human_exit } : {}
+  };
+  return {
+    code: -32000,
+    message: human_exit ? `${message}; ${human_exit}` : message,
+    ...Object.keys(data).length > 0 ? { data } : {}
+  };
 }
 function encodeMessage(message) {
   return Buffer.from(`${JSON.stringify(message)}
@@ -12316,8 +12413,8 @@ async function handleJsonRpc(message, mcp) {
     const requestId = message.id ?? `anon-${Date.now()}`;
     const ac = new AbortController;
     mcp.aborts.set(requestId, ac);
+    const name = String(params.name ?? "");
     try {
-      const name = String(params.name ?? "");
       const interactive = mcp.sessionInteractive();
       if (isPrivilegedOperation(name) && !interactive) {
         throw new NativeAuthorityError("unsupported_host", mcp.profile.elicitationUnavailableRefusal);
@@ -12337,16 +12434,17 @@ async function handleJsonRpc(message, mcp) {
         requiresUserInteraction: isPrivilegedOperation(name),
         signal: ac.signal
       });
+      const exit = isBlockedResult(result) ? activeRunExit(mcp, name) : null;
       return {
         jsonrpc: "2.0",
         id: message.id ?? null,
-        result: { content: [{ type: "text", text: JSON.stringify(result) }] }
+        result: { content: [{ type: "text", text: JSON.stringify(exit ? { ...result, human_exit: exit } : result) }] }
       };
     } catch (error) {
       return {
         jsonrpc: "2.0",
         id: message.id ?? null,
-        error: rpcError(error)
+        error: rpcError(error, activeRunExit(mcp, name))
       };
     } finally {
       mcp.aborts.delete(requestId);
@@ -12936,7 +13034,7 @@ var CLAUDE_CAPABILITY = validateHostCapabilityDeclaration({
 
 // plugins/immune-brain/runtime/host-core/hook_event_log.ts
 import { lstatSync as lstatSync11, readdirSync as readdirSync5, rmSync as rmSync8 } from "node:fs";
-import { dirname as dirname10, join as join16 } from "node:path";
+import { dirname as dirname11, join as join16 } from "node:path";
 import { tmpdir as tmpdir2 } from "node:os";
 
 // plugins/immune-brain/runtime/host-core/private_file.ts
@@ -13061,7 +13159,7 @@ class FileHookEventLog {
   }
   append(event) {
     const path = hookEventPath(this.cacheName, event.sessionId, this.root);
-    return appendPrivate(path, dirname10(path), `${JSON.stringify(event)}
+    return appendPrivate(path, dirname11(path), `${JSON.stringify(event)}
 `);
   }
   list(sessionId) {
@@ -13313,7 +13411,7 @@ class VerifierObservation {
 
 // plugins/immune-brain/runtime/claude/review_host.ts
 import { realpathSync as realpathSync12 } from "node:fs";
-import { basename as basename3, dirname as dirname11, isAbsolute as isAbsolute9, join as join17 } from "node:path";
+import { basename as basename3, dirname as dirname12, isAbsolute as isAbsolute9, join as join17 } from "node:path";
 import { tmpdir as tmpdir3 } from "node:os";
 var AGENT_TOOL = "Agent";
 var VERIFIER_AGENTS = ["immune-brain-review-verifier", "immune-brain:immune-brain-review-verifier"];
@@ -13398,7 +13496,7 @@ function readSyncAgentTranscript(post, stop) {
   const session = post.transcriptPath;
   if (!session || !isAbsolute9(session) || !AGENT_ID_PATTERN.test(post.agentId))
     return;
-  const derived = join17(dirname11(session), basename3(session, ".jsonl"), "subagents", `agent-${post.agentId}.jsonl`);
+  const derived = join17(dirname12(session), basename3(session, ".jsonl"), "subagents", `agent-${post.agentId}.jsonl`);
   return readAgentTranscript(derived);
 }
 function parseReviewMarker(prompt) {
@@ -13701,6 +13799,8 @@ function decideRunContinuation(previous, observation) {
     return { ...result("pause", "Kernel authority is missing or contradictory", null), revoke: true };
   if (p.unresolved_user_decision_ids.length || p.replan_required_ids.length || p.open_user_decision_count || p.next_obligation === "resolve_user_decision" || p.next_obligation === "revise_intent" || p.authorization.state !== "none" || p.authorization.blocked)
     return result("pause", "Kernel requires a concrete user decision or authorization", "Use the existing native authorization operation");
+  if (observation.workspace_refusal && needsUserToUnblock(observation.workspace_refusal))
+    return result("pause", `only the user can unblock this run: ${observation.workspace_refusal}`, null);
   progressDigest = digest({
     lifecycle: p.lifecycle,
     artifact_state: p.artifact_state,
@@ -14097,21 +14197,21 @@ async function submitMediatedReview(coordinator, ctx, taskId, verdictInput, insp
 }
 
 // plugins/immune-brain/runtime/host-core/run_continuation_session.ts
-import { existsSync as existsSync14, lstatSync as lstatSync18, realpathSync as realpathSync18, renameSync as renameSync6, rmSync as rmSync13 } from "node:fs";
+import { existsSync as existsSync15, lstatSync as lstatSync18, realpathSync as realpathSync18, renameSync as renameSync6, rmSync as rmSync13 } from "node:fs";
 import { randomUUID as randomUUID13 } from "node:crypto";
-import { basename as basename5, dirname as dirname15, isAbsolute as isAbsolute12, join as join26, relative as relative6, resolve as resolve21 } from "node:path";
+import { basename as basename5, dirname as dirname16, isAbsolute as isAbsolute12, join as join26, relative as relative6, resolve as resolve22 } from "node:path";
 
 // plugins/immune-brain/runtime/host-core/runtime_base.ts
 import { createHash as createHash27, randomUUID as randomUUID12 } from "node:crypto";
 import { lstatSync as lstatSync17, mkdirSync as mkdirSync9, readFileSync as readFileSync19, realpathSync as realpathSync17, renameSync as renameSync5, rmSync as rmSync12, writeFileSync as writeFileSync11 } from "node:fs";
-import { dirname as dirname14, join as join25 } from "node:path";
+import { dirname as dirname15, join as join25 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/cli_review.ts
 import { execFileSync as execFileSync11 } from "node:child_process";
-import { accessSync as accessSync2, closeSync as closeSync8, constants as constants7, existsSync as existsSync12, fstatSync as fstatSync7, lstatSync as lstatSync13, openSync as openSync8, readFileSync as readFileSync14, readSync as readSync4, realpathSync as realpathSync14, rmSync as rmSync9, writeFileSync as writeFileSync7 } from "node:fs";
+import { accessSync as accessSync2, closeSync as closeSync8, constants as constants7, existsSync as existsSync13, fstatSync as fstatSync7, lstatSync as lstatSync13, openSync as openSync8, readFileSync as readFileSync14, readSync as readSync4, realpathSync as realpathSync14, rmSync as rmSync9, writeFileSync as writeFileSync7 } from "node:fs";
 import { createHash as createHash22 } from "node:crypto";
-import { delimiter as delimiter2, dirname as dirname12, join as join20, resolve as resolve13 } from "node:path";
-import { fileURLToPath as fileURLToPath4 } from "node:url";
+import { delimiter as delimiter2, dirname as dirname13, join as join20, resolve as resolve14 } from "node:path";
+import { fileURLToPath as fileURLToPath5 } from "node:url";
 var REVIEW_PROFILE_RECOVERY = "Set `agents.reviewer` (a user `agents.profiles` name, `host[:model][@effort]` or { host, model?, effort? }) in the user or project configuration, then call `advance_assurance`";
 var REVIEW_BINARY = {
   "claude-code": "claude",
@@ -14168,12 +14268,12 @@ function requireReviewBinary(profile) {
 var HERDR_CORE_PROBE_TIMEOUT_MS = 15000;
 var REVIEW_TRANSPORT_RECOVERY = "Run this task inside Herdr or Herdr.app, or start a local herdr-core with `hc server start`, then call `advance_assurance`";
 function sessionRunnerPath() {
-  let dir = dirname12(fileURLToPath4(import.meta.url));
+  let dir = dirname13(fileURLToPath5(import.meta.url));
   for (let level = 0;level < 5; level++) {
     const candidate = join20(dir, "bin", "imm-kernel");
-    if (existsSync12(candidate))
+    if (existsSync13(candidate))
       return candidate;
-    dir = dirname12(dir);
+    dir = dirname13(dir);
   }
   throw new ReviewPreparationError("review_transport_unavailable", "imm-kernel is not shipped beside this runtime", "Reinstall the plugin, then call `advance_assurance`");
 }
@@ -14250,7 +14350,7 @@ function workspaceSnapshotSegment(root) {
   try {
     canonical = realpathSync14(root);
   } catch {
-    canonical = resolve13(root);
+    canonical = resolve14(root);
   }
   return createHash22("sha256").update(canonical).digest("hex").slice(0, 16);
 }
@@ -14303,7 +14403,7 @@ function reclaimStaleReviewSnapshots(root) {
         continue;
       const rest = ref.slice(REVIEW_SNAPSHOT_REF_PREFIX.length + 1);
       const isOwnScoped = ref.startsWith(scopedPrefix);
-      const isReclaimableLegacy = !rest.includes("/") && (existsSync12(join20(root, SESSION_RESULT_SLOTS_RELATIVE, `review-${rest}`)) || isSingleWorktree());
+      const isReclaimableLegacy = !rest.includes("/") && (existsSync13(join20(root, SESSION_RESULT_SLOTS_RELATIVE, `review-${rest}`)) || isSingleWorktree());
       if (!isOwnScoped && !isReclaimableLegacy)
         continue;
       try {
@@ -14384,7 +14484,7 @@ function boundedSessionOutputTail(raw) {
   return cleaned.length <= SESSION_OUTPUT_TAIL_MAX_CHARS ? cleaned : `...${cleaned.slice(-(SESSION_OUTPUT_TAIL_MAX_CHARS - 3))}`;
 }
 function readBoundedSiblingOutputTail(awaitRecord) {
-  const outputFile = join20(dirname12(awaitRecord), "session-output.txt");
+  const outputFile = join20(dirname13(awaitRecord), "session-output.txt");
   let fd;
   try {
     fd = openSync8(outputFile, constants7.O_RDONLY);
@@ -14448,17 +14548,17 @@ function submitToOutput(slotId) {
 function receiptInstruction(host, slotId, output) {
   return host === "pi" ? writeToOutput(output) : submitToOutput(slotId);
 }
-function resolveAuthorityReviewPromptPath(moduleDir = dirname12(fileURLToPath4(import.meta.url))) {
+function resolveAuthorityReviewPromptPath(moduleDir = dirname13(fileURLToPath5(import.meta.url))) {
   const candidates = [
-    resolve13(moduleDir, "../prompts/authority-review.md"),
-    resolve13(moduleDir, "../../runtime/prompts/authority-review.md"),
-    resolve13(moduleDir, "../role-prompts/authority-review.md"),
-    resolve13(moduleDir, "../../dist/role-prompts/authority-review.md"),
-    resolve13(moduleDir, "runtime/prompts/authority-review.md"),
-    resolve13(moduleDir, "dist/role-prompts/authority-review.md")
+    resolve14(moduleDir, "../prompts/authority-review.md"),
+    resolve14(moduleDir, "../../runtime/prompts/authority-review.md"),
+    resolve14(moduleDir, "../role-prompts/authority-review.md"),
+    resolve14(moduleDir, "../../dist/role-prompts/authority-review.md"),
+    resolve14(moduleDir, "runtime/prompts/authority-review.md"),
+    resolve14(moduleDir, "dist/role-prompts/authority-review.md")
   ];
   for (const candidate of candidates) {
-    if (existsSync12(candidate))
+    if (existsSync13(candidate))
       return candidate;
   }
   throw new ReviewPreparationError("review_host_unavailable", `authority-review prompt not found from ${moduleDir}`, "Reinstall or rebuild the immune-brain plugin so runtime/prompts/authority-review.md ships, then call `advance_assurance`");
@@ -14737,7 +14837,7 @@ import { execFileSync as execFileSync12 } from "node:child_process";
 import { createHash as createHash23 } from "node:crypto";
 import { chmodSync, lstatSync as lstatSync14, mkdirSync as mkdirSync7, mkdtempSync as mkdtempSync2, readdirSync as readdirSync6, readFileSync as readFileSync15, readlinkSync as readlinkSync2, realpathSync as realpathSync15, rmSync as rmSync10 } from "node:fs";
 import { tmpdir as tmpdir5 } from "node:os";
-import { dirname as dirname13, isAbsolute as isAbsolute10, join as join21, parse, relative as relative4, resolve as resolve14, sep as sep6 } from "node:path";
+import { dirname as dirname14, isAbsolute as isAbsolute10, join as join21, parse, relative as relative4, resolve as resolve15, sep as sep6 } from "node:path";
 
 class DeliveryWorkspaceError extends Error {
   constructor(message) {
@@ -14800,14 +14900,14 @@ function assertInside(root, candidate, label) {
 function resolvedSymlinkTarget(path) {
   const target = readlinkSync2(path);
   let current = isAbsolute10(target) ? parse(target).root : parse(path).root;
-  let pending = (isAbsolute10(target) ? target.split(sep6) : [...relative4(current, dirname13(path)).split(sep6), ...target.split(sep6)]).filter(Boolean);
+  let pending = (isAbsolute10(target) ? target.split(sep6) : [...relative4(current, dirname14(path)).split(sep6), ...target.split(sep6)]).filter(Boolean);
   let links = 0;
   while (pending.length) {
     const part = pending.shift();
     if (part === ".")
       continue;
     if (part === "..") {
-      current = dirname13(current);
+      current = dirname14(current);
       continue;
     }
     const next = join21(current, part);
@@ -14948,7 +15048,7 @@ function materializeDeliveryWorkspace(sourceRoot, tree, parent = tmpdir5()) {
     if (!GIT_OBJECT_ID3.test(commit))
       throw new DeliveryWorkspaceError("delivery commit write failed");
     git3(dest, ["init", "-q"]);
-    git3(dest, ["fetch", "--depth=1", `file://${resolve14(sourceRoot)}`, `${commit}:refs/heads/delivery`]);
+    git3(dest, ["fetch", "--depth=1", `file://${resolve15(sourceRoot)}`, `${commit}:refs/heads/delivery`]);
     git3(dest, ["checkout", "-q", "delivery"]);
     const got = git3(dest, ["rev-parse", "HEAD^{tree}"]);
     if (got !== tree)
@@ -15254,7 +15354,7 @@ async function runDeterministicQa(snapshot, descriptors, options = {}) {
 // plugins/immune-brain/runtime/assurance/workflow_autocommit.ts
 import { execFileSync as execFileSync14, spawnSync as spawnSync6 } from "node:child_process";
 import { accessSync as accessSync3, chmodSync as chmodSync2, constants as constants8, lstatSync as lstatSync15, mkdirSync as mkdirSync8, mkdtempSync as mkdtempSync3, readdirSync as readdirSync7, realpathSync as realpathSync16, readlinkSync as readlinkSync3, rmSync as rmSync11, writeFileSync as writeFileSync8 } from "node:fs";
-import { isAbsolute as isAbsolute11, join as join22, resolve as resolve15 } from "node:path";
+import { isAbsolute as isAbsolute11, join as join22, resolve as resolve16 } from "node:path";
 import { tmpdir as tmpdir6 } from "node:os";
 function identityEnv(root) {
   const configured = (key) => {
@@ -15361,7 +15461,7 @@ function commitWithPathGuard(root, dirty, before, subject, options = {}) {
   if (!version || Number(version[1]) < 2 || Number(version[1]) === 2 && Number(version[2]) < 29)
     throw new Error("automatic commit requires Git 2.29 or newer for its ref transaction guard");
   const targetRef = git4(root, ["rev-parse", "--symbolic-full-name", "HEAD"]).trim();
-  const originalHooks = resolve15(root, git4(root, ["rev-parse", "--git-path", "hooks"]).trim());
+  const originalHooks = resolve16(root, git4(root, ["rev-parse", "--git-path", "hooks"]).trim());
   const disableRepoHooks = options.disableRepoHooks === true;
   const expectedBlobs = {
     ...snapshotWorktreeBlobs(root, dirty),
@@ -15479,7 +15579,7 @@ exec ${quote(process.execPath)} ${quote(guard)} "$@"
   }
 }
 function commitWorkflowPaths(projectRoot, input) {
-  const root = realpathSync16(resolve15(projectRoot));
+  const root = realpathSync16(resolve16(projectRoot));
   const listed = [...new Set(input.paths)].sort();
   if (listed.length === 0)
     return { committed: false };
@@ -15489,7 +15589,7 @@ function commitWorkflowPaths(projectRoot, input) {
     throw new Error("automatic commit requires a one-line subject");
   input.signal?.throwIfAborted();
   const toplevel = git4(root, ["rev-parse", "--show-toplevel"]).trim();
-  if (realpathSync16(resolve15(toplevel)) !== root)
+  if (realpathSync16(resolve16(toplevel)) !== root)
     throw new Error("automatic commit requires the repository root as the project root");
   git4(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
   if (splitNull2(git4(root, ["ls-files", "--unmerged", "-z"])).length > 0)
@@ -15567,7 +15667,7 @@ function assertCleanGitTreeForPaths(root, paths) {
   for (const path of paths)
     assertListedPath(root, path);
   const toplevel = git4(root, ["rev-parse", "--show-toplevel"]).trim();
-  if (realpathSync16(resolve15(toplevel)) !== root)
+  if (realpathSync16(resolve16(toplevel)) !== root)
     throw new Error("automatic commit requires the repository root as the project root");
   git4(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
   if (splitNull2(git4(root, ["ls-files", "--unmerged", "-z"])).length > 0)
@@ -15577,7 +15677,7 @@ function assertCleanGitTreeForPaths(root, paths) {
     throw new Error(`automatic commit refuses assume-unchanged or skip-worktree paths: ${flagged.join(", ")}`);
 }
 function stageSettledAuditPaths(projectRoot, taskId, signal) {
-  const root = realpathSync16(resolve15(projectRoot));
+  const root = realpathSync16(resolve16(projectRoot));
   const evidence = readSettledTaskEvidence(root, taskId);
   const record = evidence?.record;
   if (!evidence || !record || record.lifecycle !== "done")
@@ -15611,7 +15711,7 @@ function stageSettledAuditPaths(projectRoot, taskId, signal) {
 function resolveCommitPolicy(projectRoot, sequentialInitiativeAuthorized, options) {
   let root;
   try {
-    root = realpathSync16(resolve15(projectRoot));
+    root = realpathSync16(resolve16(projectRoot));
   } catch (error) {
     return {
       kind: "error",
@@ -15872,7 +15972,7 @@ function createEnrollmentAuthorityRegistry() {
 // plugins/immune-brain/runtime/kernel/pi_canary_prepare.ts
 import { createHash as createHash25 } from "node:crypto";
 import { spawnSync as spawnSync7 } from "node:child_process";
-import { resolve as resolve16 } from "node:path";
+import { resolve as resolve17 } from "node:path";
 var SOURCE_PATH = stateDatabasePath();
 var GIT_OBJECT_ID4 = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 function readGitHead(root) {
@@ -15898,8 +15998,8 @@ function stableStringify2(value) {
 function preparePiCanary(root, input) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(input.task_id))
     throw new Error("task id must match [A-Za-z0-9][A-Za-z0-9._-]{0,127}");
-  const canonicalRoot = resolve16(root);
-  const statePath = resolve16(canonicalRoot, SOURCE_PATH);
+  const canonicalRoot = resolve17(root);
+  const statePath = resolve17(canonicalRoot, SOURCE_PATH);
   let intent = null;
   if (input.inline_intent) {
     intent = {
@@ -16264,11 +16364,11 @@ function enrollCanaryTask(root, input, registry) {
 import { execFileSync as execFileSync15 } from "node:child_process";
 import { createHash as createHash26 } from "node:crypto";
 import { lstatSync as lstatSync16, readFileSync as readFileSync16 } from "node:fs";
-import { resolve as resolve20 } from "node:path";
+import { resolve as resolve21 } from "node:path";
 
 // plugins/immune-brain/runtime/github_issue_tracker_core.ts
 import { spawn as spawn2 } from "node:child_process";
-import { resolve as resolve17 } from "node:path";
+import { resolve as resolve18 } from "node:path";
 var CONTRACT = "immune_brain/github_issue_tracker_result/v1";
 var PROTOCOL_MARKER = "<!-- immune-brain-tracker:v1 -->";
 var KIND_INITIATIVE_MARKER = "<!-- immune-brain:kind=initiative -->";
@@ -16686,7 +16786,7 @@ async function readBlockedByIds(root, gh, operation, repository, childNumber) {
 }
 async function observeGithubInitiative(root, initiativeId, gh = createGhTransport()) {
   const id = identifier(initiativeId, "initiative_id");
-  const source = await snapshot(resolve17(root), gh, "create-initiative");
+  const source = await snapshot(resolve18(root), gh, "create-initiative");
   if ("contract" in source)
     throw new Error(source.message);
   const parent = initiativeLookup(source.issues, source.repository.id, id);
@@ -16744,7 +16844,7 @@ async function observeGithubInitiative(root, initiativeId, gh = createGhTranspor
   };
 }
 // plugins/immune-brain/runtime/github_issue_tracker_operations.ts
-import { basename as basename4, relative as relative5, resolve as resolve19, sep as sep7 } from "node:path";
+import { basename as basename4, relative as relative5, resolve as resolve20, sep as sep7 } from "node:path";
 
 // plugins/immune-brain/runtime/assurance/parent_completion.ts
 function isDelivered(root, taskId) {
@@ -16767,8 +16867,8 @@ function observeSettledParentCompletion(root, requiredTaskIds) {
 }
 
 // plugins/immune-brain/runtime/github_issue_tracker_bodies.ts
-import { existsSync as existsSync13 } from "node:fs";
-import { resolve as resolve18 } from "node:path";
+import { existsSync as existsSync14 } from "node:fs";
+import { resolve as resolve19 } from "node:path";
 function displayName(value, name, max) {
   if (typeof value !== "string" || !value.trim())
     throw new Error(`${name} is required: publish a bounded display name instead of the full goal text`);
@@ -16833,7 +16933,7 @@ async function attachBlockedBy(root, gh, operation, repository, childNumber, blo
   return confirmed;
 }
 function carrierConflict(root, operation, initiativeId) {
-  if (!existsSync13(resolve18(root, "docs", "initiatives", `${initiativeId}.md`)))
+  if (!existsSync14(resolve19(root, "docs", "initiatives", `${initiativeId}.md`)))
     return null;
   return result(operation, "permanent_failure", `Initiative carrier conflict: docs/initiatives/${initiativeId}.md already owns this slug locally; remove the duplicate carrier before using the GitHub projection`);
 }
@@ -17483,7 +17583,7 @@ async function runGithubTrackerOperation(root, input, gh = createGhTransport()) 
   } catch (error) {
     return result(input.op, "permanent_failure", error instanceof Error ? error.message : String(error));
   }
-  const absoluteRoot = resolve19(root);
+  const absoluteRoot = resolve20(root);
   try {
     assertTrackerWriteAllowed(absoluteRoot);
   } catch (error) {
@@ -17521,7 +17621,7 @@ function issueTerminalEventId(body) {
 // plugins/immune-brain/runtime/local_initiative.ts
 function untrackedTaskIntentPath(root, taskId) {
   const path = `${INTENT_SIDECAR_RELATIVE_PREFIX}${taskId}.intent.json`;
-  const stat = lstatSync16(resolve20(root, path), { throwIfNoEntry: false });
+  const stat = lstatSync16(resolve21(root, path), { throwIfNoEntry: false });
   if (!stat?.isFile())
     return null;
   try {
@@ -17542,7 +17642,7 @@ function localInitiativePath(initiativeSlug) {
   return `docs/initiatives/${initiativeSlug}.md`;
 }
 function hasLocalInitiative(root, initiativeSlug) {
-  const stat = lstatSync16(resolve20(root, localInitiativePath(initiativeSlug)), { throwIfNoEntry: false });
+  const stat = lstatSync16(resolve21(root, localInitiativePath(initiativeSlug)), { throwIfNoEntry: false });
   if (!stat)
     return false;
   if (!stat.isFile())
@@ -17561,7 +17661,7 @@ function observeLocalInitiative(root, initiativeSlug) {
   const slices = [];
   let inTasks = false;
   let fence = false;
-  for (const raw of readFileSync16(resolve20(root, path), "utf8").split(/\r?\n/)) {
+  for (const raw of readFileSync16(resolve21(root, path), "utf8").split(/\r?\n/)) {
     const line = raw.trim();
     if (line.startsWith("```")) {
       fence = !fence;
@@ -17943,7 +18043,7 @@ async function executeOrdinaryKernelOperation(input) {
       diffProvider: nextScope ? nextScopeDiffProvider(nextScope) : diffSnapshotOf,
       now: new Date().toISOString()
     });
-    if (operation.op === "freeze_artifacts" || operation.op === "stop")
+    if (operation.op === "freeze_artifacts")
       stagePlanningArtifactTransition(root, result.record);
     return result;
   } catch (error) {
@@ -18251,7 +18351,7 @@ function writePersistedSerialInitiative(root, session) {
     } catch {}
     return;
   }
-  mkdirSync9(dirname14(filePath), { recursive: true });
+  mkdirSync9(dirname15(filePath), { recursive: true });
   try {
     if (lstatSync17(filePath).isSymbolicLink())
       throw new Error("refusing symlinked serial initiative state file");
@@ -18738,7 +18838,7 @@ var blank = () => ({
 var statePath = (host, sessionId, root) => join26(cacheDir(root, host.cache_name), `${sessionHash(sessionId)}.continuation`);
 var callPath = (host, toolId, root) => join26(cacheDir(root, host.cache_name), `${sessionHash(toolId)}.continuation-call`);
 function drop(host, path, root) {
-  if (!existsSync14(path))
+  if (!existsSync15(path))
     return;
   if (!ensurePrivateDir(cacheDir(root, host.cache_name)))
     return;
@@ -18749,7 +18849,7 @@ function drop(host, path, root) {
   } catch {}
 }
 function readLast(path, dir) {
-  if (dir && existsSync14(dir) && !ensurePrivateDir(dir))
+  if (dir && existsSync15(dir) && !ensurePrivateDir(dir))
     throw new Error("continuation directory could not be verified");
   let stat;
   try {
@@ -18831,8 +18931,8 @@ function observeSessionSlot(workspace, outputPath) {
   let realSlotDir;
   try {
     realWorkspace = realpathSync18(workspace);
-    const resolvedOutput = isAbsolute12(outputPath) ? outputPath : resolve21(realWorkspace, outputPath);
-    const slotDir = dirname15(resolvedOutput);
+    const resolvedOutput = isAbsolute12(outputPath) ? outputPath : resolve22(realWorkspace, outputPath);
+    const slotDir = dirname16(resolvedOutput);
     if (!lstatSync18(slotDir).isDirectory())
       return "unobserved";
     realSlotDir = realpathSync18(slotDir);
@@ -18880,6 +18980,24 @@ function readSessionToolCall(host, root, toolId, operation, workspace) {
     return null;
   return record.session_id;
 }
+function observeWorkspaceRefusal(workspace, record) {
+  try {
+    taskDeliveryIdentity(workspace, record);
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+function pausedStopReason(workspace, metadata) {
+  const taskId = metadata.state?.binding.task_id;
+  if (!taskId)
+    return metadata.paused;
+  try {
+    return readTaskRecordRaw(workspace, taskId).record ? `${metadata.paused}; ${humanExitHint(taskId, { paused: true })}` : metadata.paused;
+  } catch {
+    return metadata.paused;
+  }
+}
 async function applyRunContinuationEvent(host, root, session, event) {
   const sessionId = session.session_id;
   const { workspace } = session;
@@ -18891,7 +19009,7 @@ async function applyRunContinuationEvent(host, root, session, event) {
   if (event.kind === "prompt") {
     if (event.releases)
       drop(host, statePath(host, sessionId, root), root);
-    else if (existsSync14(statePath(host, sessionId, root)))
+    else if (existsSync15(statePath(host, sessionId, root)))
       resumeSuspendedRun(host, root, sessionId);
     return { kind: "none" };
   }
@@ -18918,7 +19036,7 @@ async function applyRunContinuationEvent(host, root, session, event) {
   }
   const metadata = readMetadata(host, sessionId, root);
   if (metadata.paused)
-    return event.kind === "stop" ? { kind: "paused", reason: metadata.paused } : { kind: "none" };
+    return event.kind === "stop" ? { kind: "paused", reason: pausedStopReason(workspace, metadata) } : { kind: "none" };
   if (event.kind === "tool_result") {
     const correlated = readLast(callPath(host, event.tool_id, root), cacheDir(root, host.cache_name));
     if (!correlated || correlated.session_id !== sessionId || correlated.workspace !== workspace || correlated.operation !== event.operation || readSessionToolCall(host, root, event.tool_id, event.operation, workspace) !== sessionId)
@@ -19076,10 +19194,12 @@ async function applyRunContinuationEvent(host, root, session, event) {
   const taskId = metadata.state.binding.task_id;
   const status = await projectTaskStatus(workspace, taskId);
   const record = readTaskRecordRaw(workspace, taskId);
+  const workspaceRefusal = record.record ? observeWorkspaceRefusal(workspace, record.record) : null;
   const observation = {
     kind: "task",
     workspace,
     session_id: sessionId,
+    ...workspaceRefusal ? { workspace_refusal: workspaceRefusal } : {},
     boundary_id: boundary,
     status,
     source_digest: record.record ? scopedSourceDigest(workspace, record.record.intent_snapshot.scope_hint) : "terminal",
@@ -19124,7 +19244,7 @@ async function applyRunContinuationEvent(host, root, session, event) {
     const hostName = host.host_name ?? "Claude";
     const reason = decision.action === "pause" ? decision.reason : `${hostName} consecutive Stop boundary reached; reply in this session to resume`;
     pauseRun(host, metadata, sessionId, root, reason, decision.action === "pause" && decision.revoke === true);
-    return { kind: "paused", reason: metadata.paused };
+    return { kind: "paused", reason: pausedStopReason(workspace, metadata) };
   }
   save(host, sessionId, root, metadata);
   return { kind: "continue", label: taskId, next_action: decision.next_action };
@@ -19287,6 +19407,54 @@ function inspectUpstreamDivergence(root) {
     notice: `Advisory: local HEAD is ${ahead} commit(s) ahead of ${upstreamRef} (unmerged local commits exist on this branch)`
   };
 }
+// plugins/immune-brain/runtime/assurance/run_exit.ts
+var messageOf = (error) => error instanceof Error ? error.message : String(error);
+function readStopTarget(root, taskId) {
+  const { record, revision } = readTaskRecordRaw(root, taskId);
+  const runId = currentRunId(root, taskId);
+  if (!record || !runId)
+    throw new Error(`no active backend claim: task ${taskId} has no active run`);
+  return { task_id: taskId, run_id: runId, record_revision: revision, record };
+}
+function stopRun(root, target, input) {
+  const current = readStopTarget(root, target.task_id);
+  if (current.run_id !== target.run_id || current.record_revision !== target.record_revision)
+    throw new Error("Task changed after confirmation; stop was not applied");
+  const now = input.now ?? new Date().toISOString();
+  const registry = createMutationAuthorityRegistry();
+  const operation = { op: "stop", reason: input.reason, actor_id: input.actor_id };
+  const capability = registry.issue({
+    authority_kind: "user",
+    task_id: target.task_id,
+    run_id: target.run_id,
+    action_digest: digestOfAction(capabilityActionFor({ ...operation, task_id: target.task_id, at: now })),
+    expected_record_hash: target.record_revision,
+    intent_revision: target.record.intent_snapshot.revision,
+    intent_content_hash: target.record.intent_ref.content_hash,
+    diff_hash: UNOBSERVED_DIFF_HASH,
+    actor_id: input.actor_id,
+    confirmation_ref: input.confirmation_ref,
+    findings_digest: null
+  });
+  const warnings = [];
+  let result;
+  try {
+    result = createCanaryApplication(registry).execute({
+      root,
+      task_id: target.task_id,
+      operation: { ...operation, capability },
+      now
+    });
+  } catch (error) {
+    const settled = currentRunId(root, target.task_id) === null ? readCommittedRecord(root, target.task_id) : null;
+    if (settled?.record.lifecycle !== "stopped")
+      throw error;
+    warnings.push(`store follow-up: ${messageOf(error)}`);
+    result = { ...settled, workspace: readWorkspaceStateRaw(root) };
+  }
+  return warnings.length > 0 ? { ...result, follow_up_warnings: warnings } : result;
+}
+
 // plugins/immune-brain/runtime/authorization_operation.ts
 function reviewRetryNotice(retry) {
   return `Authorize exactly one additional Review of this frozen snapshot under contract ${retry.review_contract_hash}. Previous contract: ${retry.previous_contract_hash ?? "unknown (legacy history; contract change cannot be verified)"}. Preserve all incomplete history and QA; this does not approve Review or permit implementation changes.`;
@@ -19306,8 +19474,8 @@ function deriveAuthorizationOperation(input) {
 // plugins/immune-brain/runtime/host-core/runtime.ts
 import { execFileSync as execFileSync19 } from "node:child_process";
 import { randomUUID as randomUUID14 } from "node:crypto";
-import { closeSync as closeSync10, existsSync as existsSync15, fsyncSync as fsyncSync4, mkdirSync as mkdirSync10, openSync as openSync10, readFileSync as readFileSync20, realpathSync as realpathSync20, renameSync as renameSync7, rmSync as rmSync14, writeFileSync as writeFileSync12 } from "node:fs";
-import { dirname as dirname16, join as join27, resolve as resolve22 } from "node:path";
+import { closeSync as closeSync10, existsSync as existsSync16, fsyncSync as fsyncSync4, mkdirSync as mkdirSync10, openSync as openSync10, readFileSync as readFileSync20, realpathSync as realpathSync20, renameSync as renameSync7, rmSync as rmSync14, writeFileSync as writeFileSync12 } from "node:fs";
+import { dirname as dirname17, join as join27, resolve as resolve23 } from "node:path";
 class HostRuntime extends HostRuntimeBase {
   gateWaitListener;
   bindGateWaitListener(listener) {
@@ -19367,10 +19535,10 @@ ${divergence.notice}` : base;
   prepareInlineLocalIntent(taskId, inlineIntent) {
     if (inlineIntent === undefined || inlineIntent === null)
       return null;
-    const projectIntentPath = resolve22(this.cwd, "docs", "plans", `${taskId}.intent.json`);
+    const projectIntentPath = resolve23(this.cwd, "docs", "plans", `${taskId}.intent.json`);
     const localPathRelative = localIntentSidecarPath(taskId);
-    const localIntentPath = resolve22(this.cwd, localPathRelative);
-    if (existsSync15(projectIntentPath) || existsSync15(localIntentPath))
+    const localIntentPath = resolve23(this.cwd, localPathRelative);
+    if (existsSync16(projectIntentPath) || existsSync16(localIntentPath))
       return null;
     if (typeof inlineIntent !== "object" || Array.isArray(inlineIntent)) {
       throw new EnrollmentRehearsalError(["inline intent must be an object"]);
@@ -19400,8 +19568,8 @@ ${divergence.notice}` : base;
     const contentHash = canonicalIntentHash(parsed);
     let tmpPath = null;
     if (!this.previewing) {
-      mkdirSync10(dirname16(localIntentPath), { recursive: true });
-      tmpPath = resolve22(dirname16(localIntentPath), `.${taskId}.${randomUUID14()}.intent.tmp`);
+      mkdirSync10(dirname17(localIntentPath), { recursive: true });
+      tmpPath = resolve23(dirname17(localIntentPath), `.${taskId}.${randomUUID14()}.intent.tmp`);
       const fd = openSync10(tmpPath, "wx", 384);
       try {
         writeFileSync12(fd, serialized, "utf8");
@@ -19421,7 +19589,7 @@ ${divergence.notice}` : base;
   promoteStagedInlineIntent(staged) {
     if (!staged || !staged.tmpPath)
       return false;
-    if (existsSync15(staged.targetPath)) {
+    if (existsSync16(staged.targetPath)) {
       throw new EnrollmentRehearsalError([`inline intent destination already exists: ${staged.relativePath}`]);
     }
     renameSync7(staged.tmpPath, staged.targetPath);
@@ -19985,6 +20153,8 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
       }
       return repairKernelAuthority(this.cwd, taskId, authority.revision);
     }
+    if (operation === "stop")
+      return this.stopInRoot(taskId, meta, stopReason(extra.reason));
     if (!isPrivilegedOperation(operation) && operation !== "request_authorization")
       throw new Error(`unsupported privileged operation ${operation}`);
     let op = operation;
@@ -20143,7 +20313,6 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
         ...op === "authorize_review_retry" && reviewRetry ? { review_contract_hash: reviewRetry.review_contract_hash } : {},
         ...op === "approve_breaking_intent_revision" ? { next_intent: nextIntent, next_intent_ref: nextIntentRef } : {},
         ...op === "resolve_user_decision" && decisionOp ? decisionOp : {},
-        ...op === "stop" ? { reason: stopReason(extra.reason) } : {},
         ...op === "authorize_rework" && reworkChoice?.exit === "grant_rounds" ? { rounds: reworkChoice.rounds } : {},
         ...op === "accept_residual_risk" && reworkChoice?.exit === "accept_residual_risk" ? { reason: reworkChoice.reason } : {}
       });
@@ -20158,7 +20327,6 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
           actor_id: canonicalActorId(actorId),
           ...op === "approve_breaking_intent_revision" ? { next_intent: nextIntent, next_intent_ref: nextIntentRef } : {},
           ...op === "resolve_user_decision" && decisionOp ? decisionOp : {},
-          ...op === "stop" ? { reason: stopReason(extra.reason) } : {},
           ...op === "authorize_rework" && reworkChoice?.exit === "grant_rounds" ? { rounds: reworkChoice.rounds } : {},
           ...op === "accept_residual_risk" && reworkChoice?.exit === "accept_residual_risk" ? { reason: reworkChoice.reason } : {}
         },
@@ -20168,7 +20336,7 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
         now
       });
       committed = result;
-      if (op === "stop" || op === "authorize_rework" || op === "accept_residual_risk" || op === "resolve_user_decision" && decisionOp?.resolution === "accept_verifier_dispute" || op === "approve_breaking_intent_revision")
+      if (op === "authorize_rework" || op === "accept_residual_risk" || op === "resolve_user_decision" && decisionOp?.resolution === "accept_verifier_dispute" || op === "approve_breaking_intent_revision")
         stagePlanningArtifactTransition(this.cwd, result.record);
     } catch (error) {
       if (stagedSnapshot || priorLocalBytes !== null) {
@@ -20179,12 +20347,30 @@ Git base: ${firstPreflight.preparation.git_base_head} (serial Initiative ${plan.
       }
       throw error;
     }
-    this.ensureSerialInitiativeLoaded();
-    if (op === "stop" && this.serialInitiative && this.serialInitiative.queue[this.serialInitiative.cursor]?.task_id === taskId) {
-      this.serialInitiative.halted = { reason: "stopped", task_id: taskId, detail: stopReason(extra.reason) };
-      this.persistSerialInitiative();
-    }
     return this.withTerminalTracker(taskId, committed);
+  }
+  async stopInRoot(taskId, meta, reason) {
+    const target = readStopTarget(this.cwd, taskId);
+    const gate = await this.gate("stop", { ...meta, taskId }, {
+      risk: target.record.intent_snapshot.risk,
+      intentRevision: target.record.intent_snapshot.revision,
+      intentContentHash: target.record.intent_ref.content_hash,
+      bindingDigest: target.record_revision
+    });
+    throwIfCancelled(meta.signal);
+    const actorId = canonicalActorId(LITERAL_USER_ACTOR_ID);
+    let stopped = stopRun(this.cwd, target, { reason, actor_id: actorId, confirmation_ref: gate.confirmation_ref });
+    try {
+      this.ensureSerialInitiativeLoaded();
+      if (this.serialInitiative && this.serialInitiative.queue[this.serialInitiative.cursor]?.task_id === taskId) {
+        this.serialInitiative.halted = { reason: "stopped", task_id: taskId, detail: reason };
+        this.persistSerialInitiative();
+      }
+    } catch (error) {
+      const warning = `serial Initiative: ${error instanceof Error ? error.message : String(error)}`;
+      stopped = { ...stopped, follow_up_warnings: [...stopped.follow_up_warnings ?? [], warning] };
+    }
+    return this.withTerminalTracker(taskId, stopped);
   }
   resolveActiveTaskId() {
     try {
@@ -20340,7 +20526,7 @@ var CLAUDE_MCP_PROFILE = {
   consumePhaseAdmission: (toolCallId, operation) => consumePhaseAdmission(toolCallId, operation),
   readRunToolSession: (toolCallId, operation, workspace) => readRunToolSession(toolCallId, operation, workspace),
   dispatchHook: runHook,
-  bundlePath: fileURLToPath5(import.meta.url)
+  bundlePath: fileURLToPath6(import.meta.url)
 };
 var createMcpRuntime2 = (options = {}) => createMcpRuntime(CLAUDE_MCP_PROFILE, options);
 var handleJsonRpc2 = (message, mcp = createMcpRuntime2()) => handleJsonRpc(message, mcp);

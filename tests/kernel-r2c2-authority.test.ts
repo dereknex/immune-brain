@@ -129,12 +129,13 @@ describe("R2C2 authority port", () => {
 				intent_content_hash: "sha256:" + "8".repeat(64),
 			}),
 		).toThrow();
-		expect(() =>
-			registry.inspect(cap, {
-				...expected(cap),
-				diff_hash: "sha256:" + "7".repeat(64),
-			}),
-		).toThrow();
+		const moved = "sha256:" + "7".repeat(64);
+		const complete = createMutationAuthorityCapabilityForTest(registry, binding(registry, { action_digest: digestOf(action("complete")) }));
+		expect(() => registry.inspect(complete, { ...expected(complete), action: action("complete") })).not.toThrow();
+		expect(() => registry.inspect(complete, { ...expected(complete), action: action("complete"), diff_hash: moved }))
+			.toThrow(/diff hash mismatch/);
+		// ADR 0045: only a stop is independent of the workspace diff.
+		expect(() => registry.inspect(cap, { ...expected(cap), diff_hash: moved })).not.toThrow();
 	});
 
 	test("action digest mismatch fails", () => {

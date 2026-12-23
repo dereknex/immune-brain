@@ -43,7 +43,7 @@
 
 - **Skill-explicit Managed Path**：普通 host input 保持 host-native，不创建或修改 `.imm/` 工作流状态；只有显式 Immune-Brain Skill（`draw-up` 或 `drive`）才启动或恢复 Managed workflow。`draw-up` 仅产出候选 Spec / TaskIntent（并在其中内联完成实质歧义澄清），从不无条件执行 literal-user Enrollment；只有用户显式进入 `drive` 时才在当前 worktree 原地触发宿主原生确认并推进执行、QA、Review 与 settlement。
 - **运行态与审计边界**：`.imm/state/kernel.sqlite` 为工作区隔离的唯一 authority store（Git-ignored）；terminal audit evidence 默认写入 SQLite（`audit_export: "local"`），仅在配置 `audit_export: "git"` 时写入 `.imm/audit/<task-id>/`；旧 `.imm/memory/` 与批次状态已退役。
-- **外部审批与澄清约束**：`imm-kernel approve` 仅作用户 opt-in 外部审批入口（需显式配置 `external_approval: true`），任何会话内 Agent 不得调用 `imm-kernel approve` 或修改 `external_approval`。未回复的澄清只阻断依赖它的计划承诺或执行，独立只读调查与备选草稿可继续。
+- **外部审批与澄清约束**：`imm-kernel approve` 仅作用户 opt-in 外部审批入口（需显式配置 `external_approval: true`），任何会话内 Agent 不得调用 `imm-kernel approve` 或修改 `external_approval`。`imm-kernel release <task-id>` 是用户在自己终端使用的退出口（ADR 0045），默认可用、只能记为 `stopped`，会话内 Agent 同样不得调用。未回复的澄清只阻断依赖它的计划承诺或执行，独立只读调查与备选草稿可继续。
 
 ## 代码质量与审查标准
 

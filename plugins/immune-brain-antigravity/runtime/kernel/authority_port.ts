@@ -117,7 +117,8 @@ export function createMutationAuthorityRegistry(): MutationAuthorityRegistry {
 					throw new Error("authority capability intent revision mismatch");
 				if (state.intent_content_hash !== expected.intent_content_hash)
 					throw new Error("authority capability intent hash mismatch");
-				if (state.diff_hash !== expected.diff_hash)
+				// A stop is bound to the user, task, run and record, never to the workspace (ADR 0045).
+				if (expected.action.type !== "stop" && state.diff_hash !== expected.diff_hash)
 					throw new Error("authority capability diff hash mismatch");
 				if (expected.findings_digest !== undefined) {
 					if (state.findings_digest === null)

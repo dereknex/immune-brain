@@ -349,6 +349,9 @@ is recorded as a separate follow-up rather than resolved here.
   Cancellation is not task termination. A busy invocation must finish or be
   cancelled through existing Host controls before requesting stop; never clear
   claims manually or use this operation to force-kill QA.
+  A stop never waits for a clean workspace (ADR 0045): do not repair the diff,
+  baseline, intent file or Spec first. If the Host cannot open the stop, give the
+  user the `human_exit` command to run in their own terminal; never run it for them.
 - After interruption or pause on an already-bound run, an explicit user
   continuation reply in the same session (such as "继续" / "continue") resumes
   the bound run via `status` without re-invoking `/drive`; ordinary input when
@@ -567,7 +570,7 @@ Git-tracked opened no gate: report those paths so the user can add or commit the
 then enter `drive` again.
 
 For failures, name the cause, stages already committed, the safe retry boundary,
-and exactly one next action. Distinguish user approval from environment repair
+exactly one next action, and the `human_exit` text when the result carries it. Distinguish user approval from environment repair
 and runtime failure. Do not ask the user to manually switch internal roles.
 
 ## Unattended Worktree Delegation

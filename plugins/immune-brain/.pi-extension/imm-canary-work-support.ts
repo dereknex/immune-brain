@@ -1,3 +1,4 @@
+import { humanExitHint } from "../runtime/assurance/human_exit";
 import { LITERAL_USER_ACTOR_ID } from "../runtime/kernel/actor_identity";
 import type { AssuranceProjectionResult } from "../runtime/kernel/assurance_projection";
 import { readBackendClaim, readTaskTombstone } from "../runtime/kernel/backend_claim";
@@ -314,6 +315,7 @@ export function failCanaryTool(
 		code,
 		message,
 		next_action: nextAction,
+		...(operation === "enroll" || operation === "status" ? {} : { human_exit: humanExitHint(taskId) }),
 		...details,
 	});
 }

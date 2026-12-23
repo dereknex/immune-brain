@@ -302,6 +302,10 @@ orchestrator, running as you on this machine, approve through
 - Residual-risk acceptance, breaking revisions, rework and Review-retry grants,
   and QA or Review runs are not reachable through it. Managed and Agent
   sessions never run `imm-kernel approve`; it is for your own orchestrator.
+- Leaving a run needs no opt-in: `imm-kernel release <task-id> [--reason <text>]`
+  asks you to type the task id in your own terminal and records the task as
+  `stopped`, whatever state the workspace is in (ADR 0045). It changes no code
+  and refuses agent sessions.
 
 ## Other Preferences
 

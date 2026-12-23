@@ -103,7 +103,7 @@ export async function executeOrdinaryKernelOperation(input: {
 			diffProvider: nextScope ? nextScopeDiffProvider(nextScope) : diffSnapshotOf,
 			now: new Date().toISOString(),
 		});
-		if (operation.op === "freeze_artifacts" || operation.op === "stop") stagePlanningArtifactTransition(root, result.record);
+		if (operation.op === "freeze_artifacts") stagePlanningArtifactTransition(root, result.record);
 		return result;
 	} catch (error) {
 		if (priorStaged) {

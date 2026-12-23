@@ -2,7 +2,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { runKernelCommand } from "./kernel_command";
 export type { KernelCommandResult } from "./kernel_core";
-export { runKernelApproveCommand, runKernelCommand, runKernelGrantWorktreeCommand } from "./kernel_command";
+export { runKernelApproveCommand, runKernelCommand, runKernelGrantWorktreeCommand, runKernelReleaseCommand } from "./kernel_command";
 
 async function main(args: string[]): Promise<number> {
 	const result = runKernelCommand(args);

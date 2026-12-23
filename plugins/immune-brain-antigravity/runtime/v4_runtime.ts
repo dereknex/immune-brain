@@ -18,7 +18,7 @@
  */
 import { fileURLToPath } from "node:url";
 import process from "node:process";
-import { runKernelApproveCommand, runKernelCommand, runKernelGrantWorktreeCommand } from "./commands/kernel";
+import { runKernelApproveCommand, runKernelCommand, runKernelGrantWorktreeCommand, runKernelReleaseCommand } from "./commands/kernel";
 import { resolveConfig } from "./config/layered_config.ts";
 import {
 	inspectRoutingPolicy,
@@ -100,6 +100,8 @@ async function runKernelCli(args: string[], root: string): Promise<{
 	// Opt-in external approval seam (ADR 0043 Slice 2); fails closed unless
 	// v2 `external_approval: true`. Managed/Agent sessions never call it.
 	if (sub === "approve") return runKernelApproveCommand(args, root);
+	// The user's Host-independent exit (ADR 0045); refuses agent sessions.
+	if (sub === "release") return runKernelReleaseCommand(args.slice(1), root);
 	// Host-only worktree-level unattended sandbox delegation lease.
 	if (sub === "grant-worktree") return runKernelGrantWorktreeCommand(args.slice(1), root);
 	if (sub === "audit") {
@@ -149,7 +151,7 @@ async function runKernelCli(args: string[], root: string): Promise<{
 	}
 	return {
 		stdout: "",
-		stderr: "invalid_kernel_command: imm-kernel supports intent author|validate, migrate --storage-layout [--retire-legacy-batches], config [--json|migrate], routing-status --json, status --json, inspect [--task <task-id> [--run <run-id>]] [--base <ref>] [--expect run|commit] --json, session <verb>, tracker <verb>, stats [--json], approve <task-id> --json, grant-worktree --unattended --json, and audit --legacy only\n",
+		stderr: "invalid_kernel_command: imm-kernel supports intent author|validate, migrate --storage-layout [--retire-legacy-batches], config [--json|migrate], routing-status --json, status --json, inspect [--task <task-id> [--run <run-id>]] [--base <ref>] [--expect run|commit] --json, session <verb>, tracker <verb>, stats [--json], approve <task-id> --json, release <task-id>, grant-worktree --unattended --json, and audit --legacy only\n",
 		returncode: 2,
 	};
 }
@@ -205,6 +207,10 @@ const SUBCOMMAND_HELP: Record<string, string> = {
 		"imm-kernel approve <task-id> --json",
 		"  Opt-in external approval seam (requires external_approval: true).",
 	].join("\n"),
+	release: [
+		"imm-kernel release <task-id> [--reason <text>]",
+		"  User-only exit: type the task id in your own terminal to record the task as stopped. Changes no code.",
+	].join("\n"),
 	"grant-worktree": [
 		"imm-kernel grant-worktree --unattended [--no-push] [--no-tracker] [--force] [--allow-downgrade] [--actor <id>] --json",
 		"  Host-only worktree-level unattended sandbox delegation stored in .imm/state/kernel.sqlite.",
@@ -234,6 +240,7 @@ export function rootHelp(): string {
 		"  config [--json|migrate]          Inspect or migrate effective configuration",
 		"  migrate --storage-layout         Migrate retired storage layout to SQLite",
 		"  approve <task-id> --json         Opt-in external approval",
+		"  release <task-id>                Stop a stuck task from your own terminal",
 		"  grant-worktree --unattended --json  Host-only worktree delegation lease",
 		"  audit --legacy                   Read-only legacy v3 audit projection",
 		"",

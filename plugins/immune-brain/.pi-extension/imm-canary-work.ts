@@ -14,7 +14,7 @@ import { readGitIntegrationPreference } from "../runtime/git_integration_prefere
 import { NativeAuthorityError } from "../runtime/host-core/interaction";
 import { readBackendClaim } from "../runtime/kernel/backend_claim";
 import { RISK_FLOOR_DECLARATION_PATH } from "../runtime/kernel/risk_floor";
-import { readTaskRecordRaw, withKernelStoreLockForTask } from "../runtime/kernel/storage";
+import { readCommittedRecord, readTaskRecordRaw, withKernelStoreLockForTask } from "../runtime/kernel/storage";
 import { normalizeSettlementDisclosure } from "../runtime/kernel/validation";
 import {
 	detectBlockedPushCommand,
@@ -654,46 +654,48 @@ export default function (
 			// migration and STOPS until the affected diff is committed.
 			// Unrecognized .imm/state entries never block a mutation; they ride along as warnings.
 			const layoutWarnings: { code: string; paths: string[]; message: string }[] = [];
-			try {
-				// Recovery also retires a leftover derived claim/owner file whose
-				// task the store already holds: that file is inert, not authority.
-				await withKernelStoreLockForTask(ctx.cwd, taskId, () => undefined);
-			} catch (error) {
-				return failCanaryTool(taskId, action.op, "blocked", "layout_recovery_failed", `Kernel transaction recovery failed: ${error instanceof Error ? error.message : String(error)}`, "resolve the pending marker and retry");
-			}
-			const inspection = await inspectStorageLayout(ctx.cwd);
-			if (inspection.layout === "recovery_required") {
-				const preflight = statusLayoutPreflight(inspection);
-				return failCanaryTool(
-					taskId,
-					action.op,
-					"blocked",
-					"layout_recovery_required",
-					`Mutation blocked by storage layout (recovery_required): ${inspection.reason ?? "a retired transaction marker exists"}`,
-					preflight.recovery_action ?? "settle or recover the pending retired transaction marker with the runtime that wrote it first, then retry",
-				);
-			}
-			if (inspection.layout === "migration_required") {
-				const migration = await migrateLegacyLayout(ctx.cwd);
-				const summary = migration.outcome === "migrated"
-					? `Legacy storage migrated (${migration.affected_paths.length} paths); commit the affected migration diff and retry ${action.op}`
-					: `Mutation blocked by storage layout (${migration.outcome}): ${migration.reason ?? inspection.reason ?? ""}`;
-				return failCanaryTool(taskId, action.op, "blocked", "layout_migration_required", summary, "commit the migration diff and retry");
-			}
-			if (inspection.layout !== "ready") {
-				// The layout only blocks on Kernel-owned or known entries; never advise
-				// moving or deleting them.
-				const recovery = inspection.blocking_path
-					? `${inspection.blocking_path} is Kernel-owned or a known .imm/state entry: do not move or delete it; inspect and repair that entry in place, then retry ${action.op}`
-					: `resolve the reported storage layout condition, then retry ${action.op}`;
-				return failCanaryTool(taskId, action.op, "blocked", "layout_not_ready", `Mutation blocked by storage layout (${inspection.layout}): ${inspection.reason ?? ""}`, recovery);
-			}
-			for (const path of inspection.unrecognized_paths ?? []) {
-				layoutWarnings.push({
-					code: "unrecognized_state_entry",
-					paths: [path],
-					message: `${path} is not recognized Kernel state; it was left in place and did not block`,
-				});
+			if (action.op !== "request_stop") {
+				try {
+					// Recovery also retires a leftover derived claim/owner file whose
+					// task the store already holds: that file is inert, not authority.
+					await withKernelStoreLockForTask(ctx.cwd, taskId, () => undefined);
+				} catch (error) {
+					return failCanaryTool(taskId, action.op, "blocked", "layout_recovery_failed", `Kernel transaction recovery failed: ${error instanceof Error ? error.message : String(error)}`, "resolve the pending marker and retry");
+				}
+				const inspection = await inspectStorageLayout(ctx.cwd);
+				if (inspection.layout === "recovery_required") {
+					const preflight = statusLayoutPreflight(inspection);
+					return failCanaryTool(
+						taskId,
+						action.op,
+						"blocked",
+						"layout_recovery_required",
+						`Mutation blocked by storage layout (recovery_required): ${inspection.reason ?? "a retired transaction marker exists"}`,
+						preflight.recovery_action ?? "settle or recover the pending retired transaction marker with the runtime that wrote it first, then retry",
+					);
+				}
+				if (inspection.layout === "migration_required") {
+					const migration = await migrateLegacyLayout(ctx.cwd);
+					const summary = migration.outcome === "migrated"
+						? `Legacy storage migrated (${migration.affected_paths.length} paths); commit the affected migration diff and retry ${action.op}`
+						: `Mutation blocked by storage layout (${migration.outcome}): ${migration.reason ?? inspection.reason ?? ""}`;
+					return failCanaryTool(taskId, action.op, "blocked", "layout_migration_required", summary, "commit the migration diff and retry");
+				}
+				if (inspection.layout !== "ready") {
+					// The layout only blocks on Kernel-owned or known entries; never advise
+					// moving or deleting them.
+					const recovery = inspection.blocking_path
+						? `${inspection.blocking_path} is Kernel-owned or a known .imm/state entry: do not move or delete it; inspect and repair that entry in place, then retry ${action.op}`
+						: `resolve the reported storage layout condition, then retry ${action.op}`;
+					return failCanaryTool(taskId, action.op, "blocked", "layout_not_ready", `Mutation blocked by storage layout (${inspection.layout}): ${inspection.reason ?? ""}`, recovery);
+				}
+				for (const path of inspection.unrecognized_paths ?? []) {
+					layoutWarnings.push({
+						code: "unrecognized_state_entry",
+						paths: [path],
+						message: `${path} is not recognized Kernel state; it was left in place and did not block`,
+					});
+				}
 			}
 			if (action.op === "enroll") {
 				let delegated = false;
@@ -914,14 +916,18 @@ export default function (
 					) {
 						return failCanaryTool(taskId, action.op, "blocked", "authority_failed", "staged next-state diff changed after native confirmation", "inspect authority state");
 					} else if (action.op === "request_stop" && preStopLifecycle && preStopLifecycle !== "stopped") {
-						const terminal = await projectAssuranceForTask(stopAuthorityRoot, taskId).catch(() => null);
-						if (terminal && !terminal.error && terminal.projection.lifecycle === "stopped") {
+						// The store alone says whether the stop committed; a projection would also judge the workspace.
+						let settled: string | undefined;
+						try {
+							settled = readCommittedRecord(stopAuthorityRoot, taskId)?.record.lifecycle;
+						} catch {}
+						if (settled === "stopped") {
 							runtime.coordinator.releaseStoppedReview(taskId);
 							result = {
 								state: "applied",
 								operation: "stop",
 								lifecycle: "stopped",
-								delivery_error: error instanceof Error ? error.message : String(error),
+								follow_up_warnings: [error instanceof Error ? error.message : String(error)],
 							};
 						} else {
 							const message = error instanceof Error ? error.message : String(error);

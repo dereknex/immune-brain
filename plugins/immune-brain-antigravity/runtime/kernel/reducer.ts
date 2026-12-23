@@ -49,6 +49,11 @@ function transitionLifecycle(record: TaskRecord, to: "done" | "stopped"): void {
 	record.lifecycle = to;
 }
 
+/** The history detail of a stop: the user's reason, then what the workspace looked like. */
+function stopHistoryDetail(reason: string, exceptions: readonly string[]): string {
+	return [reason, ...exceptions.map((item) => `workspace_exception ${item}`)].join("\n");
+}
+
 function stateOf(record: TaskRecord): string {
 	return `${record.lifecycle}:${record.artifact_state}`;
 }
@@ -300,6 +305,8 @@ export function reduceTask(
 	authorityAudit: AuthorityAuditDescriptor | null = null,
 	changedPaths?: readonly string[],
 	floor: RiskFloor = NO_RISK_FLOOR,
+	/** Workspace exceptions observed at stop time: audit text only, never a precondition. */
+	stopExceptions: readonly string[] = [],
 ): ReducedTaskMutation {
 	const previous = parseTaskRecord(recordRaw);
 	assertKernelInvariantsV3(previous.intent_snapshot, previous);
@@ -988,7 +995,7 @@ export function reduceTask(
 				throw new KernelInvariantError(["stop requires a reason"]);
 			transitionLifecycle(record, "stopped");
 			record.artifact_state = "frozen";
-			appendHistory(record, action, from, action.reason, authorityAudit);
+			appendHistory(record, action, from, stopHistoryDetail(action.reason, stopExceptions), authorityAudit);
 			break;
 		}
 		case "resolve_user_decision": {

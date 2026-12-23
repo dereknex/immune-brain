@@ -115,7 +115,7 @@ PR 仍通过 `drive` 继续。
 1. 没有 validated Plan 时回到 `draw-up`。
 2. Executor、QA、Review 和 Compounder 的职责由内部 role dispatch 提供，不能作为独立用户入口调用。
 3. Scope expansion 回到 `draw-up`；不能在当前 Step 中静默扩大范围。
-4. Enrollment、unresolved user decision、explicit stop 与 breaking Intent revision 是当前 Host 的 literal-user native authority gates；QA 与 Review 通过后自动 settlement。authority failure 必须 fail closed，只给稳定原因和一个 same-Host recovery action，不得建议 Pi、Direct Path、跨 Host/worktree、unmanaged implementation 或自动重试。
+4. Enrollment、unresolved user decision、explicit stop 与 breaking Intent revision 是当前 Host 的 literal-user native authority gates；QA 与 Review 通过后自动 settlement。authority failure 必须 fail closed，只给稳定原因和一个 same-Host recovery action，不得建议 Pi、Direct Path、跨 Host/worktree、unmanaged implementation 或自动重试。人工退出始终可用（ADR 0045）：native stop 不受工作区状态影响；宿主不可用时，可在自己的终端运行 `imm-kernel release <task-id>`，任务只会记为 `stopped`，不改代码。
 5. Tool result 必须返回持久化 projection 和 `next_action`，中断后从 Kernel state 恢复。
 6. 终态返回 `phase=done` 和 `next_action=none`；取消、失败和 settlement 不靠 promise resolution 推断。
 

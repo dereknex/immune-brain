@@ -1,10 +1,11 @@
 import type { EnrollmentGitBase } from "../assurance/enrollment_git_base";
 import { inspectEnrollmentGitBase } from "../assurance/enrollment_git_base";
+import { readStopTarget, stopRun, type StopTarget } from "../assurance/run_exit";
 import { stagePlanningArtifactTransition } from "../assurance/verdict_authority";
-import { readAuditExportMode, resolveConfig } from "../config/layered_config";
+import { resolveConfig } from "../config/layered_config";
 import { appendJournalEntry, readSecureProjectFile, readTaskRecordRaw } from "../kernel";
 import { LITERAL_USER_ACTOR_ID, canonicalActorId } from "../kernel/actor_identity";
-import { WorktreeDelegationFenceError, writeWorktreeDelegation } from "../kernel/worktree_delegation";
+import { evaluateReleaseOrigin, inspectCurrentProcessOrigin, WorktreeDelegationFenceError, writeWorktreeDelegation, type HostGrantOrigin } from "../kernel/worktree_delegation";
 import { projectAssurance } from "../kernel/assurance_projection";
 import { createMutationAuthorityRegistry, digestOfAction } from "../kernel/authority_port";
 import type { CapabilityBindingV2 } from "../kernel/authority_port";
@@ -17,7 +18,7 @@ import { scopeEstimateFailure } from "../kernel/intent_readiness";
 import { projectLegacyAudit } from "../kernel/legacy_audit";
 import { preparePiCanary } from "../kernel/pi_canary_prepare";
 import { inspectSpecBinding } from "../kernel/spec_binding";
-import { currentRunId, recoverKernelStoreFollowUps } from "../kernel/storage";
+import { currentRunId, readSettledRunEvidence, recoverKernelStoreFollowUps } from "../kernel/storage";
 import { migrateAndCommitLegacyLayout } from "../kernel/storage_layout_migration";
 import { auditRunDirPath, inspectStorageLayout } from "../kernel/storage_paths";
 import { parseVerificationDescriptor } from "../verification_descriptor";
@@ -808,6 +809,13 @@ export async function approveEnroll(root: string, input: ApproveArgs, actorId: s
 	}
 }
 
+/** Null when evidence stays in the store or when the export did not succeed. */
+function exportedAuditDir(root: string, target: StopTarget): string | null {
+	return readSettledRunEvidence(root, target.task_id, target.run_id)?.audit_exported
+		? auditRunDirPath(target.task_id, target.run_id)
+		: null;
+}
+
 export async function approveRunOperation(root: string, input: ApproveArgs, actorId: string, confirmationRef: string): Promise<KernelCommandResult> {
 	const taskId = input.task_id;
 	const rejected = input.mode === "stop" ? "stop_rejected" : "decision_resolution_rejected";
@@ -815,6 +823,19 @@ export async function approveRunOperation(root: string, input: ApproveArgs, acto
 	if (!claim || claim.task_id !== taskId || claim.lifecycle_status !== "active")
 		return errorResult("no_active_claim", `task ${taskId} has no active backend claim`, 1);
 	try {
+		if (input.mode === "stop") {
+			const target = readStopTarget(root, taskId);
+			const stopped = stopRun(root, target, { reason: input.reason!, actor_id: actorId, confirmation_ref: confirmationRef });
+			return jsonResult({
+				contract: APPROVAL_RESULT_CONTRACT,
+				action: "stop",
+				task_id: taskId,
+				run_id: target.run_id,
+				lifecycle: stopped.record.lifecycle,
+				audit_dir: exportedAuditDir(root, target),
+				...(stopped.follow_up_warnings ? { follow_up_warnings: stopped.follow_up_warnings } : {}),
+			});
+		}
 		recoverKernelStoreFollowUps(root, taskId);
 		const record = readTaskRecordRaw(root, taskId).record;
 		if (!record) return errorResult("no_active_claim", `task ${taskId} has no TaskRecord`, 1);
@@ -823,10 +844,8 @@ export async function approveRunOperation(root: string, input: ApproveArgs, acto
 		if (projected.error) return errorResult(rejected, projected.error, 1);
 		const projection = projected.projection;
 		const now = new Date().toISOString();
-		const op = input.mode === "stop" ? "stop" : "resolve_user_decision";
-		const payload = op === "stop"
-			? { reason: input.reason! }
-			: { finding_id: input.finding_id!, resolution: input.resolution! };
+		const op = "resolve_user_decision" as const;
+		const payload = { finding_id: input.finding_id!, resolution: input.resolution! };
 		const action = capabilityActionFor({ op, task_id: taskId, at: now, actor_id: actorId, ...payload });
 		const registry = createMutationAuthorityRegistry();
 		const app = createCanaryApplication(registry);
@@ -851,20 +870,8 @@ export async function approveRunOperation(root: string, input: ApproveArgs, acto
 			prior_intent_token: priorIntent.token,
 			now,
 		});
-		if (op === "stop" || input.resolution === "accept_verifier_dispute")
+		if (input.resolution === "accept_verifier_dispute")
 			stagePlanningArtifactTransition(root, result.record);
-		if (op === "stop")
-			return jsonResult({
-				contract: APPROVAL_RESULT_CONTRACT,
-				action: "stop",
-				task_id: taskId,
-				run_id: projection.run_id,
-				lifecycle: result.record.lifecycle,
-				audit_dir:
-					projection.run_id && readAuditExportMode(root) === "git"
-						? auditRunDirPath(taskId, projection.run_id)
-						: null,
-			});
 		return jsonResult({
 			contract: APPROVAL_RESULT_CONTRACT,
 			action: "resolve_user_decision",
@@ -899,13 +906,80 @@ export async function runKernelApproveCommand(args: string[], root = process.cwd
 			"imm-kernel approve requires external_approval: true in the effective v2 configuration",
 			1,
 		);
-	const layout = inspectStorageLayout(root);
-	if (layout.layout !== "ready")
-		return errorResult("layout_not_ready", layout.reason ?? `storage layout is ${layout.layout}`, 1);
+	if (parsed.mode !== "stop") {
+		const layout = inspectStorageLayout(root);
+		if (layout.layout !== "ready")
+			return errorResult("layout_not_ready", layout.reason ?? `storage layout is ${layout.layout}`, 1);
+	}
 	const actorId = parsed.actor !== null ? canonicalActorId(parsed.actor) : LITERAL_USER_ACTOR_ID;
 	const confirmationRef = parsed.actor !== null ? `external_approval:${actorId}` : "external_approval";
 	if (parsed.mode === "enroll") return approveEnroll(root, parsed, actorId, confirmationRef);
 	return approveRunOperation(root, parsed, actorId, confirmationRef);
+}
+
+// ---------------------------------------------------------------------------
+// `imm-kernel release`: the user's Host-independent exit (ADR 0045).
+// ---------------------------------------------------------------------------
+
+export const RELEASE_USAGE = "usage: imm-kernel release <task-id> [--reason <text>]";
+
+export interface ReleaseTerminal {
+	interactive: boolean;
+	ask(question: string): Promise<string>;
+	origin(): HostGrantOrigin;
+}
+
+function processTerminal(): ReleaseTerminal {
+	return {
+		interactive: process.stdin.isTTY === true && process.stderr.isTTY === true,
+		ask: async (question) => {
+			const { createInterface } = await import("node:readline/promises");
+			const reader = createInterface({ input: process.stdin, output: process.stderr });
+			// End of input is an answer too: it matches no task id, so nothing is released.
+			const closed = new Promise<string>((done) => reader.once("close", () => done("")));
+			try {
+				return await Promise.race([reader.question(question), closed]);
+			} finally {
+				reader.close();
+			}
+		},
+		origin: inspectCurrentProcessOrigin,
+	};
+}
+
+/**
+ * On by default: it can only give a run up. It records `stopped`, never a pass, and
+ * needs the task id typed at a terminal outside any agent session.
+ */
+export async function runKernelReleaseCommand(
+	args: string[],
+	root = process.cwd(),
+	terminal: ReleaseTerminal = processTerminal(),
+): Promise<KernelCommandResult> {
+	const [taskId, ...rest] = args;
+	const validRest = rest.length === 0 || (rest.length === 2 && rest[0] === "--reason" && rest[1].trim().length > 0);
+	if (!taskId || taskId.startsWith("-") || !validRest) return errorResult("invalid_command", RELEASE_USAGE, 2);
+	const reason = rest[1]?.trim() ?? "user release from terminal";
+	const origin = evaluateReleaseOrigin(terminal.origin());
+	if (!origin.authorized)
+		return errorResult("agent_release_refused", `imm-kernel release is for the user's own terminal: ${origin.reason}`, 1);
+	if (!terminal.interactive)
+		return errorResult("terminal_required", "imm-kernel release needs an interactive terminal to confirm the task id", 1);
+	try {
+		const target = readStopTarget(root, taskId);
+		const answer = await terminal.ask(
+			`Task: ${taskId}\nGoal: ${target.record.intent_snapshot.goal}\nThis records the task as stopped and frees the workspace. No code is changed.\nType the task id to confirm: `,
+		);
+		if (answer.trim() !== taskId) return errorResult("release_not_confirmed", "the typed task id does not match; nothing changed", 1);
+		const stopped = stopRun(root, target, { reason, actor_id: LITERAL_USER_ACTOR_ID, confirmation_ref: "terminal_release" });
+		return {
+			stdout: [`Released ${taskId}: recorded as ${stopped.record.lifecycle}; no code was changed.`, ...(stopped.follow_up_warnings ?? []).map((item) => `Warning: ${item}`)].join("\n") + "\n",
+			stderr: "",
+			returncode: 0,
+		};
+	} catch (error) {
+		return errorResult("release_rejected", errorMessage(error), 1);
+	}
 }
 
 // ---------------------------------------------------------------------------

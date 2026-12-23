@@ -1,6 +1,7 @@
 // Read-only response continuation. Kernel facts own every action and settlement.
 import { createHash } from "node:crypto";
 import type { StatusProjectionResult } from "./coordinator";
+import { needsUserToUnblock } from "./human_exit";
 import { captureGitWorkspaceSnapshot, pathMatchesScope } from "../workspace_scope";
 
 export interface RunSessionIdentity {
@@ -24,6 +25,8 @@ export interface TaskContinuationObservation extends RunSessionIdentity {
 	review: ReviewContinuationState;
 	review_operation?: "review" | "verification";
 	recovery_action?: string;
+	/** What the strict workspace check behind advance_assurance refuses right now; status itself reads leniently. */
+	workspace_refusal?: string;
 	/** A concrete failed/cancelled Host operation; it must never be auto-retried. */
 	host_failure?: string;
 }
@@ -98,6 +101,8 @@ export function decideRunContinuation(previous: RunContinuationState,
 	if (p.unresolved_user_decision_ids.length || p.replan_required_ids.length || p.open_user_decision_count ||
 		p.next_obligation === "resolve_user_decision" || p.next_obligation === "revise_intent" || p.authorization.state !== "none" || p.authorization.blocked)
 		return result("pause", "Kernel requires a concrete user decision or authorization", "Use the existing native authorization operation");
+	if (observation.workspace_refusal && needsUserToUnblock(observation.workspace_refusal))
+		return result("pause", `only the user can unblock this run: ${observation.workspace_refusal}`, null);
 	progressDigest = digest({ lifecycle: p.lifecycle, artifact_state: p.artifact_state, intent_content_hash: p.intent_content_hash,
 		diff_hash: p.diff_hash, next_obligation: p.next_obligation, fresh_acceptance_ids: [...p.fresh_acceptance_ids].sort(),
 		fresh_approval_kinds: [...p.fresh_approval_kinds].sort(), blocking_finding_ids: [...p.blocking_finding_ids].sort(),

@@ -1,4 +1,5 @@
 import { installCliReviewer, runReservedReview } from "./helpers/cli-reviewer";
+import { EXIT_TASK, HUMAN_EXIT_SCENES, humanExitRoot } from "./helpers/human-exit-scenes";
 // Phase 3 foreground Tool and native Review bridge contract.
 
 import { afterAll, describe, expect, mock, setDefaultTimeout, spyOn, test } from "bun:test";
@@ -365,25 +366,21 @@ function minimalAssurance(role: "qa" | "review", root: string, current?: { proje
 }
 
 describe("registered request_stop settlement and UI", () => {
-	for (const brokenIntent of ["missing", "malformed"]) {
-		test(`stop preparation failure releases invocation for same-session retry (${brokenIntent})`, async () => {
-			const root = makeEnrolledRoot();
+	// ADR 0045: the same scenes tests/human-exit.test.ts runs for the other entries.
+	for (const scene of HUMAN_EXIT_SCENES) {
+		test(`request_stop settles in every workspace scene: ${scene.name}`, async () => {
+			const root = await humanExitRoot();
 			try {
+				scene.arrange(root);
+				const indexBefore = execFileSync("git", ["diff", "--cached", "--name-status"], { cwd: root, encoding: "utf8" }).trim();
 				const { tools } = loadSurface();
 				const ui = makeUI();
-				const context = makeCtx(root, ui);
-				const path = join(root, `docs/plans/${TASK}.intent.json`);
-				const bytes = readFileSync(path);
-				const before = storedRecordBytes(root);
-				if (brokenIntent === "missing") rmSync(path);
-				else writeFileSync(path, "{malformed");
-				await capturedToolFailure(tools[0].execute("stop-bad-intent", { task_id: TASK, action: { op: "request_stop" } }, undefined, undefined, context));
-				expect(ui.customCalls).toHaveLength(0);
-				expect(storedRecordBytes(root)).toBe(before);
-				writeFileSync(path, bytes);
-				const retry = await tools[0].execute("stop-retry", { task_id: TASK, action: { op: "request_stop" } }, undefined, undefined, context);
-				expect(JSON.parse(retry.content[0].text)).toMatchObject({ state: "applied", operation: "stop", lifecycle: "stopped" });
+				const result = await tools[0].execute("stop-scene", { task_id: EXIT_TASK, action: { op: "request_stop" } }, undefined, undefined, makeCtx(root, ui));
+				expect(JSON.parse(result.content[0].text)).toMatchObject({ state: "applied", operation: "stop", lifecycle: "stopped" });
 				expect(ui.customCalls).toHaveLength(1);
+				expect(readBackendClaim(root)).toBeNull();
+				expect(execFileSync("git", ["diff", "--cached", "--name-status"], { cwd: root, encoding: "utf8" }).trim()).toBe(indexBefore);
+				if (scene.recorded) expect(JSON.parse(storedRecordBytesFor(root, EXIT_TASK)).history.at(-1).reason).toMatch(scene.recorded);
 			} finally { rmSync(root, { recursive: true, force: true }); }
 		});
 	}
@@ -424,12 +421,11 @@ describe("registered request_stop settlement and UI", () => {
 		});
 	}
 
-	for (const stagingFailure of [false, true]) {
-		test(`real stop releases Review and preserves terminal evidence (stagingFailure=${stagingFailure})`, async () => {
+	for (const mode of ["clean", "index_locked", "audit_export_failed"] as const) {
+		test(`real stop releases Review and preserves terminal evidence (${mode})`, async () => {
 			const root = makeEnrolledRoot();
 			try {
-				let latestReviewSnapshot!: SnapshotDescriptor;
-		const { tools } = loadSurface({
+				const { tools } = loadSurface({
 					buildAssurance: async (rootPath: string, _task: string, role: "qa" | "review", current: { projection?: Record<string, any> }) =>
 						minimalAssurance(role, rootPath, current),
 					runQa: async (snapshot: SnapshotDescriptor) => ({
@@ -446,16 +442,27 @@ describe("registered request_stop settlement and UI", () => {
 				const custom = stopContext.ui.custom;
 				stopContext.ui.custom = async (factory: any) => {
 					const choice = await custom(factory);
-					if (stagingFailure) writeFileSync(join(root, ".git/index.lock"), "held by staging failure test\n");
+					if (mode === "index_locked") {
+						writeFileSync(join(root, ".git/index.lock"), "held by index lock test\n");
+					} else if (mode === "audit_export_failed") {
+						writeFileSync(join(root, ".imm/config.json"), JSON.stringify({ contract: "immune_brain/project_config/v2", audit_export: "git" }));
+						writeFileSync(join(root, ".imm/audit"), "not a directory\n");
+					}
 					return choice;
 				};
 				const stopped = JSON.parse((await tool.execute("stop-review", { task_id: TASK, action: { op: "request_stop" } }, undefined, undefined, stopContext)).content[0].text);
 				expect(stopped).toMatchObject({ state: "applied", operation: "stop", lifecycle: "stopped" });
-				if (stagingFailure) expect(stopped.delivery_error).toContain("index.lock");
-				else expect(stopped.delivery_error).toBeUndefined();
+				expect(stopped.delivery_error).toBeUndefined();
+				if (mode === "audit_export_failed") {
+					expect(stopped.follow_up_warnings?.join(" ")).toContain(".imm/audit");
+				} else {
+					expect(stopped.follow_up_warnings).toBeUndefined();
+				}
 				expect(readBackendClaim(root)).toBeNull();
-				// Default audit_export: "local": terminal evidence lives in SQLite only.
-				expect(existsSync(join(root, ".imm/audit"))).toBe(false);
+				if (mode !== "audit_export_failed") {
+					// Default audit_export: "local": terminal evidence lives in SQLite only.
+					expect(existsSync(join(root, ".imm/audit"))).toBe(false);
+				}
 				const record = terminalRunBytes(root).record;
 				const proof = terminalRunBytes(root).proof;
 				expect(JSON.parse(record).lifecycle).toBe("stopped");
@@ -470,7 +477,9 @@ describe("registered request_stop settlement and UI", () => {
 					approval: { kind: "review", authority_role: "reviewer", summary: "late" },
 				} } }, undefined, undefined, context));
 				expect(terminalRunBytes(root)).toEqual({ record, proof });
-				expect(existsSync(join(root, ".imm/audit"))).toBe(false);
+				if (mode !== "audit_export_failed") {
+					expect(existsSync(join(root, ".imm/audit"))).toBe(false);
+				}
 			} finally { rmSync(root, { recursive: true, force: true }); }
 		});
 	}

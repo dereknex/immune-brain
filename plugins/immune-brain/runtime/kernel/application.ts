@@ -48,7 +48,8 @@ export interface ApplyTaskActionInput {
 	root: string;
 	task_id: string;
 	action: unknown;
-	prior_intent_token: TaskIntentIdentityToken;
+	/** Required for every action except `stop`, which does not depend on the sidecar. */
+	prior_intent_token?: TaskIntentIdentityToken;
 	/** Paired mutation authority registry that must recognize every supplied capability. */
 	registry: MutationAuthorityRegistry;
 	capability?: MutationAuthorityCapabilityV2;
@@ -63,6 +64,8 @@ export interface ApplyTaskActionInput {
 	terminal?: {
 		terminalized_at: string;
 	};
+	/** Workspace exceptions to record on a `stop`; no other action accepts them. */
+	stop_exceptions?: readonly string[];
 	artifact_transition?: {
 		next_intent_path: string;
 		next_artifact_state: "active" | "frozen";
@@ -74,6 +77,10 @@ export function applyTaskAction(
 ): StoredTaskMutationV3 {
 	const { root, task_id, prior_intent_token, registry, capability } = input;
 	const diffProvider = input.diffProvider ?? taskDeliveryIdentity;
+	const isStopAction =
+		typeof input.action === "object" &&
+		input.action !== null &&
+		(input.action as { type?: unknown }).type === "stop";
 	return withKernelStoreLock(root, () => {
 		const current = readTaskRecordRaw(root, task_id);
 		if (!current.record)
@@ -89,61 +96,74 @@ export function applyTaskAction(
 		// new events must carry the exact current identities and must fail
 		// closed before any token or capability is consumed.
 
+		// ADR 0045: a stop depends on this store and the user's capability only. The
+		// diff, baseline, sidecar, Spec and risk floor are never read for it here.
+		const isStop = action.type === "stop";
+		if (isStop !== isStopAction)
+			throw new KernelInvariantError(["action type changed across stop lock boundary"]);
+
 		// Trusted diff provider is the only diff authority.
-		const trustedDiff = asTaskDiffSnapshot(diffProvider(root, current.record));
+		const trustedDiff: { diff_hash: string; changed_paths?: readonly string[] } = isStop
+			? { diff_hash: action.diff_hash }
+			: asTaskDiffSnapshot(diffProvider(root, current.record));
 		if (trustedDiff.diff_hash !== action.diff_hash)
 			throw new KernelInvariantError([
 				`action diff_hash ${action.diff_hash} does not match the trusted diff ${trustedDiff.diff_hash}`,
 			]);
 
-		// Fresh secure reread of the sidecar inside the same lock (with A->B->A swap detection).
-		const freshRead = readTaskIntent(root, task_id, current.record.intent_ref.path, current.record.intent_snapshot);
 		const isRevisionAction =
 			action.type === "revise_intent" ||
 			action.type === "approve_breaking_intent_revision";
-		let priorIdentity;
-		try {
-			({ prior: priorIdentity } = assertIntentTokenFileIdentity(
-				prior_intent_token,
-				freshRead.token,
-				{
-					expectedPath: freshRead.intent_ref.path,
-					...(isRevisionAction
-						? {}
-						: { expectedContentHash: current.record.intent_ref.content_hash }),
-				},
-			));
-		} catch (error) {
-			if (
-				error instanceof Error &&
-				(error.message === "intent token sidecar path mismatch" ||
-					error.message === "intent sidecar identity changed between reads" ||
-					error.message === "intent token does not match the committed record intent")
-			) {
-				throw new KernelInvariantError([error.message]);
+		const intentTokens: TaskIntentIdentityToken[] = [];
+		if (!isStop) {
+			if (!prior_intent_token) throw new KernelInvariantError([`${action.type} requires a prior intent token`]);
+			// Fresh secure reread of the sidecar inside the same lock (with A->B->A swap detection).
+			const freshRead = readTaskIntent(root, task_id, current.record.intent_ref.path, current.record.intent_snapshot);
+			let priorIdentity;
+			try {
+				({ prior: priorIdentity } = assertIntentTokenFileIdentity(
+					prior_intent_token,
+					freshRead.token,
+					{
+						expectedPath: freshRead.intent_ref.path,
+						...(isRevisionAction
+							? {}
+							: { expectedContentHash: current.record.intent_ref.content_hash }),
+					},
+				));
+			} catch (error) {
+				if (
+					error instanceof Error &&
+					(error.message === "intent token sidecar path mismatch" ||
+						error.message === "intent sidecar identity changed between reads" ||
+						error.message === "intent token does not match the committed record intent")
+				) {
+					throw new KernelInvariantError([error.message]);
+				}
+				throw error;
 			}
-			throw error;
-		}
 
-		if (isRevisionAction) {
-			// Prior token must bind the old committed record identity.
-			if (
-				priorIdentity.intent_content_hash !==
-				current.record.intent_ref.content_hash
-			)
-				throw new KernelInvariantError([
-					"prior intent token does not match the committed record intent",
-				]);
-			// Fresh token must bind the next intent carried by the action.
-			if (
-				freshRead.content_hash !==
-					canonicalIntentHash(action.next_intent) ||
-				action.next_intent_ref.content_hash !== freshRead.content_hash ||
-				action.next_intent.revision !== freshRead.intent.revision
-			)
-				throw new KernelInvariantError([
-					"fresh intent token does not match the requested next intent",
-				]);
+			if (isRevisionAction) {
+				// Prior token must bind the old committed record identity.
+				if (
+					priorIdentity.intent_content_hash !==
+					current.record.intent_ref.content_hash
+				)
+					throw new KernelInvariantError([
+						"prior intent token does not match the committed record intent",
+					]);
+				// Fresh token must bind the next intent carried by the action.
+				if (
+					freshRead.content_hash !==
+						canonicalIntentHash(action.next_intent) ||
+					action.next_intent_ref.content_hash !== freshRead.content_hash ||
+					action.next_intent.revision !== freshRead.intent.revision
+				)
+					throw new KernelInvariantError([
+						"fresh intent token does not match the requested next intent",
+					]);
+			}
+			intentTokens.push(prior_intent_token, freshRead.token);
 		}
 
 		const privileged =
@@ -173,7 +193,7 @@ export function applyTaskAction(
 						? action.next_intent.revision
 						: current.record.intent_snapshot.revision,
 					intent_content_hash: isRevisionAction
-						? freshRead.content_hash
+						? canonicalIntentHash(action.next_intent)
 						: current.record.intent_ref.content_hash,
 					diff_hash: trustedDiff.diff_hash,
 					...(action.type === "request_rework"
@@ -195,7 +215,8 @@ export function applyTaskAction(
 			action,
 			inspectedAudit ? (inspectedAudit.audit as AuthorityAuditDescriptor) : null,
 			trustedDiff.changed_paths,
-			readRiskFloor(root),
+			isStop ? undefined : readRiskFloor(root),
+			isStop ? input.stop_exceptions : undefined,
 		);
 		if (!isReducedMutation(mutation))
 			throw new KernelInvariantError(["reducer returned an invalid mutation"]);
@@ -230,8 +251,7 @@ export function applyTaskAction(
 			throw new KernelInvariantError(["review retry requires the current workspace owner"]);
 
 		// All preflight passed: consume tokens and authority, then commit.
-		consumeIntentToken(prior_intent_token);
-		consumeIntentToken(freshRead.token);
+		for (const token of intentTokens) consumeIntentToken(token);
 		if (expectedAuthority) {
 			registry.consume(
 				capability as MutationAuthorityCapabilityV2,
@@ -296,6 +316,7 @@ export function applyTaskAction(
 				// reason, actor or event time is a different decision and must be
 				// authorized again rather than replayed.
 				terminalRequestDigest(action),
+				{ allowRetiredFileStore: isStop },
 			);
 			return {
 				revision: canonicalRecordHash(nextRecord),
@@ -317,5 +338,5 @@ export function applyTaskAction(
 			authorityRunId,
 			action.type === "authorize_review_retry",
 		);
-	});
+	}, { allowRetiredFileStore: isStopAction });
 }

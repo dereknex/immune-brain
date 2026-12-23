@@ -331,6 +331,26 @@ export function evaluateHostGrantOrigin(origin: HostGrantOrigin): HostGrantOrigi
 	return { authorized: true, reason: null };
 }
 
+/**
+ * Who may run `imm-kernel release` (ADR 0045). Unlike a grant, a release only ever
+ * gives authority up, so it refuses a positively identified agent and nothing else:
+ * an unreadable process tree must not lock the user in. Herdr is a terminal the user
+ * types in, and PI_CODING_AGENT_DIR is configuration a user shell may export.
+ */
+export function evaluateReleaseOrigin(origin: HostGrantOrigin): HostGrantOriginDecision {
+	if (origin.inProcessAgent)
+		return { authorized: false, reason: `running inside in-session agent host (${origin.inProcessAgent})` };
+	const markers = origin.agentEnvVars.filter((name) => name !== "PI_CODING_AGENT_DIR");
+	if (markers.length > 0)
+		return { authorized: false, reason: `in-session agent markers detected (${markers.join(", ")})` };
+	for (const ancestor of origin.ancestors) {
+		const detected = detectAgentAncestor(ancestor);
+		if (detected && !/herdr/i.test(detected))
+			return { authorized: false, reason: `in-session agent process ancestor detected (${detected})` };
+	}
+	return { authorized: true, reason: null };
+}
+
 export function assertVerifiedHostGrantOrigin(): void {
 	const decision = evaluateHostGrantOrigin(inspectCurrentProcessOrigin());
 	if (!decision.authorized) {
@@ -404,6 +424,8 @@ export function detectSelfGrantCommand(rawCommand: string): string | null {
 		if (hasGrantSubcommand) {
 			return "agent_self_grant_refused: in-session agents cannot invoke imm-kernel grant-worktree";
 		}
+		if (/\bimm-kernel\s+release(?:$|[\s;|&)`])/.test(lower))
+			return "agent_release_refused: imm-kernel release is the user's own exit; ask them to run it in their terminal, or call the native stop";
 		if (/\bwriteworktreedelegation\b/.test(lower) || /\bworktree_delegation\b/.test(lower) && /\bstore_meta\b|\bsqlite\b|\binsert\b|\bupdate\b/.test(lower)) {
 			return "agent_self_grant_refused: in-session agents cannot forge worktree delegation leases";
 		}

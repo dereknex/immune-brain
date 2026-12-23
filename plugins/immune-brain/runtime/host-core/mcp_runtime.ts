@@ -30,6 +30,7 @@ import {
 } from "./interaction";
 import { HostRuntime, type GateWaitNotice, type HostRuntimeOptions, type HostRuntimeProfile, type ToolMeta } from "./runtime";
 import { RISK_FLOOR_DECLARATION_PATH } from "../kernel/risk_floor";
+import { humanExitHint } from "../assurance/human_exit";
 import type { AssuranceHostPort } from "../assurance/host_port";
 import { deliveryOf, type AssuranceCoordinatorPorts } from "../assurance/coordinator";
 import type { VerdictAuthority } from "../assurance/verdict_authority";
@@ -727,15 +728,36 @@ function firstFileRootPath(roots: ReadonlyArray<{ uri?: unknown }> | undefined):
 	return undefined;
 }
 
-function rpcError(error: unknown): { code: number; message: string; data?: Record<string, unknown> } {
-	if (error instanceof NativeAuthorityError) {
-		return {
-			code: -32000,
-			message: error.message,
-			data: { reason_code: error.reasonCode, recovery_action: error.recoveryAction },
-		};
-	}
-	return { code: -32000, message: error instanceof Error ? error.message : String(error) };
+const BLOCKED_RESULT_STATES = new Set(["blocked", "rejected", "failed", "authority_conflict", "settlement_unknown", "review_preparation_failed"]);
+
+function isBlockedResult(result: unknown): result is Record<string, unknown> {
+	if (result === null || typeof result !== "object") return false;
+	const { state, blocked_by, error } = result as { state?: unknown; blocked_by?: unknown; error?: unknown };
+	return BLOCKED_RESULT_STATES.has(String(state)) || Boolean(blocked_by) || Boolean(error);
+}
+
+/** The way out of the active run (ADR 0045), or null when no run holds this workspace. */
+function activeRunExit(mcp: McpRuntime, name: string): string | null {
+	// The reviewer's own receipt tool answers to a reviewer, not to the run's user.
+	if (name === "submit_session_result") return null;
+	const taskId = mcp.runtime.resolveActiveTaskId();
+	return taskId ? humanExitHint(taskId) : null;
+}
+
+function rpcError(error: unknown, exit: string | null): { code: number; message: string; data?: Record<string, unknown> } {
+	const native = error instanceof NativeAuthorityError ? error : null;
+	const message = error instanceof Error ? error.message : String(error);
+	// A user who just declined a dialog needs no reminder of the other ones.
+	const human_exit = native?.reasonCode === "user_denied" || native?.reasonCode === "user_cancelled" ? null : exit;
+	const data = {
+		...(native ? { reason_code: native.reasonCode, recovery_action: native.recoveryAction } : {}),
+		...(human_exit ? { human_exit } : {}),
+	};
+	return {
+		code: -32000,
+		message: human_exit ? `${message}; ${human_exit}` : message,
+		...(Object.keys(data).length > 0 ? { data } : {}),
+	};
 }
 
 function encodeMessage(message: JsonRpc): Buffer {
@@ -801,8 +823,8 @@ export async function handleJsonRpc(message: JsonRpc, mcp: McpRuntime): Promise<
 		const requestId = message.id ?? `anon-${Date.now()}`;
 		const ac = new AbortController();
 		mcp.aborts.set(requestId, ac);
+		const name = String(params.name ?? "");
 		try {
-			const name = String(params.name ?? "");
 			const interactive = mcp.sessionInteractive();
 			// An untrusted or non-interactive client is refused as such before its
 			// call identity is judged, so the refusal names the actual cause.
@@ -826,16 +848,17 @@ export async function handleJsonRpc(message: JsonRpc, mcp: McpRuntime): Promise<
 				requiresUserInteraction: isPrivilegedOperation(name),
 				signal: ac.signal,
 			});
+			const exit = isBlockedResult(result) ? activeRunExit(mcp, name) : null;
 			return {
 				jsonrpc: "2.0",
 				id: message.id ?? null,
-				result: { content: [{ type: "text", text: JSON.stringify(result) }] },
+				result: { content: [{ type: "text", text: JSON.stringify(exit ? { ...(result as object), human_exit: exit } : result) }] },
 			};
 		} catch (error) {
 			return {
 				jsonrpc: "2.0",
 				id: message.id ?? null,
-				error: rpcError(error),
+				error: rpcError(error, activeRunExit(mcp, name)),
 			};
 		} finally {
 			mcp.aborts.delete(requestId);

@@ -401,7 +401,7 @@ describe("pi canary user authority", () => {
 		});
 	}
 
-	for (const kind of ["non-tui", "foreign-task", "provider-error", "drift", "concurrent"] as const) {
+	for (const kind of ["non-tui", "foreign-task", "provider-error", "concurrent"] as const) {
 		test(`request_stop fails closed for ${kind}`, async () => {
 			const root = makeEnrolledRoot();
 			try {
@@ -410,10 +410,6 @@ describe("pi canary user authority", () => {
 				const ui = makeUI();
 				const context = ctxFor(root, ui, async () => {
 					if (kind === "provider-error") throw new Error("dialog unavailable");
-					if (kind === "drift") {
-						writeFileSync(join(root, "plugins/immune-brain/.pi-extension/owned.ts"), "concurrent change\n");
-						execFileSync("git", ["add", "."], { cwd: root });
-					}
 					if (kind === "concurrent") {
 						const otherUi = makeUI();
 						await captureToolFailure(tool.execute("second-stop", { task_id: TASK, action: { op: "request_stop" } }, undefined, undefined, ctxFor(root, otherUi, true)));
@@ -430,6 +426,21 @@ describe("pi canary user authority", () => {
 			} finally { rmSync(root, { recursive: true, force: true }); }
 		});
 	}
+
+	// ADR 0045: the workspace never vetoes a stop, not even when it moves under the dialog.
+	test("request_stop settles when the workspace changes during confirmation", async () => {
+		const root = makeEnrolledRoot();
+		try {
+			const { tool } = loadSurface();
+			const result = await tool.execute("drift-stop", { task_id: TASK, action: { op: "request_stop" } }, undefined, undefined, ctxFor(root, makeUI(), async () => {
+				writeFileSync(join(root, "plugins/immune-brain/.pi-extension/owned.ts"), "concurrent change\n");
+				execFileSync("git", ["add", "."], { cwd: root });
+				return true;
+			}));
+			expect(parseToolState(result)).toMatchObject({ state: "applied", lifecycle: "stopped" });
+			expect(readBackendClaim(root)).toBeNull();
+		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
 
 	test("request_stop rejects running assurance before opening confirmation", async () => {
 		const root = makeEnrolledRoot();

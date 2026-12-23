@@ -53,6 +53,7 @@ import { readSettledRunEvidence, readTaskRecordRaw } from "../plugins/immune-bra
 import { createTestMutationRegistry, seedKernelRunForTest } from "./fixtures/mutation-authority-test-seam";
 import { parseSemver, probeHost } from "../plugins/immune-brain/runtime/antigravity/capability";
 import { enrollTaskForTest } from "./helpers/kernel-enroll";
+import { writeEnrollmentBaseline } from "../plugins/immune-brain/runtime/workspace_scope";
 import type { AssuranceHostPort, HostReviewReservation, VerificationRequest } from "../plugins/immune-brain/runtime/assurance/host_port";
 import { writeTestReviewPacket } from "./helpers/review-packet-fixture";
 import * as coordinator from "../plugins/immune-brain/runtime/assurance/coordinator";
@@ -480,8 +481,32 @@ describe("Antigravity Harness Conformance", () => {
 				writeFileSync(join(h.root, "value.txt"), "progress 7\n");
 				const seventh = await h.stop();
 				expect(seventh.decision).toBeUndefined();
-				expect(seventh.reason).toBe("Antigravity consecutive Stop boundary reached; reply in this session to resume");
+				expect(seventh.reason).toStartWith("Antigravity consecutive Stop boundary reached; reply in this session to resume; ");
+				// ADR 0045: a paused run says how the user can leave it.
+				expect(seventh.reason).toContain("release slice-a");
 				expect(seventh.systemMessage).toContain("Antigravity consecutive Stop boundary reached; reply in this session to resume");
+				expect(readPhaseEntryState(h.conversationId, h.store)?.run_live).toBe(true);
+			} finally {
+				h.dispose();
+			}
+		});
+
+		it("ADR 0045: a refusal only the user can clear pauses at once and names the exit", async () => {
+			const h = antigravityContinuationFixture();
+			try {
+				writeFileSync(join(h.root, "outside.txt"), "dirty at enrollment\n");
+				writeEnrollmentBaseline(h.root, [], true);
+				await h.enter();
+				writeFileSync(join(h.root, "outside.txt"), "changed since\n");
+				const blocked = await h.stop();
+				expect(blocked.decision).toBeUndefined();
+				expect(blocked.reason).toContain("baseline_dirt_modified");
+				expect(blocked.reason).toContain("release slice-a");
+				expect(blocked.reason).toContain("reply in this session to resume and request the native stop");
+				expect(blocked.reason).not.toContain("ask for the native stop here");
+				const second = await h.stop();
+				expect(second.decision).toBeUndefined();
+				expect(second.reason).toContain("release slice-a");
 				expect(readPhaseEntryState(h.conversationId, h.store)?.run_live).toBe(true);
 			} finally {
 				h.dispose();

@@ -15,6 +15,7 @@ import {
 import { applyTaskAction } from "./application";
 import { asTaskDiffSnapshot } from "./completion";
 import { taskDeliveryIdentity } from "../workspace_scope";
+import { observeStopWorkspace } from "./stop_observation";
 import { isLocalIntentPath, localIntentSidecarPath, readTaskIntent } from "./intent";
 import {
 	assertIntentTokenFileIdentity,
@@ -86,7 +87,8 @@ export interface CanaryExecuteInput {
 	root: string;
 	task_id: string;
 	operation: CanaryOperation;
-	prior_intent_token: TaskIntentIdentityToken;
+	/** Required for every operation except `stop`, which does not depend on the sidecar. */
+	prior_intent_token?: TaskIntentIdentityToken;
 	/** Trusted host-computed current Review contract; required for retry and incomplete writes. */
 	reviewContractHash?: string;
 	/** Trusted injected diff provider; the application derives the diff identity.
@@ -257,7 +259,6 @@ function transitionFor(
 	root: string,
 	record: { intent_ref: { path: string }; intent_snapshot: TaskIntentV1; artifact_state: "active" | "frozen" },
 	direction: "freeze" | "restore",
-	allowMissingSpec = false,
 ) {
 	const isLocal = isLocalIntentPath(record.intent_ref.path);
 	const activeIntent = isLocal
@@ -267,7 +268,7 @@ function transitionFor(
 		if (record.intent_ref.path !== activeIntent)
 			throw new KernelInvariantError(["artifact freeze requires the active intent path"]);
 		const spec = readBoundActiveSpec(root, record.intent_snapshot);
-		if (boundSpecPath(record.intent_snapshot) && !spec && !allowMissingSpec)
+		if (boundSpecPath(record.intent_snapshot) && !spec)
 			throw new KernelInvariantError([`source_missing: ${boundSpecPath(record.intent_snapshot)}`]);
 		return {
 			next_intent_path: activeIntent,
@@ -286,6 +287,8 @@ export function createCanaryApplication(
 	registry: MutationAuthorityRegistry,
 ): CanaryApplication {
 	function freezeArtifacts(input: CanaryExecuteInput): StoredTaskMutationV3 {
+		const priorToken = input.prior_intent_token;
+		if (!priorToken) throw new KernelInvariantError(["freeze_artifacts requires a prior intent token"]);
 		return withKernelStoreLock(input.root, () => {
 			const current = readTaskRecordRaw(input.root, input.task_id);
 			if (!current.record)
@@ -343,7 +346,7 @@ export function createCanaryApplication(
 				throw new KernelInvariantError([`workspace is not owned by task ${input.task_id}`]);
 			const fresh = readTaskIntent(input.root, input.task_id, current.record.intent_ref.path, current.record.intent_snapshot);
 			try {
-				assertIntentTokenFileIdentity(input.prior_intent_token, fresh.token, {
+				assertIntentTokenFileIdentity(priorToken, fresh.token, {
 					expectedPath: current.record.intent_ref.path,
 					expectedContentHash: current.record.intent_ref.content_hash,
 					pathMessage: "intent token does not bind the active freeze artifact",
@@ -357,7 +360,7 @@ export function createCanaryApplication(
 				throw error;
 			}
 			const transition = transitionFor(input.root, current.record, "freeze");
-			consumeIntentToken(input.prior_intent_token);
+			consumeIntentToken(priorToken);
 			consumeIntentToken(fresh.token);
 			const at = input.now ?? new Date().toISOString();
 			const nextRecord = parseTaskRecord({
@@ -431,7 +434,7 @@ export function createCanaryApplication(
 		// Preflight snapshot inside the store lock derives the exact current
 		// identities; authoritative CAS revalidation still happens inside the
 		// locked application port, so any concurrent change fails closed.
-		const snapshot = withKernelStoreLock(input.root, () => {
+		const readSnapshot = () => {
 			const current = readTaskRecordRaw(input.root, input.task_id);
 			if (!current.record)
 				throw new KernelInvariantError([
@@ -446,18 +449,23 @@ export function createCanaryApplication(
 				intent_snapshot: current.record.intent_snapshot,
 				record: current.record,
 			};
-		});
-		const diffHash = asTaskDiffSnapshot((input.diffProvider ?? taskDeliveryIdentity)(input.root, snapshot.record)).diff_hash;
+		};
+		// The store lock also retries earlier runs' audit exports, whose failure must
+		// not veto a stop; the read is revalidated by CAS either way.
+		const snapshot = operation.op === "stop" ? readSnapshot() : withKernelStoreLock(input.root, readSnapshot);
+		// ADR 0045: a stop observes the workspace for its audit entry and is never refused by it.
+		const stopObservation = operation.op === "stop"
+			? observeStopWorkspace(input.root, snapshot.record, input.diffProvider)
+			: undefined;
+		const diffHash = stopObservation?.diff_hash
+			?? asTaskDiffSnapshot((input.diffProvider ?? taskDeliveryIdentity)(input.root, snapshot.record)).diff_hash;
 		if (operation.op === "stop" && !("capability" in operation))
 			throw new KernelInvariantError(["stop requires user authority capability"]);
 		// Only a capability-bound breaking revision may recover an invalid prior
 		// binding. Validate the replacement before any authority write.
 		if (operation.op === "approve_breaking_intent_revision") assertValidSpecBinding(operation.next_intent);
-		else assertValidSpecBinding(snapshot.intent_snapshot);
-		const hasBoundSpec = operation.op === "approve_breaking_intent_revision"
-			? boundSpecPath(operation.next_intent) !== undefined
-			: boundSpecPath(snapshot.intent_snapshot) !== undefined;
-		if (operation.op === "complete" && hasBoundSpec && snapshot.record.artifact_state !== "frozen")
+		else if (operation.op !== "stop") assertValidSpecBinding(snapshot.intent_snapshot);
+		if (operation.op === "complete" && boundSpecPath(snapshot.intent_snapshot) !== undefined && snapshot.record.artifact_state !== "frozen")
 			throw new KernelInvariantError(["complete requires frozen planning artifacts"]);
 		const artifactTransition =
 			snapshot.record.artifact_state === "frozen" &&
@@ -469,7 +477,7 @@ export function createCanaryApplication(
 			)
 				? transitionFor(input.root, snapshot.record, "restore")
 				: operation.op === "stop" && snapshot.record.artifact_state !== "frozen"
-					? transitionFor(input.root, snapshot.record, "freeze", true)
+					? { next_intent_path: snapshot.record.intent_ref.path, next_artifact_state: "frozen" as const }
 					: undefined;
 		const event_id = `${operation.op}:${input.task_id}:${at}`;
 		const base = {
@@ -567,6 +575,7 @@ export function createCanaryApplication(
 			registry,
 			capability: capability as never,
 			diffProvider: input.diffProvider,
+			...(stopObservation ? { stop_exceptions: stopObservation.exceptions } : {}),
 			...(operation.op === "complete" || operation.op === "stop"
 				? { terminal: { terminalized_at: now } }
 				: {}),

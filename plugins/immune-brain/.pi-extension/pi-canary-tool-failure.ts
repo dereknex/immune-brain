@@ -12,6 +12,8 @@ export interface ToolFailureV1 extends AssuranceFailureDetails {
 	code: string;
 	message: string;
 	next_action: string;
+	/** The user's way out of the run (ADR 0045); absent where no run exists yet. */
+	human_exit?: string;
 }
 
 export function throwToolFailure(

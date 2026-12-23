@@ -23,7 +23,10 @@ import { projectTaskStatus } from "../assurance/coordinator";
 import { readTaskRecordRaw } from "../kernel/storage";
 import { bindRun, decideRunContinuation, scopedSourceDigest,
 	type ReviewContinuationState, type RunContinuationState } from "../assurance/run_continuation";
+import { humanExitHint } from "../assurance/human_exit";
 import { digestOfReviewerBytes } from "../assurance/review_mediation";
+import type { TaskRecord } from "../kernel/types";
+import { taskDeliveryIdentity } from "../workspace_scope";
 import { appendPrivate, cacheDir, ensurePrivateDir, ownedByUs, readPrivate, sessionHash } from "./private_file";
 import { readPersistedSerialInitiative } from "./runtime_base";
 
@@ -369,6 +372,28 @@ export function readSessionToolCall(host: RunContinuationHost, root: string, too
 		typeof record.session_id !== "string" || !record.session_id || !host.entry_state(record.session_id)?.run_live) return null;
 	return record.session_id;
 }
+/** The refusal advance_assurance would hit on this workspace, or null when it would proceed. */
+function observeWorkspaceRefusal(workspace: string, record: TaskRecord): string | null {
+	try {
+		taskDeliveryIdentity(workspace, record);
+		return null;
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+}
+
+function pausedStopReason(workspace: string, metadata: ContinuationMetadata): string {
+	const taskId = metadata.state?.binding.task_id;
+	if (!taskId) return metadata.paused!;
+	try {
+		return readTaskRecordRaw(workspace, taskId).record
+			? `${metadata.paused!}; ${humanExitHint(taskId, { paused: true })}`
+			: metadata.paused!;
+	} catch {
+		return metadata.paused!;
+	}
+}
+
 /** One typed Host event. Every decision below re-reads the actual Kernel. */
 export async function applyRunContinuationEvent(host: RunContinuationHost, root: string,
 		session: RunContinuationSession, event: RunContinuationEvent): Promise<RunContinuationOutcome> {
@@ -402,7 +427,7 @@ export async function applyRunContinuationEvent(host: RunContinuationHost, root:
 		return { kind: "none" };
 	}
 	const metadata = readMetadata(host, sessionId, root);
-	if (metadata.paused) return event.kind === "stop" ? { kind: "paused", reason: metadata.paused } : { kind: "none" };
+	if (metadata.paused) return event.kind === "stop" ? { kind: "paused", reason: pausedStopReason(workspace, metadata) } : { kind: "none" };
 	if (event.kind === "tool_result") {
 		const correlated = readLast(callPath(host, event.tool_id, root), cacheDir(root, host.cache_name)) as Correlation | null;
 		if (!correlated || correlated.session_id !== sessionId || correlated.workspace !== workspace || correlated.operation !== event.operation ||
@@ -551,7 +576,9 @@ export async function applyRunContinuationEvent(host: RunContinuationHost, root:
 	const taskId = metadata.state.binding.task_id;
 	const status = await projectTaskStatus(workspace, taskId);
 	const record = readTaskRecordRaw(workspace, taskId);
+	const workspaceRefusal = record.record ? observeWorkspaceRefusal(workspace, record.record) : null;
 	const observation = { kind: "task" as const, workspace, session_id: sessionId,
+		...(workspaceRefusal ? { workspace_refusal: workspaceRefusal } : {}),
 		boundary_id: boundary, status,
 		source_digest: record.record ? scopedSourceDigest(workspace, record.record.intent_snapshot.scope_hint) : "terminal",
 		review: metadata.review,
@@ -591,7 +618,7 @@ export async function applyRunContinuationEvent(host: RunContinuationHost, root:
 			? decision.reason
 			: `${hostName} consecutive Stop boundary reached; reply in this session to resume`;
 		pauseRun(host, metadata, sessionId, root, reason, decision.action === "pause" && decision.revoke === true);
-		return { kind: "paused", reason: metadata.paused! };
+		return { kind: "paused", reason: pausedStopReason(workspace, metadata) };
 	}
 	save(host, sessionId, root, metadata);
 	return { kind: "continue", label: taskId, next_action: decision.next_action };

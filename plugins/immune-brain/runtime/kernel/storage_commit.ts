@@ -321,9 +321,13 @@ export function recoverKernelStoreFollowUps(root: string, taskId?: string): void
 	return void withKernelStoreLock(root, () => undefined);
 }
 
-export function withKernelStoreLock<T>(root: string, operation: () => T): T {
+export function withKernelStoreLock<T>(
+	root: string,
+	operation: () => T,
+	options?: { allowRetiredFileStore?: boolean },
+): T {
 	const result = withKernelTransaction(root, (db) => {
-		assertNoRetiredFileStore(root);
+		if (!options?.allowRetiredFileStore) assertNoRetiredFileStore(root);
 		return operation();
 	});
 	// Deterministic follow-ups run after the authority transaction committed:
@@ -661,6 +665,7 @@ export function commitTerminalLocked(
 	tombstone: TaskTombstone,
 	capabilityRunId?: string,
 	requestDigest?: string,
+	options?: { allowRetiredFileStore?: boolean },
 ): { record: TaskRecord; workspace: WorkspaceState } {
 	validateTaskId(taskId);
 	if (transaction.task_id !== taskId)
@@ -686,7 +691,7 @@ export function commitTerminalLocked(
 	const proofBytes = serializeTaskTombstone(tombstone);
 
 	const committed = withKernelTransaction(root, (db) => {
-		assertNoRetiredFileStore(root, db, taskId);
+		if (!options?.allowRetiredFileStore) assertNoRetiredFileStore(root, db, taskId);
 		const run = readRunRowByTask(db, taskId);
 		if (!run)
 			throw new KernelStoreConflictError(`task ${taskId} has no enrolled run in this worktree`);
